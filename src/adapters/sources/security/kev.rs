@@ -152,23 +152,37 @@ fn map_entry(e: &serde_json::Value, cutoff: &str) -> Option<FeedItem> {
 mod tests {
     use super::*;
 
-    const FIXTURE: &str = r#"{
+    /// 夹具里的「近期」条目日期必须**相对今天**，不能写死。
+    ///
+    /// 原来写死 `2026-11-20`，测试窗口 7 天 ⇒ 过了 11-27 这条就开始失败
+    /// （2026-11-28 的 CI 就这么红的，挂的正是它）。夹具里写死一个会过期的
+    /// 日期，等于「把今天的日期钉进断言」——日期一到就红，而且与被测代码无关。
+    fn fixture() -> String {
+        let recent_day = (chrono::Utc::now() - chrono::Duration::days(1))
+            .format("%Y-%m-%d")
+            .to_string();
+        // 处置期限取「近期日 + 11 天」⇒ 断言也跟着动态。
+        let due_day = (chrono::Utc::now() + chrono::Duration::days(10))
+            .format("%Y-%m-%d")
+            .to_string();
+        format!(
+            r#"{{
       "title": "CISA Catalog of Known Exploited Vulnerabilities",
-      "catalogVersion": "2026.11.20",
+      "catalogVersion": "{recent_day}",
       "count": 2,
       "vulnerabilities": [
-        {
+        {{
           "cveID": "CVE-2026-99999",
           "vendorProject": "Acme",
           "product": "Widget",
           "vulnerabilityName": "Acme Widget RCE",
-          "dateAdded": "2026-11-20",
+          "dateAdded": "{recent_day}",
           "shortDescription": "Acme widgets allow remote code execution without authentication.",
           "requiredAction": "Apply mitigations per vendor instructions.",
-          "dueDate": "2026-12-01",
+          "dueDate": "{due_day}",
           "knownRansomwareCampaignUse": "Known"
-        },
-        {
+        }},
+        {{
           "cveID": "CVE-2020-29583",
           "vendorProject": "Zyxel",
           "product": "Multiple Products",
@@ -178,28 +192,42 @@ mod tests {
           "requiredAction": "n/a",
           "dueDate": "2022-05-03",
           "knownRansomwareCampaignUse": "Unknown"
-        }
+        }}
       ]
-    }"#;
+    }}"#
+        )
+    }
 
     #[test]
     fn keeps_only_recent_additions() {
-        let items = parse_kev(FIXTURE, 7).unwrap();
+        let items = parse_kev(&fixture(), 7).unwrap();
         assert_eq!(items.len(), 1, "老条目不该每天重报: {items:?}");
         let it = &items[0];
         assert_eq!(it.id, "kev-CVE-2026-99999");
         assert!(it.title.contains("Acme Widget RCE"));
         assert!(it.summary.contains("KEV"), "{}", it.summary);
         assert!(it.summary.contains("无需认证") || it.summary.contains("without authentication"));
-        assert!(it.summary.contains("处置期限 2026-12-01"), "{}", it.summary);
+        let due_day = (chrono::Utc::now() + chrono::Duration::days(10))
+            .format("%Y-%m-%d")
+            .to_string();
+        assert!(
+            it.summary.contains(&format!("处置期限 {due_day}")),
+            "{}",
+            it.summary
+        );
         assert!(it.summary.contains("勒索软件"), "{}", it.summary);
-        assert_eq!(it.published, "2026-11-20");
+        assert_eq!(
+            it.published,
+            (chrono::Utc::now() - chrono::Duration::days(1))
+                .format("%Y-%m-%d")
+                .to_string()
+        );
     }
 
     #[test]
     fn drops_old_entries_with_wide_window_off() {
-        // 窗口 0 天：只收今天新增的。
-        let items = parse_kev(FIXTURE, 0).unwrap();
+        // 窗口 0 天：只收今天新增的。夹具那条是「昨天」⇒ 应被丢掉。
+        let items = parse_kev(&fixture(), 0).unwrap();
         assert!(items.is_empty(), "{items:?}");
     }
 }

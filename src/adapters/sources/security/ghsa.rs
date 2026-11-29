@@ -168,8 +168,19 @@ fn map_advisory(a: &serde_json::Value, cutoff: i64) -> Option<FeedItem> {
 mod tests {
     use super::*;
 
-    const FIXTURE: &str = r#"[
-      {
+    /// 夹具里的「近期」条目日期必须**相对今天**，不能写死。
+    ///
+    /// 原来写死 `2026-11-20`，测试窗口 7 天 ⇒ 过了 11-27 这条就开始失败
+    /// （2026-11-28 的 CI 就这么红的，挂的正是它）。夹具里写死一个会过期的
+    /// 日期，等于「把今天的日期钉进断言」——日期一到就红，而且与被测代码无关。
+    fn fixture() -> String {
+        let recent_day = (chrono::Utc::now() - chrono::Duration::days(1))
+            .format("%Y-%m-%d")
+            .to_string();
+        let old_day = "2020-01-01";
+        format!(
+            r#"[
+      {{
         "ghsa_id": "GHSA-25qc-m4pw-2w8r",
         "cve_id": "CVE-2026-122247",
         "html_url": "https://github.com/advisories/GHSA-25qc-m4pw-2w8r",
@@ -177,21 +188,23 @@ mod tests {
         "description": "Description:\n\nOn a self-hosted Budibase instance the public bootstrap endpoint is bypassable.",
         "type": "reviewed",
         "severity": "high",
-        "published_at": "2026-11-20T23:50:01Z",
-        "cvss": {"vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:H", "score": 8.2}
-      },
-      {
+        "published_at": "{recent_day}T23:50:01Z",
+        "cvss": {{"vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:H", "score": 8.2}}
+      }},
+      {{
         "ghsa_id": "GHSA-old-old-old",
         "summary": "很久以前的公告",
-        "published_at": "2020-01-01T00:00:00Z",
+        "published_at": "{old_day}T00:00:00Z",
         "severity": "critical",
-        "cvss": {"score": 9.8}
-      }
-    ]"#;
+        "cvss": {{"score": 9.8}}
+      }}
+    ]"#
+        )
+    }
 
     #[test]
     fn maps_advisory_with_cvss_and_cve() {
-        let items = parse_advisories(FIXTURE, 7).unwrap();
+        let items = parse_advisories(&fixture(), 7).unwrap();
         assert_eq!(items.len(), 1, "超出时间窗的应被丢掉: {items:?}");
         let it = &items[0];
         assert_eq!(it.id, "ghsa-GHSA-25qc-m4pw-2w8r");
@@ -201,7 +214,12 @@ mod tests {
         assert!(it.summary.contains("CVSS 8.2"), "{}", it.summary);
         assert!(it.summary.contains("CVE-2026-122247"), "{}", it.summary);
         assert!(it.summary.contains("PR:N"), "{}", it.summary);
-        assert_eq!(it.published, "2026-11-20");
+        assert_eq!(
+            it.published,
+            (chrono::Utc::now() - chrono::Duration::days(1))
+                .format("%Y-%m-%d")
+                .to_string()
+        );
     }
 
     #[test]
