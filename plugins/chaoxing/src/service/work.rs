@@ -380,7 +380,7 @@ impl ChaoxingWorkTracker {
                                                 deadline.as_deref().unwrap_or("未知"),
                                             ));
                                         }
-                                        work_common::ReminderAction::Acked(response) => {
+                                        work_common::ReminderAction::Acked(_response) => {
                                             lines.push(format!(
                                                 "- ✅{}｜{}｜临期提醒已确认",
                                                 self.display_course(&course.title),
