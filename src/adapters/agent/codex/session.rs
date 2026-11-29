@@ -163,6 +163,7 @@ impl CodexSession {
                         request_id: frame["id"].clone(),
                         method: method.into(),
                         detail: frame["params"].clone(),
+                        summary: None,
                         options,
                         expires_at: now() + 300,
                         status: "pending".into(),

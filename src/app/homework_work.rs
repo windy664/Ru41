@@ -342,8 +342,54 @@ pub enum ReminderAction {
     Nudged,
     /// 用户已确认（选项 JSON 原样带回，插件按 action 字段分支）。
     Acked(Value),
+    /// 用户声称「我已提交」，等**平台状态**核实。
+    ///
+    /// 关键语义：**完成与否以平台为准**。用户点了不等于做完了 ⇒ 这里
+    /// 既不回勾待办，也不收口提醒；提醒继续（`due` 为真时插件应再提醒一次）。
+    Verifying { due: bool },
     /// 无事发生。
     Quiet,
+}
+
+/// 用户「我已提交」选项的 action 值。
+///
+/// ⚠️ 为什么不叫 "done"：完成判定**只能**来自平台状态。用户点一下就标记
+/// 完成，等于把「有没有交作业」这件事交给用户自己判断——实测就是这样，
+/// 点完待办就勾上了，而平台其实还没交。
+const ACTION_VERIFY: &str = "verify";
+
+/// 从提醒载荷里生成**人话摘要**（卡片正文用）。
+///
+/// 载荷是给程序看的（`{"课程":…,"作业":…,"截止":…}`），直接渲染成 JSON
+/// 代码块甩给用户是没法看的。这里认这三个固定键，认不出就返回 None
+/// （卡片回退到 JSON 渲染，行为不变）。
+fn reminder_summary(detail: &Value, deadline_ts: i64, now: i64) -> Option<String> {
+    let course = detail.get("课程")?.as_str()?.trim();
+    let title = detail.get("作业")?.as_str()?.trim();
+    let deadline = detail.get("截止")?.as_str()?.trim();
+    if course.is_empty() || title.is_empty() {
+        return None;
+    }
+    let mut lines = vec![format!("**{title}**"), format!("- 课程：{course}")];
+    if !deadline.is_empty() {
+        lines.push(format!("- 截止：{deadline}"));
+    }
+    // 剩余时间：只剩「今天之内」时给一句话，别让人自己算。
+    let left = deadline_ts - now;
+    if left > 0 {
+        let hours = left / 3600;
+        let text = if hours >= 24 {
+            format!("约 {} 天", hours / 24)
+        } else if hours >= 1 {
+            format!("约 {} 小时", hours)
+        } else {
+            format!("约 {} 分钟", left / 60)
+        };
+        lines.push(format!("- 剩余：{text}"));
+    } else {
+        lines.push("- 剩余：**已过期**".to_string());
+    }
+    Some(lines.join("\n"))
 }
 
 fn reminder_alert_kind(plugin: &str) -> String {
@@ -407,16 +453,45 @@ pub fn remind_escalating(
     }
 
     let existing = store.document("interaction", &interaction_id)?;
+    let mut verify_claimed = false;
     if let Some(doc) = &existing {
         let interaction: Interaction = serde_json::from_value(doc.value.clone())?;
         if let Some(response) = interaction.response {
-            set_alert_state(store, &alert_kind, work_key, "acked", now)?;
-            return Ok(ReminderAction::Acked(response));
-        }
-        if interaction.status != "pending" {
+            // 「我已提交」(verify) 与旧卡片的「已完成」(done) 走同一条路：
+            // 都只是**用户声称**做完了 ⇒ 等平台状态核实，不收口、不回勾待办。
+            if response["action"] == ACTION_VERIFY || response["action"] == "done" {
+                // 用户声称「我已提交」⇒ 等平台核实。
+                //
+                // **不收口**（提醒继续，别让用户以为不用管了），**不回勾待办**
+                //（完成与否以平台状态为准）。卡片已答复，不能再让用户点 ⇒
+                // 下面走文字追发。
+                verify_claimed = true;
+            } else {
+                set_alert_state(store, &alert_kind, work_key, "acked", now)?;
+                return Ok(ReminderAction::Acked(response));
+            }
+        } else if interaction.status != "pending" {
             set_alert_state(store, &alert_kind, work_key, "closed", now)?;
             return Ok(ReminderAction::Quiet);
         }
+    }
+
+    // 用户声称已提交：按 2 小时节流发文字提醒，直到平台确认或过期。
+    if verify_claimed {
+        if now >= deadline_ts + REMINDER_OVERDUE_GRACE {
+            set_alert_state(store, &alert_kind, work_key, "expired", now)?;
+            return Ok(ReminderAction::Quiet);
+        }
+        let last_nudge = store
+            .document(&alert_kind, work_key)?
+            .and_then(|a| a.value["last_nudge"].as_i64())
+            .unwrap_or(0);
+        let due = now - last_nudge >= REMINDER_NUDGE_INTERVAL;
+        if due {
+            // 顺带刷新 last_nudge，做节流。
+            set_alert_state(store, &alert_kind, work_key, "pending", now)?;
+        }
+        return Ok(ReminderAction::Verifying { due });
     }
 
     // 过宽限：收口，交还给过期的每日提醒路径。
@@ -431,10 +506,11 @@ pub fn remind_escalating(
             run_id: format!("plugin:{plugin}"),
             request_id: json!(work_key),
             method: method.into(),
+            summary: reminder_summary(&detail, deadline_ts, now),
             detail,
             options: vec![
                 json!({"label": "知道了", "action": "ack"}),
-                json!({"label": "已完成", "action": "done"}),
+                json!({"label": "我已提交", "action": ACTION_VERIFY}),
             ],
             expires_at: deadline_ts + REMINDER_OVERDUE_GRACE,
             status: "pending".into(),
@@ -462,6 +538,11 @@ pub fn remind_escalating(
     // 追发：notified 置回 false，dispatcher 会重发卡片；正文顺带刷新。
     let mut value = doc.value.clone();
     value["notified"] = json!(false);
+    // 摘要也要刷新：「剩余 X 天」是相对的，卡片隔 2 小时再发就得重算。
+    // ⚠️ 先算摘要再赋 detail —— 后者会 move 掉 detail。
+    if let Some(summary) = reminder_summary(&detail, deadline_ts, now) {
+        value["summary"] = json!(summary);
+    }
     value["detail"] = detail;
     if !store.put_document("interaction", &doc.id, Some(doc.revision), &value)? {
         return Ok(ReminderAction::Quiet); // 并发竞争，下轮再来
@@ -733,5 +814,234 @@ mod dashboard_tests {
                 "{raw} 应能解析"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod reminder_verify_tests {
+    use super::*;
+    use crate::adapters::database::sqlite::SqliteTaskStore;
+
+    fn store() -> (tempfile::TempDir, Arc<dyn TaskStore>) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteTaskStore::open(&dir.path().join("state.db")).unwrap();
+        (dir, Arc::new(store) as Arc<dyn TaskStore>)
+    }
+
+    fn route() -> NotifyRoute {
+        NotifyRoute {
+            channel: "qq".into(),
+            target: "user:U1".into(),
+            msg_id: None,
+        }
+    }
+
+    /// 用户点「我已提交」⇒ **不**收口提醒、**不**当完成，继续按 2 小时提醒。
+    ///
+    /// 这是本次改动的核心判据：完成与否由**平台状态**决定，不是用户点一下。
+    /// 原实现把「已完成」当完成 ⇒ 用户点完待办就勾上了，而平台其实还没交，
+    /// 提醒还就此停止 ⇒ 漏提醒。
+    #[test]
+    fn claiming_submitted_does_not_close_the_reminder() {
+        let (_dir, store) = store();
+        let now = 1_000_000;
+        let deadline = now + 86_400;
+        let detail = || json!({"课程": "职业生涯规划", "作业": "第三讲", "截止": "明天"});
+        remind_escalating(
+            &store,
+            "chaoxing",
+            "cx",
+            "1#w1",
+            "作业临期提醒",
+            detail(),
+            deadline,
+            &route(),
+            now,
+        )
+        .unwrap();
+
+        let id = reminder_interaction_id("cx", "1#w1");
+        assert!(
+            store
+                .reply_interaction(
+                    &id,
+                    &json!({"label": "我已提交", "action": ACTION_VERIFY}),
+                    now
+                )
+                .unwrap(),
+            "「我已提交」应可答复"
+        );
+
+        // 立刻再跑一轮：进入「等平台核实」，**不是** Acked（ack 意味着提醒收口）。
+        let action = remind_escalating(
+            &store,
+            "chaoxing",
+            "cx",
+            "1#w1",
+            "作业临期提醒",
+            detail(),
+            deadline,
+            &route(),
+            now + 1,
+        )
+        .unwrap();
+        assert!(
+            matches!(action, ReminderAction::Verifying { .. }),
+            "点「我已提交」后应进入待核实，而不是收口：{action:?}"
+        );
+
+        // 提醒状态仍是 pending ⇒ 提醒没被关掉。
+        let alert = store
+            .document("chaoxing_reminder", "1#w1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(alert.value["state"], "pending");
+
+        // 2 小时后：到点提醒一次（due = true），仍未收口。
+        let action = remind_escalating(
+            &store,
+            "chaoxing",
+            "cx",
+            "1#w1",
+            "作业临期提醒",
+            detail(),
+            deadline,
+            &route(),
+            now + REMINDER_NUDGE_INTERVAL + 1,
+        )
+        .unwrap();
+        assert_eq!(action, ReminderAction::Verifying { due: true });
+
+        // 平台确认已交（插件走 close_reminder）⇒ 收口。
+        close_reminder(
+            &store,
+            "chaoxing",
+            "cx",
+            "1#w1",
+            now + REMINDER_NUDGE_INTERVAL + 2,
+        )
+        .unwrap();
+        let action = remind_escalating(
+            &store,
+            "chaoxing",
+            "cx",
+            "1#w1",
+            "作业临期提醒",
+            detail(),
+            deadline,
+            &route(),
+            now + REMINDER_NUDGE_INTERVAL * 2 + 3,
+        )
+        .unwrap();
+        assert_eq!(action, ReminderAction::Quiet);
+    }
+
+    /// 「我已提交」在 2 小时节流窗口内不重复提醒。
+    #[test]
+    fn verifying_is_throttled_by_the_nudge_interval() {
+        let (_dir, store) = store();
+        let now = 1_000_000;
+        let deadline = now + 86_400;
+        remind_escalating(
+            &store,
+            "zhihuishu",
+            "zs",
+            "c#t1",
+            "作业临期提醒",
+            json!({"课程": "C", "作业": "W", "截止": "明天"}),
+            deadline,
+            &route(),
+            now,
+        )
+        .unwrap();
+        let id = reminder_interaction_id("zs", "c#t1");
+        store
+            .reply_interaction(
+                &id,
+                &json!({"label": "我已提交", "action": ACTION_VERIFY}),
+                now,
+            )
+            .unwrap();
+
+        // 第一次：due = true（距上次 nudge 已过 2 小时）。
+        let first = remind_escalating(
+            &store,
+            "zhihuishu",
+            "zs",
+            "c#t1",
+            "作业临期提醒",
+            json!({"课程": "C", "作业": "W", "截止": "明天"}),
+            deadline,
+            &route(),
+            now + REMINDER_NUDGE_INTERVAL + 1,
+        )
+        .unwrap();
+        assert_eq!(first, ReminderAction::Verifying { due: true });
+
+        // 紧接着再来一次：节流窗口内，不该再提醒。
+        let second = remind_escalating(
+            &store,
+            "zhihuishu",
+            "zs",
+            "c#t1",
+            "作业临期提醒",
+            json!({"课程": "C", "作业": "W", "截止": "明天"}),
+            deadline,
+            &route(),
+            now + REMINDER_NUDGE_INTERVAL + 2,
+        )
+        .unwrap();
+        assert_eq!(second, ReminderAction::Verifying { due: false });
+    }
+
+    /// 卡片正文用**人话摘要**，不是 JSON 代码块。
+    #[test]
+    fn reminder_summary_reads_like_a_person_wrote_it() {
+        let now = 1_000_000;
+        let detail = json!({
+            "课程": "职业生涯规划",
+            "作业": "第三讲 小组课堂表现题（8分）",
+            "截止": "2026-11-30 00:00:00",
+        });
+        let summary = reminder_summary(&detail, now + 86_400, now).expect("认得出这三个键");
+        assert!(summary.contains("第三讲 小组课堂表现题（8分）"));
+        assert!(summary.contains("课程：职业生涯规划"));
+        assert!(summary.contains("截止：2026-11-30 00:00:00"));
+        assert!(summary.contains("剩余：约 1 天"));
+        assert!(
+            !summary.contains('{') && !summary.contains("作业\":"),
+            "摘要里不该出现 JSON：{summary}"
+        );
+
+        // 认不出的载荷 ⇒ None（卡片回退到 JSON 渲染，agent 协议不受影响）。
+        assert!(reminder_summary(&json!({"command": "rm -rf /tmp/x"}), now, now).is_none());
+        assert!(reminder_summary(&json!({}), now, now).is_none());
+    }
+
+    /// 建卡时把摘要写进交互记录 ⇒ 卡片正文渲染人话而不是 JSON。
+    #[test]
+    fn created_interaction_carries_the_summary() {
+        let (_dir, store) = store();
+        let now = 1_000_000;
+        let deadline = now + 86_400;
+        remind_escalating(
+            &store,
+            "chaoxing",
+            "cx",
+            "1#w1",
+            "作业临期提醒",
+            json!({"课程": "职业生涯规划", "作业": "第三讲", "截止": "明天"}),
+            deadline,
+            &route(),
+            now,
+        )
+        .unwrap();
+        let interaction = store
+            .document("interaction", &reminder_interaction_id("cx", "1#w1"))
+            .unwrap()
+            .unwrap();
+        let summary = interaction.value["summary"].as_str().expect("应写入摘要");
+        assert!(summary.contains("第三讲"));
+        assert!(summary.contains("剩余：约 1 天"));
     }
 }

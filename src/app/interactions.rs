@@ -91,20 +91,37 @@ pub fn option_label(option: &Value) -> String {
     crate::util::truncate_chars(&option.to_string(), 20)
 }
 
-/// 交互卡片：正文（方法 + 截断的 detail + 编号选项）与按钮（`/答复 <id8> <n>`）。
+/// 交互卡片：正文（方法 + 摘要/详情 + 编号选项）与按钮（`/答复 <id8> <n>`）。
 /// 按钮动作统一为代用户发出答复指令，渠道适配器负责翻译成平台键盘。
 pub fn render_card(interaction: &Interaction) -> (String, Vec<String>) {
     let short_id: String = interaction.id.chars().take(8).collect();
-    let detail = crate::util::truncate_chars(
-        &serde_json::to_string_pretty(&interaction.detail).unwrap_or_default(),
-        CARD_DETAIL_MAX_CHARS,
-    );
     let mut text = format!(
         "## ❓ 任务请求你的答复\n\n- **类型**：`{}`\n- **编号**：`{short_id}`\n",
         interaction.method
     );
-    if !detail.trim().is_empty() && detail != "null" {
-        text.push_str(&format!("\n```json\n{detail}\n```\n"));
+    // 正文优先用**人话摘要**；没有摘要才退回 detail 的 JSON。
+    //
+    // detail 是给程序看的载荷，直接 `to_string_pretty` 甩给用户是没法看的
+    // （作业临期提醒收到过一整块 `{"作业":…,"截止":…}`）。agent 协议那类
+    // 交互本来就是要看 JSON 的，没有 summary ⇒ 行为不变。
+    let body = interaction
+        .summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            crate::util::truncate_chars(
+                &serde_json::to_string_pretty(&interaction.detail).unwrap_or_default(),
+                CARD_DETAIL_MAX_CHARS,
+            )
+        });
+    if !body.trim().is_empty() && body != "null" {
+        if interaction.summary.is_some() {
+            text.push_str(&format!("\n{body}\n"));
+        } else {
+            text.push_str(&format!("\n```json\n{body}\n```\n"));
+        }
     }
     if interaction.options.is_empty() {
         // 开放题（pi input/editor）：没有选项，下一条回复就是答案。
@@ -143,6 +160,7 @@ mod tests {
 
     fn interaction(options: Vec<Value>) -> Interaction {
         Interaction {
+            summary: None,
             id: "run1-abcdef123456".into(),
             run_id: "run1".into(),
             request_id: json!(7),

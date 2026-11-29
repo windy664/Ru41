@@ -56,6 +56,7 @@ pub(super) async fn pi_ui_interact(context: &RunContext, event: &Value) -> Resul
         request_id: ui_id.clone(),
         method: format!("pi/{method}"),
         detail,
+        summary: None,
         options,
         expires_at,
         status: "pending".into(),

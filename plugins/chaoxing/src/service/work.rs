@@ -386,19 +386,18 @@ impl ChaoxingWorkTracker {
                                                 self.display_course(&course.title),
                                                 work.title,
                                             ));
-                                            // 点「已完成」顺手回勾待办。
-                                            if response["action"] == "done"
-                                                && let Some(todo_id) = self
-                                                    .store
-                                                    .document("chaoxing_work", &key)?
-                                                    .and_then(|d| {
-                                                        d.value
-                                                            .get("todo_id")
-                                                            .and_then(|v| v.as_str())
-                                                            .map(str::to_owned)
-                                                    })
-                                            {
-                                                let _ = self.todos.complete(&todo_id, now);
+                                            // ⚠️ **不回勾待办**：用户点「我已提交」不等于做完了。
+                                            // 完成判定以**平台状态**为准——上面的
+                                            // 「未交 → 已交」分支才回勾（那才是平台说的）。
+                                        }
+                                        work_common::ReminderAction::Verifying { due } => {
+                                            // 用户声称已提交，平台还没确认：继续提醒（2 小时一次）。
+                                            if due {
+                                                lines.push(format!(
+                                                    "- ⏳{}｜{}｜你标记过「我已提交」，但平台状态还没显示提交；若确实已交请忽略，否则请尽快提交",
+                                                    self.display_course(&course.title),
+                                                    work.title,
+                                                ));
                                             }
                                         }
                                         _ => {}

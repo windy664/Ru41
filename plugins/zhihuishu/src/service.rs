@@ -501,14 +501,16 @@ impl ZhihuishuTracker {
                             }
                             homework_work::ReminderAction::Acked(response) => {
                                 lines.push(format!("- ✅ {label}｜临期提醒已确认"));
-                                // 点「已完成」顺手回勾待办。
-                                if response["action"] == "done"
-                                    && let Some(todo_id) = existing
-                                        .as_ref()
-                                        .and_then(|d| d.value.get("todo_id"))
-                                        .and_then(|v| v.as_str())
-                                {
-                                    let _ = self.todos.complete(todo_id, now);
+                                // ⚠️ **不回勾待办**：用户点「我已提交」不等于做完了。
+                                // 完成判定以**平台状态**为准（状态翻转那条路径才回勾）。
+                                let _ = response;
+                            }
+                            homework_work::ReminderAction::Verifying { due } => {
+                                // 用户声称已提交，平台还没确认：继续提醒（2 小时一次）。
+                                if due {
+                                    lines.push(format!(
+                                        "- ⏳ {label}｜你标记过「我已提交」，但平台状态还没显示提交；若确实已交请忽略，否则请尽快提交"
+                                    ));
                                 }
                             }
                             _ => {}

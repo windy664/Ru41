@@ -1220,6 +1220,7 @@ mod tests {
     fn open_question_matches_pending_input_in_same_conversation() {
         use crate::domain::records::Interaction;
         let base = Interaction {
+            summary: None,
             id: "r-1".into(),
             run_id: "r".into(),
             request_id: serde_json::json!(1),

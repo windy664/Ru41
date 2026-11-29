@@ -192,6 +192,7 @@ fn interaction_reply_is_fenced_by_current_attempt() {
     let task = store.enqueue("approval", "hello").unwrap().task;
     let old = store.claim("old", 100, 10).unwrap().unwrap();
     let request = ru41::domain::records::Interaction {
+        summary: None,
         id: "interaction".into(),
         run_id: "run".into(),
         request_id: serde_json::json!(1),

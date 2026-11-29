@@ -39,6 +39,14 @@ pub struct Interaction {
     pub request_id: Value,
     pub method: String,
     pub detail: Value,
+    /// 人类可读摘要：卡片正文**优先**用它渲染。
+    ///
+    /// 为什么要有这个：`detail` 是给程序看的载荷，渲染成 JSON 代码块直接甩给
+    /// 用户是没法看的（作业临期提醒就出现过一整块 `{"作业":…,"截止":…}`）。
+    /// 有 summary 就渲染人话，没有才回退到 detail 的 JSON（agent 协议那种
+    /// 本来就适合看 JSON 的场景保持原样）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     pub options: Vec<Value>,
     pub expires_at: i64,
     pub status: String,

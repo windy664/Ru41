@@ -17,6 +17,7 @@ fn service() -> (Arc<SqliteTaskStore>, InteractionService) {
 
 fn interaction(expires_in: i64) -> Interaction {
     Interaction {
+        summary: None,
         id: "it-1".into(),
         run_id: "run-1-1".into(),
         request_id: serde_json::json!(7),
