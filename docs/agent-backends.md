@@ -20,6 +20,11 @@ Codex 适配器要求进程成功退出、收到 `turn.completed`、没有失败
 
 Codex `exec` 适配器的 `supports_resume=true`：带会话上下文的任务使用 `codex exec resume <session_id>`，宿主按渠道会话保存该不透明标识；无会话上下文的任务仍使用 `--ephemeral`。`codex-session` 与 Pi 不声明续接能力，标识不跨底座传递。
 
+底座 CLI 的能力（`--ephemeral` / `--ignore-user-config` / resume 支不支持 `--output-last-message`）靠**探测** `codex exec --help` 得到。探测有两个坑，2026-11-30 修：
+
+1. **探测失败 ≠ 旧版 CLI**。探测的 `execve` 会间歇性撞上 `ETXTBSY`（Text file busy）等临时故障 ⇒ 拿不到 help 输出。若把「探测失败」当成「这 CLI 是旧版」，就会悄悄丢掉 `--ephemeral`（会话被持久化）与 `--ignore-user-config`（用户自己的 codex 配置渗进来）。⇒ 探测失败要**退避重试**，且**不缓存**结论：一次瞬时抖动不该把整个进程生命周期都降级（探测结果按可执行文件路径缓存，只缓存成功的结果）。
+2. 探测以 `/` 为 cwd（不污染调用方目录），假脚本若把「写参数文件」当致命步骤，会在探测时直接死掉 ⇒ 等于「help 输出为空」⇒ 能力误判。装置侧要保证探测调用不依赖 cwd 可写。
+
 ## Agent Skills
 
 技能包位于 `src/modules/<module>/skills/<skill>/SKILL.md`，由 `BackendRegistry` 在启动时加载并经 `RunContext.skills` 传给任务。Codex 将技能写入任务目录 `.agents/skills`，使用原生发现；Pi 使用提示词注入。新底座应根据自身能力选择原生加载或提示词注入，不能让业务模块直接调用 Codex 专属路径或命令。

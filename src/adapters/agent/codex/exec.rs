@@ -43,15 +43,38 @@ impl Default for CliCaps {
     }
 }
 
+/// 探测一次 CLI 的 help 输出。
+///
+/// **spawn 失败要重试**：ETXTBSY（Text file busy）/ EMFILE / EAGAIN 都是**临时**
+/// 故障 —— 2026-11-30 实测：刚写好的可执行文件被 execve 撞上 ETXTBSY，
+/// 探测返回空 ⇒ 落回 `CliCaps::default()`（= 当成旧版 CLI）⇒ 悄悄丢掉
+/// `--ephemeral`（会话被持久化）与 `--ignore-user-config`（用户自己的 codex
+/// 配置渗进来）。一次瞬时抖动不该把行为降级一整天，所以这里退避重试。
 fn help_text(executable: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new(executable)
-        .args(args)
-        // 探测不得继承 stdin（假脚本可能 cat 等输入），也不得污染调用方目录。
-        .stdin(std::process::Stdio::null())
-        .current_dir("/")
-        .output()
-        .ok()?;
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    const ATTEMPTS: u32 = 4;
+    for attempt in 1..=ATTEMPTS {
+        let out = Command::new(executable)
+            .args(args)
+            // 探测不得继承 stdin（假脚本可能 cat 等输入），也不得污染调用方目录。
+            .stdin(std::process::Stdio::null())
+            .current_dir("/")
+            .output();
+        match out {
+            Ok(o) => return Some(String::from_utf8_lossy(&o.stdout).into_owned()),
+            Err(e) => {
+                if attempt == ATTEMPTS {
+                    eprintln!(
+                        "[codex] CLI 能力探测失败（{e}），按旧版 CLI 处理: {} {}",
+                        executable.display(),
+                        args.join(" ")
+                    );
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25 * u64::from(attempt)));
+            }
+        }
+    }
+    None
 }
 
 fn cli_caps(executable: &Path) -> CliCaps {
@@ -73,7 +96,10 @@ fn cli_caps(executable: &Path) -> CliCaps {
             ignore_user_config: exec_help.contains("--ignore-user-config"),
             resume_output_last_message: resume_help.contains("--output-last-message"),
         },
-        _ => CliCaps::default(),
+        // 探测失败（临时故障）⇒ 保守按旧版 CLI 处理，但**不缓存**：
+        // 缓存下来等于一次瞬时抖动把整个进程生命周期都降级（2026-11-30 实测的
+        // CI 间歇红根因）。不缓存 ⇒ 下一轮重新探测。
+        _ => return CliCaps::default(),
     };
     let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     guard.get_or_insert_with(Default::default).insert(key, caps);

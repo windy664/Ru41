@@ -14,7 +14,9 @@ fn executable(dir: &Path, body: &str) -> PathBuf {
     let script = format!(
         r#"#!/bin/sh
 set -eu
-printf '%s\n' "$@" > received-args.txt
+# 写参数文件失败不能让脚本死掉：能力探测把 cwd 设成 /（不可写），
+# 脚本一死就等于「help 输出为空」⇒ 探测把能力误判成旧版 CLI。
+printf '%s\n' "$@" > received-args.txt 2>/dev/null || true
 output=''
 while [ "$#" -gt 0 ]; do
   if [ "$1" = '--output-last-message' ]; then shift; output="$1"; fi
@@ -102,10 +104,12 @@ async fn cli_caps_probe_controls_ephemeral_and_ignore_user_config() {
         let path = dir.path().join(name);
         let script = format!(
             r#"#!/bin/sh
-if [ "$1" = exec ] && [ "$2" = --help ]; then
-  printf '%s\n' '{help_text}'
-  exit 0
-fi
+# 任何带 --help 的调用都是**能力探测** ⇒ 只回 help，不写参数日志。
+# 否则探测那次调用会把参数日志覆盖成探测的参数，断言读到的是探测的 args
+# （2026-11-30 实测：CI 上这条用例间歇红，根因就是探测与真调用抢同一个日志文件）。
+case " $* " in
+  *" --help "*) printf '%s\n' '{help_text}'; exit 0 ;;
+esac
 printf '%s\n' "$@" > "{log}"
 output=''
 while [ "$#" -gt 0 ]; do
@@ -114,7 +118,7 @@ while [ "$#" -gt 0 ]; do
 done
 cat > /dev/null
 echo '{{"type":"turn.completed"}}'
-printf '%s' '{{"summary":"ok"}}' > "$output"
+if [ -n "$output" ]; then printf '%s' '{{"summary":"ok"}}' > "$output"; fi
 "#,
             log = log.display()
         );
@@ -148,6 +152,62 @@ printf '%s' '{{"summary":"ok"}}' > "$output"
             "bin={bin:?} args={args}"
         );
     }
+}
+
+/// 探测失败**不缓存**：一次瞬时失败不该把整个进程生命周期都降级成「旧版 CLI」。
+///
+/// 2026-11-30 CI 间歇红的根因：能力探测的 execve 撞上 `ETXTBSY`（Text file busy）
+/// ⇒ 探测返回空 ⇒ 落回 `CliCaps::default()`（= 当成旧版）⇒ 悄悄丢掉
+/// `--ephemeral`（会话被持久化）与 `--ignore-user-config`（用户配置渗进来），
+/// 而且这个错误结论还被**进程级缓存**下来，再也翻不了身。
+///
+/// 这里用「二进制一开始不存在」把探测失败做成确定性的：第一次跑必失败；
+/// 之后把现代版 CLI 放上去，第二次跑必须**重新探测**并带上 `--ephemeral`
+/// —— 若失败被缓存，这条断言就会红。
+#[tokio::test]
+async fn failed_cap_probe_is_not_cached() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("late-codex");
+    let log = dir.path().join("args.log");
+    let modern = format!(
+        r#"#!/bin/sh
+case " $* " in
+  *" --help "*) printf '%s\n' '--ephemeral --ignore-user-config --json'; exit 0 ;;
+esac
+printf '%s\n' "$@" > "{log}"
+output=''
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = '--output-last-message' ]; then shift; output="$1"; fi
+  shift
+done
+cat > /dev/null
+echo '{{"type":"turn.completed"}}'
+if [ -n "$output" ]; then printf '%s' '{{"summary":"ok"}}' > "$output"; fi
+"#,
+        log = log.display()
+    );
+    let make_agent = |executable: PathBuf| CodexAgent {
+        sandbox: ru41::adapters::agent::codex::SandboxMode::default(),
+        executable,
+        model: None,
+        config_overrides: Vec::new(),
+        output_schema: true,
+    };
+
+    // 第一次：二进制不存在 ⇒ 探测 spawn 失败 ⇒ 运行也起不来。
+    let first = make_agent(bin.clone());
+    assert!(first.run(request(dir.path())).await.is_err());
+
+    // 放上现代版 CLI ⇒ 第二次必须重新探测并用上新版能力。
+    std::fs::write(&bin, modern).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let second = make_agent(bin.clone());
+    second.run(request(dir.path())).await.unwrap();
+    let args = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        args.contains("--ephemeral") && args.contains("--ignore-user-config"),
+        "探测失败被缓存了：args={args}"
+    );
 }
 
 #[tokio::test]
