@@ -1552,7 +1552,7 @@ async fn work_due_soon_nags_once_daily() {
     let store = Arc::new(SqliteTaskStore::open(&dir.path().join("state.db")).unwrap());
     let channel = mock_channel();
     let tracker = make_work_tracker(
-        store,
+        store.clone(),
         &format!("http://{addr}"),
         dir.path().join("cookies.json"),
         Some(channel.clone()),
@@ -1568,6 +1568,19 @@ async fn work_due_soon_nags_once_daily() {
     let report = tracker.poll_once().await.unwrap();
     assert_eq!(report.due_soon, 1);
     assert!(channel.sent.lock().unwrap().last().unwrap().contains("⏰"));
+
+    // 临期提醒是**纯消息通知**：不建交互卡片 ⇒ 没有按钮
+    // （2026-11-30 用户要求：消息提醒不需要提醒按钮——提醒只需「告知」，
+    //  完成与否由平台状态判定，用户点任何按钮都不能代表他交了）。
+    assert!(
+        store.documents("interaction", 100).unwrap().is_empty(),
+        "临期提醒不该建交互卡片（卡片就意味着有按钮要人点）"
+    );
+    // 正文是人话：课程｜作业｜截止｜还剩多久，不是 JSON 载荷。
+    let text = channel.sent.lock().unwrap().join("\n");
+    assert!(text.contains("作业一：函数极限"), "{text}");
+    assert!(text.contains("还剩约"), "{text}");
+    assert!(!text.contains("{\"作业\""), "不该甩 JSON 载荷：{text}");
 
     // 三轮：当日去重，不再重复提醒
     let report = tracker.poll_once().await.unwrap();

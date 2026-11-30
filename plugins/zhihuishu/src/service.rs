@@ -2,7 +2,6 @@ use anyhow::Result;
 use ru41::{
     app::homework_work,
     app::todo::TodoService,
-    domain::NotifyRoute,
     domain::todo::{TodoInput, TodoItem, TodoOptions, TodoPriority, TodoSource},
     ports::{channel::NotifyChannel, storage::TaskStore, vault::Vault},
 };
@@ -419,9 +418,7 @@ impl ZhihuishuTracker {
                     }
                 }
                 if is_completed {
-                    // 临期确认卡片同步收口，不再追发。
-                    let _ =
-                        homework_work::close_reminder(&self.store, "zhihuishu", "zs", &key, now);
+                    // 平台说已交 ⇒ 这条作业不再提醒（待办已在上面回勾）。
                     continue;
                 }
 
@@ -471,45 +468,14 @@ impl ZhihuishuTracker {
                         should_notify = true;
                         reason = "已过期";
                     }
-                } else if is_due_soon && !is_optional(task) {
-                    // 临期（必选）：确认卡片 + 未确认每 2 小时追发，直到确认/提交/过期。
-                    if let (Some(notifier), Some(end)) = (self.notifier.as_ref(), end_ts) {
-                        let route = NotifyRoute {
-                            channel: notifier.channel_id().into(),
-                            target: self.config.notify_target.clone(),
-                            msg_id: None,
-                        };
-                        let detail = serde_json::json!({
-                            "课程": course_name,
-                            "作业": task.title,
-                            "截止": task.end_at,
-                        });
-                        match homework_work::remind_escalating(
-                            &self.store,
-                            "zhihuishu",
-                            "zs",
-                            &key,
-                            "作业临期提醒",
-                            detail,
-                            end,
-                            &route,
-                            now,
-                        )? {
-                            homework_work::ReminderAction::Created => {
-                                should_notify = true;
-                                reason = "临近截止";
-                            }
-                            homework_work::ReminderAction::Acked(_response) => {
-                                lines.push(format!("- ✅ {label}｜临期提醒已确认"));
-                                // ⚠️ **不回勾待办**：用户点「知道了」只说明他看到了提醒，
-                                // 不说明做完了。完成判定以**平台状态**为准
-                                // （状态翻转那条路径才回勾）。
-                            }
-                            _ => {}
-                        }
-                    }
                 } else if is_due_soon {
-                    // 选做：保持每日最多一次的文本提醒，不发确认卡片。
+                    // 临期：**纯消息通知**（必选与选做同一条路），每天最多一条。
+                    //
+                    // 为什么不再发确认卡片：提醒只需要「告知」，不需要用户点
+                    // 什么 —— 完成与否由平台状态判定，用户点任何按钮都不能代表
+                    // 他交了（2026-11-30 用户要求：消息提醒不需要提醒按钮）。
+                    // 没有按钮 ⇒ 也就没有「点一下就不再提醒」这个停止条件 ⇒
+                    // 改成**每天最多一条**，别每 2 小时刷一次。
                     let nag_key = format!("{key}:{today}");
                     let nagged = self.store.document("zhihuishu_alert", &nag_key)?.is_some();
                     if !nagged && self.notifier.is_some() {
@@ -531,8 +497,12 @@ impl ZhihuishuTracker {
                         _ => "🆕",
                     };
                     let todo_note = if todo_created { "｜已入待办" } else { "" };
+                    // 剩余多久：只说人话（「还剩约 1 天」），别让人自己算。
+                    let left = end_ts
+                        .map(|end| homework_work::remaining_phrase(end, now))
+                        .unwrap_or_default();
                     lines.push(format!(
-                        "- {icon} {label}｜{reason}｜截止 {}{todo_note}",
+                        "- {icon} {label}｜{reason}｜截止 {}{left}{todo_note}",
                         task.end_at.as_deref().map(fmt_due).unwrap_or("未知"),
                     ));
                 }

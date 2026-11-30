@@ -1332,7 +1332,9 @@ mod tests {
         // 限流冷却键同样要能覆盖写（否则冷却期永远停在第一次那次）。
         tracker.put_meta("rate_limited_until", serde_json::json!({ "ts": 9000 }))?;
         tracker.put_meta("rate_limited_until", serde_json::json!({ "ts": 12000 }))?;
-        let doc = store.document("chaoxing_meta", "rate_limited_until")?.unwrap();
+        let doc = store
+            .document("chaoxing_meta", "rate_limited_until")?
+            .unwrap();
         assert_eq!(doc.value["ts"], 12000, "第二次写必须覆盖");
         assert!(!tracker.off_window_poll_due(10000)?);
         Ok(())

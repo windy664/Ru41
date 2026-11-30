@@ -305,14 +305,7 @@ impl ChaoxingWorkTracker {
                                 {
                                     let _ = self.todos.complete(todo_id, now);
                                 }
-                                // 临期确认卡片同步收口，不再追发。
-                                let _ = work_common::close_reminder(
-                                    &self.store,
-                                    "chaoxing",
-                                    "cx",
-                                    &key,
-                                    now,
-                                );
+                                // 平台说已交 ⇒ 这条作业不再提醒。
                             }
                         } else if open {
                             let end_ts = deadline.as_deref().and_then(|s| {
@@ -345,53 +338,34 @@ impl ChaoxingWorkTracker {
                                     ));
                                 }
                             } else if is_due_soon {
-                                // 临期：确认卡片 + 未确认每 2 小时追发（直到确认/提交/过期）。
-                                if let (Some(notifier), Some(end)) =
-                                    (self.notifier.as_ref(), end_ts)
+                                // 临期：**纯消息通知**，每天最多一条 —— 不建卡片、不带按钮。
+                                //
+                                // 提醒只需要「告知」：完成与否由平台状态判定，用户点
+                                // 什么都不能代表他交了（2026-11-30 用户要求：消息提醒
+                                // 不需要提醒按钮）。没有按钮 ⇒ 也就没有「点一下就
+                                // 不再提醒」这个停止条件 ⇒ 每天一条，别刷屏。
+                                let alert_key = format!("due:{today}:{key}");
+                                if self
+                                    .store
+                                    .document("chaoxing_work_alert", &alert_key)?
+                                    .is_none()
                                 {
-                                    let route = ru41::domain::NotifyRoute {
-                                        channel: notifier.channel_id().into(),
-                                        target: self.config.notify_target.clone(),
-                                        msg_id: None,
-                                    };
-                                    let detail = serde_json::json!({
-                                        "课程": self.display_course(&course.title),
-                                        "作业": work.title,
-                                        "截止": deadline.as_deref().unwrap_or("未知"),
-                                    });
-                                    match work_common::remind_escalating(
-                                        &self.store,
-                                        "chaoxing",
-                                        "cx",
-                                        &key,
-                                        "作业临期提醒",
-                                        detail,
-                                        end,
-                                        &route,
-                                        now,
-                                    )? {
-                                        work_common::ReminderAction::Created => {
-                                            due_soon += 1;
-                                            lines.push(format!(
-                                                "- ⏰{}｜{}｜{}天内截止（{}）｜已发确认卡片，未确认每 2 小时追发",
-                                                self.display_course(&course.title),
-                                                work.title,
-                                                self.config.work_due_days,
-                                                deadline.as_deref().unwrap_or("未知"),
-                                            ));
-                                        }
-                                        work_common::ReminderAction::Acked(_response) => {
-                                            lines.push(format!(
-                                                "- ✅{}｜{}｜临期提醒已确认",
-                                                self.display_course(&course.title),
-                                                work.title,
-                                            ));
-                                            // ⚠️ **不回勾待办**：用户点「知道了」只说明他看到了
-                                            // 提醒，不说明做完了。完成判定以**平台状态**为准——
-                                            // 上面的「未交 → 已交」分支才回勾（那才是平台说的）。
-                                        }
-                                        _ => {}
-                                    }
+                                    self.store.put_document(
+                                        "chaoxing_work_alert",
+                                        &alert_key,
+                                        None,
+                                        &serde_json::json!({ "ts": now }),
+                                    )?;
+                                    due_soon += 1;
+                                    lines.push(format!(
+                                        "- ⏰{}｜{}｜{}截止（{}）",
+                                        self.display_course(&course.title),
+                                        work.title,
+                                        deadline.as_deref().unwrap_or("未知"),
+                                        end_ts
+                                            .map(|end| work_common::remaining_phrase(end, now))
+                                            .unwrap_or_default(),
+                                    ));
                                 }
                             }
                             // 截止时间若首次拿到，回写快照

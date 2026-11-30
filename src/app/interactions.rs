@@ -190,6 +190,34 @@ mod tests {
         assert_eq!(labels, vec!["accept", "decline"]);
     }
 
+    /// 交互带 `summary` 时，正文渲染**人话摘要**，不甩 JSON 代码块。
+    ///
+    /// 这是插件 API 的通用能力（任何插件卡片都能带一段人话正文）；没有 summary
+    /// 的交互（agent 协议那类）仍然渲染 detail 的 JSON ⇒ 行为不变。
+    #[test]
+    fn card_prefers_human_readable_summary_over_json_detail() {
+        let mut interaction = interaction(vec![json!({"decision": "accept"})]);
+        interaction.summary = Some("**第三讲 小组课堂表现题（8分）**\n- 截止：2026-11-30".into());
+        let (text, _) = render_card(&interaction);
+        assert!(text.contains("第三讲 小组课堂表现题（8分）"), "{text}");
+        assert!(
+            !text.contains("```json"),
+            "有人话摘要就不该再甩 JSON：{text}"
+        );
+        assert!(!text.contains("rm -rf"), "{text}");
+
+        // 没有 summary ⇒ 仍是 JSON 代码块（agent 协议交互行为不变）。
+        let (json_text, _) = render_card(&interaction_without_summary());
+        assert!(json_text.contains("```json"), "{json_text}");
+        assert!(json_text.contains("rm -rf"), "{json_text}");
+    }
+
+    fn interaction_without_summary() -> Interaction {
+        let mut interaction = interaction(vec![json!({"decision": "accept"})]);
+        interaction.summary = None;
+        interaction
+    }
+
     #[test]
     fn card_caps_options_and_notes_overflow() {
         let interaction = interaction(

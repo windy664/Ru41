@@ -326,6 +326,41 @@ fn rejects_malformed_report() {
 }
 
 #[tokio::test]
+async fn due_soon_reminder_is_a_plain_message_without_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = make_store(dir.path());
+    let channel = mock_channel();
+    let path = write_report(dir.path(), &sample_report_json());
+    let tracker = make_tracker(&store, path.clone(), Some(channel.clone()));
+
+    tracker.poll_once().await.unwrap();
+
+    // 临期提醒**不建交互卡片** ⇒ 没有按钮（2026-11-30 用户要求：消息提醒
+    // 不需要提醒按钮——提醒只需「告知」，完成与否由平台状态判定）。
+    assert!(
+        store.documents("interaction", 100).unwrap().is_empty(),
+        "临期提醒不该建交互卡片（卡片就意味着有按钮要人点）"
+    );
+
+    // 通知正文是人话：课程｜作业｜截止｜还剩多久，不是 JSON 载荷。
+    let text = channel.sent.lock().unwrap().join("\n");
+    assert!(text.contains("第五节课 课前测"), "{text}");
+    assert!(text.contains("临近截止"), "{text}");
+    assert!(text.contains("还剩约"), "{text}");
+    assert!(!text.contains("{\"作业\""), "不该甩 JSON 载荷：{text}");
+
+    // 每天最多一条：当天再轮询不重复提醒（没有按钮 ⇒ 没有「点一下就不再提醒」
+    // 这个停止条件，所以靠每日节流，别刷屏）。
+    let before = channel.sent.lock().unwrap().len();
+    tracker.poll_once().await.unwrap();
+    assert_eq!(
+        channel.sent.lock().unwrap().len(),
+        before,
+        "同一天不该重复提醒临期作业"
+    );
+}
+
+#[tokio::test]
 async fn notifies_new_tasks_once_then_idempotent() {
     let dir = tempfile::tempdir().unwrap();
     let store = make_store(dir.path());
