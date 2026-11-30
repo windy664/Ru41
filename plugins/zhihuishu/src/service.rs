@@ -537,13 +537,11 @@ impl ZhihuishuTracker {
                 card.raw(line);
             }
             let message = card.build();
-            let mut markup = ru41::ports::commands::ReplyMarkup::new();
-            markup.push_row(vec![ru41::ports::commands::MarkupButton::new(
-                "📋 作业清单",
-                "/作业",
-            )]);
+            // ⚠️ **纯文本，不带任何按钮**（2026-11-30 用户要求：消息提醒不需要
+            // 提醒按钮）。原先这里挂了个「📋 作业清单」快捷键 ⇒ 也去掉了；
+            // 要看清单手打 `/作业` 就行。
             notifier
-                .send_with_markup(&self.config.notify_target, None, &message, &markup)
+                .send(&self.config.notify_target, None, &message)
                 .await?;
             notified = true;
         }

@@ -16,6 +16,8 @@ use std::{
 #[derive(Default)]
 struct MockChannel {
     sent: Mutex<Vec<String>>,
+    /// 带按钮发送时记下按钮命令；普通发送留空 ⇒ 断言「这条消息没有按钮」。
+    buttons: Mutex<Vec<String>>,
 }
 
 impl NotifyChannel for MockChannel {
@@ -30,6 +32,25 @@ impl NotifyChannel for MockChannel {
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'a>> {
         Box::pin(async move {
             self.sent.lock().unwrap().push(format!("{target}|{text}"));
+            Ok(())
+        })
+    }
+    fn send_with_markup<'a>(
+        &'a self,
+        target: &'a str,
+        _msg_id: Option<&'a str>,
+        text: &'a str,
+        markup: &'a ru41::ports::commands::ReplyMarkup,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'a>> {
+        let buttons: Vec<String> = markup
+            .rows
+            .iter()
+            .flatten()
+            .map(|b| b.command.clone())
+            .collect();
+        Box::pin(async move {
+            self.sent.lock().unwrap().push(format!("{target}|{text}"));
+            self.buttons.lock().unwrap().extend(buttons);
             Ok(())
         })
     }
@@ -348,6 +369,12 @@ async fn due_soon_reminder_is_a_plain_message_without_card() {
     assert!(text.contains("临近截止"), "{text}");
     assert!(text.contains("还剩约"), "{text}");
     assert!(!text.contains("{\"作业\""), "不该甩 JSON 载荷：{text}");
+    // 提醒消息**不带任何按钮**（2026-11-30 用户要求：消息提醒不需要提醒按钮）。
+    assert!(
+        channel.buttons.lock().unwrap().is_empty(),
+        "作业提醒消息不该带按钮：{:?}",
+        channel.buttons.lock().unwrap()
+    );
 
     // 每天最多一条：当天再轮询不重复提醒（没有按钮 ⇒ 没有「点一下就不再提醒」
     // 这个停止条件，所以靠每日节流，别刷屏）。
