@@ -54,6 +54,46 @@ python3 -u scripts/test_plan_targets.py     # 自测
   且 **有刷课器认得这门课的页面**（见下）。
 - 每晚最多 3 门（`--max`），避免一晚刷不完反而被风控盯上。
 
+## 轮次日志与通知口径（2026-11-30）
+
+刷课现在由 Ru41 的 `course-brush` 插件驱动（不是 systemd timer）：插件每小时问一次
+sidecar「今天该不该刷」，该刷就 `POST /brush` 同步跑一轮。
+
+**每一轮都要落 `data/brush_log.json`**（`scripts/brush_log.py`，纯 stdlib）：
+
+| 字段 | 含义 |
+|---|---|
+| `generated_at` | **UTC** 的 naive 串（`brush_log.utc_stamp` 显式按 UTC 算，不依赖容器 TZ）；serve 那边换算成 CST |
+| `outcome` | `brushed`（真刷了）/ `nothing_to_do`（没什么可刷）/ `failed`（这轮没跑成） |
+| `reason` | 一句话说明 |
+| `targets_generated_at` | 这轮开跑时目标清单的版本（清单变了就该再刷一轮） |
+| `results` | 每门课的结果（`watched` / `browsed` / `failed` / `progress_after`） |
+
+⚠️ **「没课可刷」也必须写日志**。以前这里是提前 `return 0` 不写 ⇒ `brush_log` 停在上一轮
+⇒ `/status` 只能返回两天前的旧结果 ⇒ 插件把它当「本轮」渲染（用户看到「本轮: 程序设计基础
+看了 0 项」，其实是 11-28 的旧数据），而且 due 判定一直说「今天该刷」⇒ 每小时重跑、
+每次都通知 ⇒ 2026-11-30 当天连发 3 条一模一样的噪音通知（21:07 / 21:12 / 22:12）。
+
+「今天该不该刷」的判定（`serve.py::due_decision`，按这一轮的 `outcome`）：
+
+| 上一轮 | 今天还刷吗 |
+|---|---|
+| `brushed` | 不刷（一天一轮） |
+| `nothing_to_do` | 不刷；**但目标清单变了就再刷** |
+| `failed` | **要刷**（故障不该让一整天不刷） |
+
+通知口径（Ru41 侧 `plugins/course-brush`）：**真刷了或出错了才通知**；「今天没什么可刷」
+是日常状态 ⇒ 不通知（噪音）。插件还按**日期**说清是「本轮」还是「上一轮（11-28）」，
+并把「内容已发布」和「已学完」分开列（`content_published` ≠ 进度 100%）。
+
+自测（纯 stdlib，宿主上即可）：
+
+```bash
+python3 -u scripts/test_brush_courses_round.py   # 没课可刷也要落轮次日志
+python3 -u scripts/test_serve_round_status.py    # /status 的轮次视图 + due 判定
+python3 -u scripts/test_serve_due_decision.py    # 跨零点/失败重试/占窗口
+```
+
 ## 两个刷课引擎（2026-11-21 首跑后加的）
 
 上游 Autovisor 认课**不靠域名、靠 DOM 选择器**（`modules/lesson_navigation.py` 的

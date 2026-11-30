@@ -24,16 +24,51 @@ pub struct TargetCourse {
 #[serde(default)]
 pub struct RoundResult {
     pub title: Option<String>,
+    /// 看完的视频数。
     pub watched: Option<usize>,
+    /// 浏览过的文档数(PDF/PPT 等)。
+    ///
+    /// ⚠️ 以前这个字段**根本没从 sidecar 暴露出来** ⇒ 一轮浏览了 7 份文档的课
+    /// 被渲染成「看了/浏览了 0 项」(2026-11-30 用户看到的即是这种失真)。
+    pub browsed: Option<usize>,
     pub failed: Option<usize>,
     pub error: Option<String>,
+    /// 这门课刷完之后平台侧报的学习进度(0-100)。
+    pub progress_after: Option<i64>,
 }
 
+/// 上一轮(最近一次刷课尝试)的摘要。
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct LastRound {
+    /// 这一轮跑完的时间(CST 串, sidecar 那边换算过)。
     pub generated_at: Option<String>,
+    /// 这一轮的**日期**(CST, "YYYY-MM-DD")—— 用来区分「本轮」与「上一轮」。
+    pub round_date: Option<String>,
+    /// 这一轮的结论: `brushed` / `nothing_to_do` / `failed`。
+    ///
+    /// ⭐ 没有这个字段就没法判断「这一轮到底干了什么」⇒ 插件只能把上一轮
+    /// 的旧数据当成本轮渲染(2026-11-30 的失真通知就是这么来的)。
+    pub outcome: Option<String>,
+    /// 结论的一句话说明。
+    pub reason: Option<String>,
+    /// 这一轮开跑时目标清单的版本(用来判断清单有没有变)。
+    pub targets_generated_at: Option<String>,
     pub results: Vec<RoundResult>,
+}
+
+/// 平台侧采集到的**单门课**状态。
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct CourseState {
+    pub title: Option<String>,
+    pub platform: Option<String>,
+    /// 总学习进度(0-100); None = 平台没给(非视频课 / 读不到)。
+    pub progress: Option<i64>,
+    /// 内容有没有发布; None = 判断不了。
+    ///
+    /// ⚠️ `true` 只表示「内容已发布、现在可以刷」, **不是「已学完」**。
+    pub content_published: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -44,6 +79,8 @@ pub struct ReportSummary {
     pub courses: Option<usize>,
     pub tasks: Option<usize>,
     pub content_ready: Vec<String>,
+    /// 每门课的状态 —— 用来回答用户真正关心的「**全看完了吗**」。
+    pub course_states: Vec<CourseState>,
 }
 
 /// `/status` 的响应。

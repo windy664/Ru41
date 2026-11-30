@@ -54,12 +54,21 @@ jobs:
         # 这些脚本以前只靠「上生产机手动跑」验证 —— 于是 2026-11-21 出了
         # 「采集器算出 progress、写盘时漏掉」这种**不报错**的 bug 都没人发现
         # (刷课目标生成器读到的永远是 None)。纯 stdlib, 几秒钟, 没必要省。
+        #
+        # ⭐ 2026-11-30 加了「没课可刷也要落轮次日志」这一组:
+        # 以前 brush_courses 提前 return 0 不写日志 ⇒ /status 返回两天前的旧结果
+        # ⇒ 插件把它当「本轮」渲染, 而且每小时通知一次(当天连发 3 条噪音通知)。
         run: |
           set -euo pipefail
           cd sidecar/zhihuishu-sidecar
           python3 -u scripts/test_plan_targets.py
           python3 -u scripts/test_report_entry.py
           python3 -u scripts/test_polymas_state.py
+          python3 -u scripts/test_no_video_courses.py
+          python3 -u scripts/test_brush_courses_round.py
+          python3 -u scripts/test_serve_round_status.py
+          python3 -u scripts/test_serve_due_decision.py
+          python3 -u scripts/test_serve_status_stamp.py
 
       - uses: docker/setup-buildx-action@v3
 

@@ -39,6 +39,8 @@ from pathlib import Path
 sys.path.insert(0, "/app")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import brush_log  # noqa: E402  —— 纯 stdlib, 轮次结论与「该不该刷」判定都靠它
+
 DATA_DIR = Path(os.environ.get("SIDECAR_DATA", "/app/data"))
 TARGETS_PATH = DATA_DIR / "targets.json"
 BRUSH_LOG_PATH = DATA_DIR / "brush_log.json"
@@ -136,7 +138,62 @@ def cst_stamp(raw: str | None) -> str | None:
     return parsed.strftime("%Y-%m-%d %H:%M:%S") if parsed else raw
 
 
-def due_decision(brush_log: dict) -> tuple[bool, str]:
+def round_view(round_log: dict) -> dict:
+    """最近一次刷课尝试的对外视图(插件渲染用)。
+
+    ⭐ 这一层是「通知不失真」的关键(2026-11-30):
+    以前只暴露 generated_at + results, 插件无从判断这轮是**今天跑的**还是
+    **上一轮的旧数据** ⇒ 把 11-28 的结果渲染成「本轮」。
+    现在把结论(outcome)、日期(round_date)、原因(reason)都带上,
+    插件自己就能说清「本轮干了什么 / 上一轮是哪天」。
+    """
+    outcome = brush_log.round_outcome(round_log)
+    parsed = parse_generated_at(round_log.get("generated_at"))
+    return {
+        "generated_at": cst_stamp(round_log.get("generated_at")),
+        "round_date": parsed.strftime("%Y-%m-%d") if parsed else None,
+        "outcome": outcome,
+        "skipped": outcome == brush_log.OUTCOME_NOTHING,
+        "reason": round_log.get("reason"),
+        "targets_generated_at": round_log.get("targets_generated_at"),
+        "results": [
+            {
+                "title": r.get("title"),
+                "watched": len(r.get("watched") or []),
+                # 浏览(PDF/PPT 等文档)的个数 —— 以前这个字段**根本没暴露**,
+                # 于是「浏览了 7 份文档」被渲染成「看了 0 项」。
+                "browsed": len(r.get("browsed") or []),
+                "failed": len(r.get("failed") or []),
+                "error": r.get("error"),
+                "progress_after": r.get("progress_after"),
+            }
+            for r in (round_log.get("results") or [])
+        ],
+    }
+
+
+def report_courses(report: dict) -> list[dict]:
+    """平台侧采集到的每门课的状态(标题 / 进度 / 内容有没有发布)。
+
+    插件拿它回答用户真正关心的问题「**全看完了吗**」——
+    content_published 只是「内容已发布、现在可以刷」, **不是「已学完」**。
+    """
+    out = []
+    for course in report.get("courses") or []:
+        if not isinstance(course, dict):
+            continue
+        out.append(
+            {
+                "title": course.get("title"),
+                "platform": course.get("platform"),
+                "progress": course.get("progress"),
+                "content_published": course.get("content_published"),
+            }
+        )
+    return out
+
+
+def due_decision(round_log: dict, targets: dict | None = None) -> tuple[bool, str]:
     """今天该不该刷一轮。返回 (该刷, 理由)。
 
     判据:
@@ -146,15 +203,29 @@ def due_decision(brush_log: dict) -> tuple[bool, str]:
       4. 其余 → 该刷。
     ⚠️ 「凌晨那一轮」不算今天刷过(2026-11-26 实测踩到):
     上一轮跑在 23:52→00:52 跨了零点, generated_at 落在 00:52,
-    于是「今天已经刷过一轮」成立 → 当天 19:00 的窗口被吃掉,
-    整天不再刷。判据收紧成: 最后一轮的**时刻**落在凌晨(默认 06:00 前)
-    时, 视作「昨天深夜那轮」, 不占用今天的窗口。
+    于是「今天已经刷过一轮」成立 → 当天 19:00 的窗口被吃掉, 整天不再刷。判据收紧成:
+    最后一轮的**时刻**落在凌晨(默认 06:00 前)时, 视作「昨天深夜那轮」, 不占用今天的窗口。
+
+    ⭐ 2026-11-30 加: 「今天这一轮干了什么」也参与判定:
+      * brushed       → 占了今天的窗口, 不再刷(一天一轮);
+      * nothing_to_do → 也占窗口(没什么可刷就是今天的结论), **但清单变了就再刷**;
+      * failed        → **不占**窗口 ⇒ 下一轮重试(故障不该让一整天不刷)。
     """
     if BRUSH_LOCK.locked():
         return False, "上一轮还没跑完"
     now = local_now()
-    last = parse_generated_at(brush_log.get("generated_at"))
+    last = parse_generated_at(round_log.get("generated_at"))
+    outcome = brush_log.round_outcome(round_log)
+    last_targets = round_log.get("targets_generated_at")
+    current_targets = (targets or {}).get("generated_at")
+
     if last is not None and last.date() == now.date() and last.hour >= LATE_NIGHT_CUTOFF_HOUR:
+        if outcome == brush_log.OUTCOME_FAILED:
+            return True, f"上一轮没跑成（{last:%m-%d %H:%M}），该重试"
+        if outcome == brush_log.OUTCOME_NOTHING:
+            if current_targets and last_targets and current_targets != last_targets:
+                return True, f"目标清单有更新（{current_targets}），该刷"
+            return False, f"今天已经查过：没有要刷的课（{last:%m-%d %H:%M}）"
         return False, f"今天已经刷过一轮（{last:%m-%d %H:%M}）"
     if now.hour < DEFAULT_DAILY_HOUR:
         return False, f"还没到开工点（{DEFAULT_DAILY_HOUR} 点，现在 {now:%H:%M}）"
@@ -167,11 +238,11 @@ def due_decision(brush_log: dict) -> tuple[bool, str]:
 
 def status_payload() -> dict:
     targets = read_json(TARGETS_PATH, {}) or {}
-    brush_log = read_json(BRUSH_LOG_PATH, {}) or {}
+    brush_log_data = read_json(BRUSH_LOG_PATH, {}) or {}
     report = read_json(REPORT_PATH, {}) or {}
     courses = report.get("courses") or []
     ready = [c.get("title") for c in courses if c.get("content_published") is True]
-    due, due_reason = due_decision(brush_log)
+    due, due_reason = due_decision(brush_log_data, targets)
     now = local_now()
     return {
         "ok": True,
@@ -181,27 +252,18 @@ def status_payload() -> dict:
         "due": due,
         "due_reason": due_reason,
         "daily_hour": DEFAULT_DAILY_HOUR,
-        "generated_at": cst_stamp(brush_log.get("generated_at")),
+        "generated_at": cst_stamp(brush_log_data.get("generated_at")),
         "targets_generated_at": targets.get("generated_at"),
         "courses": course_summary(),
-        "last_round": {
-            "generated_at": cst_stamp(brush_log.get("generated_at")),
-            "results": [
-                {
-                    "title": r.get("title"),
-                    "watched": len(r.get("watched") or []),
-                    "failed": len(r.get("failed") or []),
-                    "error": r.get("error"),
-                }
-                for r in (brush_log.get("results") or [])
-            ],
-        },
+        "last_round": round_view(brush_log_data),
         "report": {
             "generated_at": report.get("generated_at"),
             "login_ok": report.get("login_ok"),
             "courses": len(courses),
             "tasks": len(report.get("tasks") or []),
             "content_ready": ready,
+            # 每门课的状态(进度/内容是否发布) —— 用来回答「全看完了吗」。
+            "course_states": report_courses(report),
         },
     }
 
