@@ -161,10 +161,19 @@ impl FanoutNotifier {
             return Ok(());
         }
         let mut revision = revision.map(|r| r + 1).unwrap_or(1);
+        // 记录**尝试过**哪些渠道（哪怕失败）—— Telegram 通道的 send 不打任何日志，
+        // 没有这个字段就完全看不出「通知到底发到哪儿了、哪个渠道没发成」。
+        let mut attempted: Vec<String> = Vec::new();
         for (name, channel_target) in self.targets_for(target) {
             if delivered.contains_key(&name) {
                 continue;
             }
+            attempted.push(name.clone());
+            record["attempted"] =
+                serde_json::Value::Array(attempted.iter().map(|n| serde_json::json!(n)).collect());
+            self.store
+                .put_document("delivery", delivery_id, Some(revision), &record)?;
+            revision += 1;
             let Some(channel) = self
                 .targets
                 .iter()
