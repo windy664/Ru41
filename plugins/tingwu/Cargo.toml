@@ -24,3 +24,5 @@ tokio = { version = "1", features = ["fs", "time"] }
 [dev-dependencies]
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+# 判据要站在生产那一侧: 起一个假听悟服务器, 让插件自己的客户端走完整条链路。
+axum = { version = "0.8", features = ["json", "tokio", "http1"] }

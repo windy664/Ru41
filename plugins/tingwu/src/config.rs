@@ -31,6 +31,20 @@ pub struct TingwuSection {
     pub local_asr_base_url: Option<String>,
     /// 本地 ASR 的接口形态：`whispercpp`（默认）或 `openai`。
     pub local_asr_api: Option<String>,
+    /// 听悟服务端点（默认官网）。改成别的地址可以指向自己的代理/测试服务器。
+    pub base_url: Option<String>,
+    /// **转写成功后删掉云端这次的任务**（默认 true）。
+    ///
+    /// 为什么默认要删(2026-11-30 用户要求「转写完后删除垃圾在平台上的」):
+    /// 每次转写都会在听悟云端留下一个任务 + 原始音频, 攒着既占账号存储,
+    /// 列表里也全是「垃圾」。转写稿已经落本地/落库了, 云端那份就没用了。
+    ///
+    /// ⚠️ 只删**本次**上传的那个 trans_id —— 绝不碰账号里的其它东西:
+    /// 阿里云盘导入的老转写(`aliyun-drive-…`)和网页版会议记录(`meeting#…`)
+    /// 是用户自己的资料, 一律不动。
+    pub cleanup_cloud: Option<bool>,
+    /// 清理时是否**永久**删除（不进回收站）。默认 false = 进回收站（可恢复）。
+    pub cleanup_permanent: Option<bool>,
 }
 
 impl TingwuSection {
@@ -88,5 +102,25 @@ impl TingwuSection {
             .unwrap_or("whispercpp")
             .to_ascii_lowercase()
     }
-}
 
+    /// 听悟服务端点（去掉尾部斜杠）。
+    pub fn base_url(&self) -> String {
+        self.base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(crate::client::DEFAULT_BASE)
+            .trim_end_matches('/')
+            .to_owned()
+    }
+
+    /// 转写成功后要不要删掉云端这次的任务（**默认要**）。
+    pub fn cleanup_cloud(&self) -> bool {
+        self.cleanup_cloud.unwrap_or(true)
+    }
+
+    /// 清理时永久删除吗（默认否 ⇒ 进回收站，还能捞回来）。
+    pub fn cleanup_permanent(&self) -> bool {
+        self.cleanup_permanent.unwrap_or(false)
+    }
+}

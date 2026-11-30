@@ -28,7 +28,8 @@ use serde_json::{Value, json};
 
 use crate::config::TingwuSection;
 
-const BASE: &str = "https://tingwu.aliyun.com";
+/// 听悟官网端点（默认；可用 `[tingwu].base_url` 改）。
+pub const DEFAULT_BASE: &str = "https://tingwu.aliyun.com";
 /// 浏览器 UA —— 听悟对 UA 有校验。
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
                   (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -156,6 +157,8 @@ pub struct Quota {
 pub struct TingwuClient {
     http: reqwest::Client,
     cookie: String,
+    /// 服务端点（默认听悟官网；可配，便于指向测试服务器）。
+    base: String,
     poll_timeout: Duration,
     poll_interval: Duration,
     max_file_bytes: u64,
@@ -164,6 +167,31 @@ pub struct TingwuClient {
     local_asr_base_url: String,
     /// 本地 ASR 接口形态。
     local_asr_api: String,
+    /// 转写成功后删掉云端这次的任务（默认要）。
+    cleanup_cloud: bool,
+    /// 清理时永久删除吗（默认否 ⇒ 进回收站）。
+    cleanup_permanent: bool,
+}
+
+/// 云端清理的结果。
+///
+/// ⚠️ **清理失败不影响转写结果**：稿子已经拿到了，删不掉只是平台上多留一份，
+/// 那是「下次再清」的事，不该把一次成功的转写报成失败。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloudCleanup {
+    /// 没删（关掉了开关，或拿不到 trans_id）。
+    Skipped,
+    /// 删掉了（这次上传的那个任务）。
+    Deleted,
+    /// 想删但没删成（原因带出来）。
+    Failed(String),
+}
+
+/// 一次「转写 + 云端清理」的完整结果。
+#[derive(Debug, Clone)]
+pub struct TranscribeOutcome {
+    pub transcript: Transcript,
+    pub cleanup: CloudCleanup,
 }
 
 impl TingwuClient {
@@ -180,23 +208,26 @@ impl TingwuClient {
         Ok(Self {
             http,
             cookie: cookie.to_owned(),
+            base: section.base_url(),
             poll_timeout: section.poll_timeout(),
             poll_interval: section.poll_interval(),
             max_file_bytes: section.max_file_bytes(),
             merge_gap_ms: section.merge_gap_ms(),
             local_asr_base_url: section.local_asr_base_url(),
             local_asr_api: section.local_asr_api(),
+            cleanup_cloud: section.cleanup_cloud(),
+            cleanup_permanent: section.cleanup_permanent(),
         })
     }
 
     /// 统一 POST：校验听悟的成功标志（`code == "0"` 或 `success == true`）。
     async fn post(&self, path: &str, body: &Value) -> Result<Value> {
-        let url = format!("{BASE}{path}");
+        let url = format!("{}{path}", self.base);
         let response = self
             .http
             .post(&url)
             .header("Cookie", &self.cookie)
-            .header("Referer", format!("{BASE}/"))
+            .header("Referer", format!("{}/", self.base))
             .header("Content-Type", "application/json")
             .json(body)
             .send()
@@ -268,6 +299,60 @@ impl TingwuClient {
     }
 
     pub async fn transcribe(&self, path: &Path) -> Result<Transcript> {
+        self.transcribe_with_cleanup(path, self.cleanup_cloud, self.cleanup_permanent)
+            .await
+            .map(|outcome| outcome.transcript)
+    }
+
+    /// 转写，并在成功后**删掉云端这次的任务**。
+    ///
+    /// ⭐ 为什么要有这一步(2026-11-30 用户要求「转写完后删除垃圾在平台上的」):
+    /// 每次转写都会在听悟云端留下一个任务 + 原始音频(课堂录音几十 MB)。
+    /// 攒着既占账号存储, 列表里也全是「垃圾」—— 转写稿已经落本地了, 云端那份没用。
+    ///
+    /// 三条纪律:
+    ///   1. **只删本次上传的那一个 trans_id** —— 账号里还有用户自己的资料
+    ///      (阿里云盘导入的 `aliyun-drive-…`、网页版会议记录 `meeting#…`), 一律不碰;
+    ///   2. **删不掉不算转写失败** —— 稿子已经拿到了, 只是平台上多留一份;
+    ///   3. 默认**进回收站**（可恢复）, 要永久删得显式开 `cleanup_permanent`。
+    ///
+    /// 参数 `cleanup` / `permanent` 覆盖配置里的同名项（单测与一次性调用用）。
+    pub async fn transcribe_with_cleanup(
+        &self,
+        path: &Path,
+        cleanup: bool,
+        permanent: bool,
+    ) -> Result<TranscribeOutcome> {
+        let transcript = self.transcribe_inner(path).await?;
+        let cleanup = if !cleanup {
+            CloudCleanup::Skipped
+        } else {
+            let trans_id = transcript.trans_id.clone();
+            if trans_id.trim().is_empty() {
+                CloudCleanup::Skipped
+            } else {
+                match self
+                    .delete_trans(std::slice::from_ref(&trans_id), permanent)
+                    .await
+                {
+                    Ok(()) => CloudCleanup::Deleted,
+                    Err(error) => {
+                        eprintln!(
+                            "[tingwu] 云端任务 {trans_id} 删除失败（不影响转写结果）：{error:#}"
+                        );
+                        CloudCleanup::Failed(format!("{error:#}"))
+                    }
+                }
+            }
+        };
+        Ok(TranscribeOutcome {
+            transcript,
+            cleanup,
+        })
+    }
+
+    /// 只转写、不做云端清理（保留原来的行为，供显式调用）。
+    async fn transcribe_inner(&self, path: &Path) -> Result<Transcript> {
         let meta = tokio::fs::metadata(path)
             .await
             .with_context(|| format!("读文件 {} 失败", path.display()))?;
@@ -522,12 +607,12 @@ impl TingwuClient {
     /// `equityExpendTimeFlow`（已用，秒）、`maxTimeFlow`（当前上限，秒）、
     /// `equityAllStorage` / `equityExpendStorage`（字节）。
     pub async fn quota(&self) -> Result<Quota> {
-        let url = format!("{BASE}/api/subscription/equity/queryUserEquityInfo");
+        let url = format!("{}/api/subscription/equity/queryUserEquityInfo", self.base);
         let response = self
             .http
             .post(&url)
             .header("Cookie", &self.cookie)
-            .header("Referer", format!("{BASE}/equity"))
+            .header("Referer", format!("{}/equity", self.base))
             .header("Content-Type", "application/json")
             .json(&json!({}))
             .send()
@@ -1094,7 +1179,6 @@ mod speaker_mode_tests {
         assert!(!is_turn_index(&sentences));
     }
 }
-
 
 /// 额度闸门（纯函数，便于单测）：剩余时长够不够这一段音频。
 ///

@@ -23,7 +23,9 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 
-use crate::client::{TingwuClient, Transcript, render_markdown, render_srt, render_text};
+use crate::client::{
+    CloudCleanup, TingwuClient, Transcript, render_markdown, render_srt, render_text,
+};
 use crate::config::TingwuSection;
 
 pub const MODULE_NAME: &str = "tingwu";
@@ -116,8 +118,12 @@ async fn dispatch(
             // --no-fallback：听悟失败**不**在插件内回落本地（由调用方决定兜底）。
             let text_only = rest.iter().any(|arg| arg == "--text-only");
             let quota_check = !rest.iter().any(|arg| arg == "--no-quota-check");
-            let fallback = section.fallback_local()
-                && !rest.iter().any(|arg| arg == "--no-fallback");
+            let fallback =
+                section.fallback_local() && !rest.iter().any(|arg| arg == "--no-fallback");
+            // 云端清理：默认开（转写完把平台上的这次任务删掉）。--keep-cloud 关掉。
+            let cleanup = section.cleanup_cloud() && !rest.iter().any(|arg| arg == "--keep-cloud");
+            let permanent =
+                section.cleanup_permanent() || rest.iter().any(|arg| arg == "--permanent-cleanup");
             let client = build_client(section, store)?;
 
             // ── 额度预检（2026-11-26）：不够就别上传 ──────────────────────
@@ -134,15 +140,16 @@ async fn dispatch(
                         let transcript = client.transcribe_local(&path).await.map_err(|local| {
                             anyhow::anyhow!("{reason}；本地兜底也失败：{local}")
                         })?;
-                        return finish(
+                        return finish(FinishInput {
                             text_only,
-                            text_out.as_deref(),
+                            text_out: text_out.as_deref(),
                             output_dir,
-                            &transcript,
+                            transcript: &transcript,
                             format,
-                            Some(reason),
-                            Some("local-fallback"),
-                        )
+                            fallback_reason: Some(reason),
+                            engine: Some("local-fallback"),
+                            cleanup: None,
+                        })
                         .await;
                     }
                     Ok(None) => {}
@@ -154,17 +161,21 @@ async fn dispatch(
                 }
             }
 
-            match client.transcribe(&path).await {
-                Ok(transcript) => {
-                    finish(
+            match client
+                .transcribe_with_cleanup(&path, cleanup, permanent)
+                .await
+            {
+                Ok(outcome) => {
+                    finish(FinishInput {
                         text_only,
-                        text_out.as_deref(),
+                        text_out: text_out.as_deref(),
                         output_dir,
-                        &transcript,
+                        transcript: &outcome.transcript,
                         format,
-                        None,
-                        None,
-                    )
+                        fallback_reason: None,
+                        engine: None,
+                        cleanup: Some(&outcome.cleanup),
+                    })
                     .await
                 }
                 Err(error) => {
@@ -181,15 +192,16 @@ async fn dispatch(
                                  先跑 `ru41 tingwu quota` 看看剩余时长"
                         )
                     })?;
-                    finish(
+                    finish(FinishInput {
                         text_only,
-                        text_out.as_deref(),
+                        text_out: text_out.as_deref(),
                         output_dir,
-                        &transcript,
+                        transcript: &transcript,
                         format,
-                        Some(reason),
-                        Some("local-fallback"),
-                    )
+                        fallback_reason: Some(reason),
+                        engine: Some("local-fallback"),
+                        cleanup: None,
+                    })
                     .await
                 }
             }
@@ -262,6 +274,8 @@ async fn dispatch(
                 "    [--text-out <路径>] [--no-fallback] [--no-quota-check]",
                 "    # 默认先查额度：剩余时长不够就直接走本地 ASR，不白上传",
                 "    # --text-out 把纯文本写到文件（给别的插件调用；宿主 CLI 会把返回值打成 JSON，stdout 混不进纯文本）",
+                "    # --keep-cloud 本次不删云端任务（默认转写完就删平台上的这次任务）",
+                "    # --permanent-cleanup 清理时永久删除（默认进回收站，可恢复）",
                 "ru41 tingwu result <任务ID> [--format markdown|text|srt]",
                 "ru41 tingwu list [条数]",
                 "ru41 tingwu quota            # 剩余转写时长 / 存储",
@@ -275,21 +289,49 @@ async fn dispatch(
     }
 }
 
+/// 转写收尾的参数（打包成 struct —— 参数太多会让 clippy 报错，也不好读）。
+struct FinishInput<'a> {
+    text_only: bool,
+    text_out: Option<&'a Path>,
+    output_dir: &'a Path,
+    transcript: &'a Transcript,
+    format: Format,
+    fallback_reason: Option<String>,
+    engine: Option<&'a str>,
+    /// 云端清理的结果（只删本次上传的那个任务；失败不影响转写结果）。
+    cleanup: Option<&'a CloudCleanup>,
+}
+
 /// 转写收尾：要么落盘并回 JSON，要么（`--text-only`）只把纯文本打到 stdout。
 ///
 /// `--text-only` 是给**别的插件**调用的出口：lecture 想用听悟转写时，
 /// 跑 `ru41 tingwu transcribe <文件> --text-only`，从 stdout 拿纯文本 ——
 /// 走进程边界，插件之间不需要共享任何内存状态（各自静态链接的 cdylib
 /// 连全局变量都不共享）。
-async fn finish(
-    text_only: bool,
-    text_out: Option<&Path>,
-    output_dir: &Path,
-    transcript: &Transcript,
-    format: Format,
-    fallback_reason: Option<String>,
-    engine: Option<&str>,
-) -> Result<serde_json::Value> {
+async fn finish(input: FinishInput<'_>) -> Result<serde_json::Value> {
+    let FinishInput {
+        text_only,
+        text_out,
+        output_dir,
+        transcript,
+        format,
+        fallback_reason,
+        engine,
+        cleanup,
+    } = input;
+    // 云端清理的结果（只删本次上传的那个任务；失败不影响转写结果）。
+    let cleanup_value = match cleanup {
+        None => serde_json::Value::Null,
+        Some(CloudCleanup::Skipped) => serde_json::json!({"state": "skipped"}),
+        Some(CloudCleanup::Deleted) => {
+            serde_json::json!({"state": "deleted", "trans_id": transcript.trans_id})
+        }
+        Some(CloudCleanup::Failed(error)) => serde_json::json!({
+            "state": "failed",
+            "trans_id": transcript.trans_id,
+            "error": error,
+        }),
+    };
     // --text-out 单独给也要生效（不要求同时给 --text-only）：
     // 调用方要的是「文本写到这个文件」，stdout 形式是另一回事。
     if text_only || text_out.is_some() {
@@ -309,6 +351,7 @@ async fn finish(
                 "chars": text.chars().count(),
                 "engine": engine.unwrap_or("tingwu"),
                 "fallback_reason": fallback_reason,
+                "cloud_cleanup": cleanup_value,
             }));
         }
         println!("{text}");
@@ -318,18 +361,25 @@ async fn finish(
             "chars": text.chars().count(),
             "engine": engine.unwrap_or("tingwu"),
             "fallback_reason": fallback_reason,
+            "cloud_cleanup": cleanup_value,
         }));
     }
     let mut value = write_outputs(output_dir, transcript, format).await?;
+    if let Some(obj) = value.as_object_mut()
+        && let Some(reason) = fallback_reason
+    {
+        obj.insert(
+            "engine".to_owned(),
+            serde_json::json!(engine.unwrap_or("local-fallback")),
+        );
+        obj.insert("fallback_reason".to_owned(), serde_json::json!(reason));
+        obj.insert(
+            "note".to_owned(),
+            serde_json::json!("本地兜底稿没有说话人分离和时间戳"),
+        );
+    }
     if let Some(obj) = value.as_object_mut() {
-        if let Some(reason) = fallback_reason {
-            obj.insert("engine".to_owned(), serde_json::json!(engine.unwrap_or("local-fallback")));
-            obj.insert("fallback_reason".to_owned(), serde_json::json!(reason));
-            obj.insert(
-                "note".to_owned(),
-                serde_json::json!("本地兜底稿没有说话人分离和时间戳"),
-            );
-        }
+        obj.insert("cloud_cleanup".to_owned(), cleanup_value);
     }
     Ok(value)
 }

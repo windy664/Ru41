@@ -34,3 +34,18 @@ fallback_local = true
 # 本地 ASR 的基址（容器间服务名）与接口形态。
 # local_asr_base_url = "http://paraformer-asr:50000"
 # local_asr_api = "whispercpp"   # 或 openai
+
+# ⭐ 转写成功后**删掉云端这次的任务**（默认 true，2026-11-30 起）。
+#
+# 每次转写都会在听悟云端留下一个任务 + 原始音频（课堂录音几十 MB）——
+# 攒着既占账号存储，列表里也全是「垃圾」。转写稿已经落本地了，云端那份没用。
+#
+# ⚠️ 只删**本次**上传的那一个：账号里的阿里云盘导入（aliyun-drive-…）
+#    和网页版会议记录（meeting#…）是你自己的资料，一律不碰。
+cleanup_cloud = true
+
+# 清理时是否**永久**删除（不进回收站）。默认 false = 进回收站（还能捞回来）。
+# cleanup_permanent = true
+
+# 听悟服务端点（默认官网）。改成别的地址可以指向自己的代理或测试服务器。
+# base_url = "https://tingwu.aliyun.com"

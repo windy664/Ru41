@@ -1933,6 +1933,7 @@ name = "ru41-plugin-tingwu"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "chrono",
  "reqwest",
  "ru41",
