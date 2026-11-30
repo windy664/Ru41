@@ -1,8 +1,8 @@
 use anyhow::Result;
 use chrono::NaiveDate;
 use ru41::{
-    ports::{channel::NotifyChannel, storage::TaskStore},
     ports::commands::{MarkupButton, ReplyMarkup},
+    ports::{channel::NotifyChannel, storage::TaskStore},
 };
 use serde::Serialize;
 use std::sync::Arc;
@@ -223,7 +223,12 @@ impl LibraryTracker {
         let norm = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
         let want_title = norm(&watch.title);
         let page = self.client.search_books(&watch.title, 1, 10).await.ok()?;
-        for book in page.books.iter().filter(|b| b.record_id != watch.record_id).take(5) {
+        for book in page
+            .books
+            .iter()
+            .filter(|b| b.record_id != watch.record_id)
+            .take(5)
+        {
             let got = norm(&book.title);
             if got != want_title && !got.contains(&want_title) && !want_title.contains(&got) {
                 continue;
@@ -295,12 +300,7 @@ impl LibraryTracker {
                         format!("/追书 取消 {}", watch.record_id),
                     )]);
                     notifier
-                        .send_with_markup(
-                            &self.config.notify_target,
-                            None,
-                            &card.build(),
-                            &markup,
-                        )
+                        .send_with_markup(&self.config.notify_target, None, &card.build(), &markup)
                         .await?;
                 }
                 alerted.push(watch.title.clone());
@@ -334,12 +334,7 @@ impl LibraryTracker {
                         format!("/追书 取消 {}", watch.record_id),
                     )]);
                     notifier
-                        .send_with_markup(
-                            &self.config.notify_target,
-                            None,
-                            &card.build(),
-                            &markup,
-                        )
+                        .send_with_markup(&self.config.notify_target, None, &card.build(), &markup)
                         .await?;
                 }
                 watch.alt_alerted = Some(alt.record_id);
@@ -365,25 +360,25 @@ impl LibraryTracker {
         let today = local_today().format("%Y-%m-%d").to_string();
         let key = format!("login:{today}");
         let mut notified = false;
-        if self.store.document("library_alert", &key)?.is_none() {
-            if let Some(notifier) = &self.notifier {
-                self.store.put_document(
-                    "library_alert",
-                    &key,
+        if self.store.document("library_alert", &key)?.is_none()
+            && let Some(notifier) = &self.notifier
+        {
+            self.store.put_document(
+                "library_alert",
+                &key,
+                None,
+                &serde_json::json!({ "ts": now }),
+            )?;
+            notifier
+                .send(
+                    &self.config.notify_target,
                     None,
-                    &serde_json::json!({ "ts": now }),
-                )?;
-                notifier
-                    .send(
-                        &self.config.notify_target,
-                        None,
-                        &format!(
-                            "## ⚠️ 图书馆登录态失效\n\n自动登录失败：{err}\n\n恢复前借阅提醒不可用。"
-                        ),
-                    )
-                    .await?;
-                notified = true;
-            }
+                    &format!(
+                        "## ⚠️ 图书馆登录态失效\n\n自动登录失败：{err}\n\n恢复前借阅提醒不可用。"
+                    ),
+                )
+                .await?;
+            notified = true;
         }
         Ok(LibraryPollReport {
             loans: 0,

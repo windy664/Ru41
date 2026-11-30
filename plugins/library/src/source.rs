@@ -94,7 +94,13 @@ pub struct SearchItem {
 /// 单词查询返回空（调用方走普通 keyWord 即可）。
 pub fn build_search_items(query: &str) -> Vec<SearchItem> {
     const PUBLISHER_HINTS: &[&str] = &[
-        "出版社", "出版集团", "出版传媒", "书局", "书社", "印书馆", "大学",
+        "出版社",
+        "出版集团",
+        "出版传媒",
+        "书局",
+        "书社",
+        "印书馆",
+        "大学",
     ];
     let tokens: Vec<&str> = query.split_whitespace().collect();
     if tokens.len() < 2 {
@@ -304,7 +310,11 @@ fn host_of(base: &str) -> String {
         .unwrap_or_default()
 }
 
-fn build_http(user_agent: &'static str, jar: &Arc<CookieJar>, hosts: &[(&str, u16)]) -> reqwest::Client {
+fn build_http(
+    user_agent: &'static str,
+    jar: &Arc<CookieJar>,
+    hosts: &[(&str, u16)],
+) -> reqwest::Client {
     let mut builder = ru41::util::http_client_builder()
         .user_agent(user_agent)
         .cookie_provider(jar.clone());
@@ -372,7 +382,9 @@ fn default_true() -> bool {
 
 fn random_uid() -> String {
     let mut rng = rand::rng();
-    (0..4).map(|_| format!("{:08x}", rng.random::<u32>())).collect()
+    (0..4)
+        .map(|_| format!("{:08x}", rng.random::<u32>()))
+        .collect()
 }
 
 /// 从验票页 HTML 提取内嵌 AJAX 参数（var data/time/enc）。
@@ -567,10 +579,7 @@ impl LibraryClient {
         let _ = self
             .http
             .get(format!("{}/login_auth/v2/gzus/init", self.unified_base))
-            .query(&[(
-                "refer",
-                format!("{}/find/sso/login/gzus/1", self.find_base),
-            )])
+            .query(&[("refer", format!("{}/find/sso/login/gzus/1", self.find_base))])
             .send()
             .await;
 
@@ -709,7 +718,12 @@ impl LibraryClient {
                 .context("CAS 验证码响应不是合法 JSON")?;
             let data_url = kaptcha.content.context("CAS 验证码响应缺少 content")?;
             let png = base64::engine::general_purpose::STANDARD
-                .decode(data_url.split_once(',').map(|(_, b64)| b64).unwrap_or(&data_url))
+                .decode(
+                    data_url
+                        .split_once(',')
+                        .map(|(_, b64)| b64)
+                        .unwrap_or(&data_url),
+                )
                 .context("CAS 验证码 base64 解码失败")?;
             let Some(answer) = ru41::adapters::cas::solve(&png) else {
                 continue; // 认不出这张图，换新的一张
@@ -781,9 +795,7 @@ impl LibraryClient {
         let Some(jwt) = session.jwt else {
             bail!("缺少 libsp 会话，请先触发登录");
         };
-        let jwt_header = session
-            .jwt_header
-            .unwrap_or_else(|| "jwtOpacAuth".into());
+        let jwt_header = session.jwt_header.unwrap_or_else(|| "jwtOpacAuth".into());
         let send = |jwt: String, jwt_header: String| {
             let url = format!("{}{path}", self.mobile_base);
             let mut request = self
@@ -811,9 +823,7 @@ impl LibraryClient {
             self.full_login().await?;
             let session = self.load_session();
             let jwt = session.jwt.context("重登后仍缺少 libsp JWT")?;
-            let jwt_header = session
-                .jwt_header
-                .unwrap_or_else(|| "jwtOpacAuth".into());
+            let jwt_header = session.jwt_header.unwrap_or_else(|| "jwtOpacAuth".into());
             let response = send(jwt, jwt_header)
                 .await
                 .with_context(|| format!("library API 重试失败: {path}"))?;
@@ -835,7 +845,10 @@ impl LibraryClient {
                     .unwrap_or("unknown")
             );
         }
-        let data = value.get("data").cloned().unwrap_or(serde_json::Value::Null);
+        let data = value
+            .get("data")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
         let mut records = Vec::new();
         if let Some(list) = data
             .get("searchResult")
@@ -917,7 +930,10 @@ impl LibraryClient {
             "sortClause": "desc",
         });
         let value = self.find_public_post("/find/unify/search", body).await?;
-        let data = value.get("data").cloned().unwrap_or(serde_json::Value::Null);
+        let data = value
+            .get("data")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
         let num_found = data
             .get("numFound")
             .and_then(serde_json::Value::as_i64)
@@ -960,7 +976,10 @@ impl LibraryClient {
         let value = self
             .find_public_post("/find/unify/advancedSearch", body)
             .await?;
-        let data = value.get("data").cloned().unwrap_or(serde_json::Value::Null);
+        let data = value
+            .get("data")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
         let num_found = data
             .get("numFound")
             .and_then(serde_json::Value::as_i64)
@@ -976,7 +995,9 @@ impl LibraryClient {
     /// 单册馆藏（find/physical/groupitems）：索书号、馆藏地、在架状态。同样免登录。
     pub async fn holdings(&self, record_id: i64) -> Result<Vec<HoldingItem>> {
         let body = serde_json::json!({ "recordId": record_id, "page": 1, "rows": 20 });
-        let value = self.find_public_post("/find/physical/groupitems", body).await?;
+        let value = self
+            .find_public_post("/find/physical/groupitems", body)
+            .await?;
         Ok(value
             .get("data")
             .and_then(serde_json::Value::as_array)
@@ -985,7 +1006,11 @@ impl LibraryClient {
     }
 
     /// find 公开 API 调用（只有 groupCode + mappingPath 两个头，不带鉴权不带 cookie）。
-    async fn find_public_post(&self, path: &str, body: serde_json::Value) -> Result<serde_json::Value> {
+    async fn find_public_post(
+        &self,
+        path: &str,
+        body: serde_json::Value,
+    ) -> Result<serde_json::Value> {
         let url = format!("{}{path}", self.find_base);
         let response = self
             .http_public
@@ -1050,7 +1075,10 @@ impl LibraryClient {
         let value = self
             .find_public_post("/find/unify/getPItemAndOnShelfCountAndDuxiuImageUrl", body)
             .await?;
-        let data = value.get("data").cloned().unwrap_or(serde_json::Value::Null);
+        let data = value
+            .get("data")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
         Ok(ItemInfo {
             cover_url: data
                 .get("duxiuImageUrl")
@@ -1090,9 +1118,7 @@ impl LibraryClient {
                     }
                 })
             })
-            .map(|raw| {
-                raw.split('/').next().unwrap_or(&raw).trim().to_owned()
-            })
+            .map(|raw| raw.split('/').next().unwrap_or(&raw).trim().to_owned())
             .filter(|s| !s.is_empty());
         Ok(title)
     }
@@ -1243,8 +1269,8 @@ fn parse_holding(item: &serde_json::Value) -> HoldingItem {
 #[cfg(test)]
 mod tests {
     use super::{LoanRecord, extract_jwt, extract_sso_params, jwt_ttl, parse_record};
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
     #[test]
     fn extracts_sso_params_from_html() {
@@ -1330,7 +1356,10 @@ mod tests {
         assert_eq!(items[0].content, "rust");
         assert_eq!(items[1].search_field, "publisher");
         assert_eq!(items[1].oper.as_deref(), Some("AND"));
-        assert_eq!(describe_search_items(&items), "关键词『rust』＋出版社『清华大学』");
+        assert_eq!(
+            describe_search_items(&items),
+            "关键词『rust』＋出版社『清华大学』"
+        );
         // 单词查询不拆（走普通 keyWord）。
         assert!(build_search_items("rust").is_empty());
         // 三个词：出版社样词只归出版社位。

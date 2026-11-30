@@ -38,7 +38,7 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
             (!section.is_ready()).then(|| "未配置 sidecar 基址".to_owned()),
         )]
     },
-    tracker: |config, _store, name| {
+    tracker: |config, store, name| {
         if name != MODULE_NAME {
             return Ok(None);
         }
@@ -46,7 +46,8 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
         let client =
             CourseBrushClient::new(&section).map_err(|error| anyhow::anyhow!("{error}"))?;
         // 通知出口走宿主装配（插件不直连渠道 API）。
-        let (notifier, target) = ru41::bootstrap::assembly::notify_pair(config, Some(true))?;
+        let (notifier, target) =
+            ru41::bootstrap::assembly::notify_pair_tracked(config, store.clone(), Some(true))?;
         Ok(Some(Box::new(CourseBrushTracker::new(
             client,
             notifier,

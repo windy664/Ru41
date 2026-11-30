@@ -9,8 +9,8 @@
 
 use crate::config::CampusrunSection;
 use crate::model::{
-    AccountInfo, AccountsData, CheatStatus, Envelope, FencesData, PlanData, PointsData, RecordsData,
-    RunData, RunRecord, RunRecordDetail, SemesterInfo, StartTimes, Verdict,
+    AccountInfo, AccountsData, CheatStatus, Envelope, FencesData, PlanData, PointsData,
+    RecordsData, RunData, RunRecord, RunRecordDetail, SemesterInfo, StartTimes, Verdict,
 };
 use serde::de::DeserializeOwned;
 use std::fmt;

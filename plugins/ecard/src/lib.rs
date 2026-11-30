@@ -39,7 +39,7 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
             .clone()
             .context("sources.ecard.base_url required")?;
         let (notifier, notify_target) =
-            ru41::bootstrap::assembly::notify_pair(config, ecard.notify)?;
+            ru41::bootstrap::assembly::notify_pair_tracked(config, store.clone(), ecard.notify)?;
         Ok(Some(Box::new(EcardTracker::new(
             store,
             EcardClient::new(base_url),

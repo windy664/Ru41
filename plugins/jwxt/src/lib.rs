@@ -26,7 +26,8 @@ pub fn build_tracker(
     store: Arc<dyn ru41::ports::storage::TaskStore>,
 ) -> Result<JwxtTracker> {
     let jwxt = config.sources.get::<crate::JwxtSection>("jwxt")?;
-    let (notifier, notify_target) = ru41::bootstrap::assembly::notify_pair(config, jwxt.notify)?;
+    let (notifier, notify_target) =
+        ru41::bootstrap::assembly::notify_pair_tracked(config, store.clone(), jwxt.notify)?;
     let resolved = jwxt.resolved(notify_target)?;
     let client = JwxtClient::new(
         resolved.username.clone(),

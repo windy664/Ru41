@@ -64,7 +64,9 @@ pub fn render_status(info: &SemesterInfo) -> String {
     // 所以：**拿它算「达标」就是错的**（之前正是这么报的「已达标」）。
     // 拿不到权威目标时，只如实报「服务端没给公里目标」，达标与否让用户按 App 核对。
     let goal_raw = info.goal_raw.as_ref();
-    let authoritative_dis = goal_raw.and_then(|g| g.semester_target_dis).filter(|v| *v > 0.0);
+    let authoritative_dis = goal_raw
+        .and_then(|g| g.semester_target_dis)
+        .filter(|v| *v > 0.0);
     match authoritative_dis {
         Some(target_m) => {
             lines.push(format!(
@@ -96,7 +98,8 @@ pub fn render_status(info: &SemesterInfo) -> String {
             }
             lines.push(
                 "- ⚠️ **不能据此说「已达标」**：接口没给公里目标，学期跑量要求以 App 上的\
-                 学期要求为准".to_owned(),
+                 学期要求为准"
+                    .to_owned(),
             );
         }
     }
@@ -231,7 +234,9 @@ pub fn render_cheat_with(cheat: &CheatStatus, violations: &[ViolationDetail]) ->
                 lines.push(format!("  - 服务端结论：{info}"));
             }
             if item.cheat_reasons.is_empty() {
-                lines.push("  - 判违规依据：**逐条规则里没有「运动数据有问题」这类判罚项**".to_owned());
+                lines.push(
+                    "  - 判违规依据：**逐条规则里没有「运动数据有问题」这类判罚项**".to_owned(),
+                );
             } else {
                 for reason in &item.cheat_reasons {
                     lines.push(format!("  - ❌ 判违规依据：**{reason}**"));
@@ -602,7 +607,10 @@ mod tests {
         assert!(detail.is_flagged(), "isCheat=1 该算判违规");
         let violation = ViolationDetail::from_detail(&detail);
         assert_eq!(violation.cheat_reasons, vec!["运动数据有问题".to_owned()]);
-        assert!(violation.incomplete_reasons.is_empty(), "门槛项不该算违规依据");
+        assert!(
+            violation.incomplete_reasons.is_empty(),
+            "门槛项不该算违规依据"
+        );
 
         let cheat: CheatStatus = serde_json::from_str(
             r#"{"status":"flagged","label":"服务端已标记违规","count":2,
@@ -633,7 +641,10 @@ mod tests {
         )
         .unwrap();
         let violation = ViolationDetail::from_detail(&detail);
-        assert_eq!(violation.incomplete_reasons, vec!["最少要跑1.50公里".to_owned()]);
+        assert_eq!(
+            violation.incomplete_reasons,
+            vec!["最少要跑1.50公里".to_owned()]
+        );
         assert_eq!(violation.cheat_reasons, vec!["运动数据有问题".to_owned()]);
         assert_eq!(violation.passed_reasons, vec!["跑6分钟以上".to_owned()]);
     }
@@ -652,9 +663,10 @@ mod tests {
     /// 服务端把起跑时段**收窄**过时要转述给用户（控制台这时会弹窗确认）。
     #[test]
     fn plan_reports_server_side_clamping() {
-        let plan: PlanData =
-            serde_json::from_str(r#"{"ok":true,"actualLength":2000,"checkpointPassed":5,"checkpointTotal":5}"#)
-                .unwrap();
+        let plan: PlanData = serde_json::from_str(
+            r#"{"ok":true,"actualLength":2000,"checkpointPassed":5,"checkpointTotal":5}"#,
+        )
+        .unwrap();
         let base = crate::submit::base_params(
             &crate::config::CampusrunSection::default(),
             &crate::submit::RunIntent::DistanceKm { km: 2.0 },
@@ -676,9 +688,10 @@ mod tests {
     /// 没被收窄时**不要**出现收窄提示（别制造没发生过的事）。
     #[test]
     fn plan_does_not_invent_clamping() {
-        let plan: PlanData =
-            serde_json::from_str(r#"{"ok":true,"actualLength":2000,"checkpointPassed":5,"checkpointTotal":5}"#)
-                .unwrap();
+        let plan: PlanData = serde_json::from_str(
+            r#"{"ok":true,"actualLength":2000,"checkpointPassed":5,"checkpointTotal":5}"#,
+        )
+        .unwrap();
         let base = crate::submit::base_params(
             &crate::config::CampusrunSection::default(),
             &crate::submit::RunIntent::DistanceKm { km: 2.0 },
@@ -700,7 +713,8 @@ mod tests {
     #[test]
     fn policy_min_distance_reads_structured_field() {
         let plan: PlanData =
-            serde_json::from_str(r#"{"ok":true,"policy":{"minDistance":1000,"validTime":0}}"#).unwrap();
+            serde_json::from_str(r#"{"ok":true,"policy":{"minDistance":1000,"validTime":0}}"#)
+                .unwrap();
         assert_eq!(policy_min_distance(&plan), Some(1000.0));
     }
 
@@ -731,7 +745,10 @@ mod tests {
         assert!(lines[0].contains("CP_MISS"), "{lines:?}");
         assert!(lines[1].contains("PACE_FAST"), "{lines:?}");
         // 「√ [clock] 已校时」不是判定行，别混进来。
-        assert!(!lines.iter().any(|line| line.contains("clock")), "{lines:?}");
+        assert!(
+            !lines.iter().any(|line| line.contains("clock")),
+            "{lines:?}"
+        );
     }
 
     fn summary() -> SemesterSummary {

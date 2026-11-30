@@ -21,7 +21,7 @@ use std::sync::Arc;
 pub fn build_tracker(config: &Config, store: Arc<dyn TaskStore>) -> Result<ChaoxingTracker> {
     let chaoxing = config.sources.get::<crate::ChaoxingSection>("chaoxing")?;
     let (notifier, notify_target) =
-        ru41::bootstrap::assembly::notify_pair(config, chaoxing.notify)?;
+        ru41::bootstrap::assembly::notify_pair_tracked(config, store.clone(), chaoxing.notify)?;
     let resolved = chaoxing.resolved(notify_target)?;
     let client = ChaoxingClient::new(
         resolved.phone.clone(),
@@ -38,7 +38,7 @@ pub fn build_work_tracker(
 ) -> Result<ChaoxingWorkTracker> {
     let chaoxing = config.sources.get::<crate::ChaoxingSection>("chaoxing")?;
     let (notifier, notify_target) =
-        ru41::bootstrap::assembly::notify_pair(config, chaoxing.notify)?;
+        ru41::bootstrap::assembly::notify_pair_tracked(config, store.clone(), chaoxing.notify)?;
     let resolved = chaoxing.resolved(notify_target.clone())?;
     let vault = ru41::bootstrap::assembly::vault_if_ready(config, resolved.work_vault_sync)?;
     Ok(ChaoxingWorkTracker::new(

@@ -187,7 +187,51 @@ pub fn source_notify(config: &Config, enabled: Option<bool>) -> Result<Option<No
     }
 }
 
+/// 追踪器装配用的通知对（**主动通知会双投**）。
+///
+/// `notify_pair` 只装配**一个**渠道（`route.channel`）⇒ 用户在 `[notify].fanout`
+/// 里配的并行渠道，对插件自己的主动通知**根本不生效**（实测 2026-11-30：9 个源
+/// 都走 notify_pair —— compshare / ecard / zhihuishu / library / teachermate /
+/// chaoxing / jwxt / campusrun / course-brush）。
+///
+/// 这里返回的 notifier 会把同一条通知发到**主渠道 + fanout 渠道**，并按渠道记账
+/// （`delivery` 文档）：某个渠道失败时已送达的渠道不重发，下一轮只补失败的那个。
+pub fn notify_pair_tracked(
+    config: &Config,
+    store: Arc<dyn TaskStore>,
+    enabled: Option<bool>,
+) -> Result<(Option<Arc<dyn NotifyChannel>>, String)> {
+    match source_notify(config, enabled)? {
+        Some(route) => {
+            // QQ 凭据缺失不算致命：容器没带 QQ 凭据时只发并行渠道。
+            let qq_api = qq_api(
+                &QqCredentials {
+                    app_id: None,
+                    app_secret: None,
+                },
+                config,
+            )
+            .ok();
+            let channels = notify_channels(config, store.clone(), qq_api.map(Arc::new), None)?;
+            let fanout = config.notify.fanout.clone().unwrap_or_default();
+            let targets = crate::runtime::fanout::fanout_targets(&route, &channels, &fanout);
+            anyhow::ensure!(
+                !targets.is_empty(),
+                "主渠道 {} 没装上（凭据缺失？），通知无处可发",
+                route.channel
+            );
+            let notifier = crate::runtime::fanout::FanoutNotifier::new(store, targets)?;
+            Ok((Some(Arc::new(notifier)), route.target))
+        }
+        None => Ok((None, String::new())),
+    }
+}
+
 /// 追踪器装配共用的通知对：开启时解析具体通知器与目标，关闭时为 (None, 空目标)。
+///
+/// ⚠️ **只发一个渠道**（主渠道）——给「回复用户提问」的场景用：
+/// 用户在哪个渠道问就回哪个渠道，不回灌到别处去打扰人。
+/// 主动通知（追踪器）请用 [`notify_pair_tracked`]（会双投）。
 pub fn notify_pair(
     config: &Config,
     enabled: Option<bool>,

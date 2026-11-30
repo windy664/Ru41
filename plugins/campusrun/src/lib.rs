@@ -53,12 +53,10 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
         let client = CampusrunClient::new(&section).map_err(|error| anyhow::anyhow!("{error}"))?;
         // 复查需要本地台账（记已查过的 rrid，保证同一个 rrid 只推一次）
         // 与通知通道（判违规了主动告诉用户）。
-        let (notifier, target) = ru41::bootstrap::assembly::notify_pair(config, Some(true))?;
+        let (notifier, target) =
+            ru41::bootstrap::assembly::notify_pair_tracked(config, store.clone(), Some(true))?;
         Ok(Some(Box::new(CampusrunTracker::with_review(
-            client,
-            store,
-            notifier,
-            target,
+            client, store, notifier, target,
         ))))
     },
     qq_handlers: |config, _| {

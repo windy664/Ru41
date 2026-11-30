@@ -447,10 +447,7 @@ mod tests {
             StartIntent::Rand { days: 0 }
         );
         // 明确要「刚跑完」。
-        assert_eq!(
-            parse(&["--laps", "3", "--now"]).unwrap(),
-            StartIntent::Now
-        );
+        assert_eq!(parse(&["--laps", "3", "--now"]).unwrap(), StartIntent::Now);
         // 半小时前那次。
         assert_eq!(
             parse(&["--laps", "3", "--ago", "30"]).unwrap(),

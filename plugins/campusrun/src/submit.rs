@@ -340,8 +340,8 @@ mod tests {
     fn track_mode_reaches_the_request_body() {
         let mut sec = section();
         sec.track_mode = Some("stadium".to_owned());
-        let base = base_params(&sec, &RunIntent::DistanceKm { km: 2.0 }, 1_794_890_000_000)
-            .expect("换算");
+        let base =
+            base_params(&sec, &RunIntent::DistanceKm { km: 2.0 }, 1_794_890_000_000).expect("换算");
         let params = plan_params(base, StartAt::default());
         assert_eq!(params.track_mode, "stadium");
         let body = crate::client::PlanRequest::campusrun(&params).to_body();
@@ -458,7 +458,9 @@ mod tests {
     #[test]
     fn start_query_defers_to_the_server() {
         let dur = 438;
-        let query = start_query(&StartIntent::Rand { days: 2 }, dur).unwrap().unwrap();
+        let query = start_query(&StartIntent::Rand { days: 2 }, dur)
+            .unwrap()
+            .unwrap();
         assert_eq!(query, "mode=rand&days=2&dur=438");
 
         let query = start_query(
@@ -472,7 +474,9 @@ mod tests {
         .unwrap();
         assert_eq!(query, "mode=at&hhmm=07:30&days=0&dur=438");
 
-        let query = start_query(&StartIntent::Ago { minutes: 60 }, dur).unwrap().unwrap();
+        let query = start_query(&StartIntent::Ago { minutes: 60 }, dur)
+            .unwrap()
+            .unwrap();
         assert_eq!(query, "mode=ago&minutes=60&dur=438");
     }
 

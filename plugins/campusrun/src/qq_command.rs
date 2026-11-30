@@ -505,7 +505,9 @@ mod tests {
             other => panic!("{other:?}"),
         }
         match parse_action("预演 1.2 公里") {
-            Some(Action::Plan(RunIntent::DistanceKm { km }, _)) => assert!((km - 1.2).abs() < 0.001),
+            Some(Action::Plan(RunIntent::DistanceKm { km }, _)) => {
+                assert!((km - 1.2).abs() < 0.001)
+            }
             other => panic!("{other:?}"),
         }
     }

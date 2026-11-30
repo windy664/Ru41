@@ -7,7 +7,7 @@ pub use config::LibrarySection;
 pub use qq_command::LibraryQqCommand;
 pub use service::{LibraryConfig, LibraryPollReport, LibraryTracker};
 pub use source::{
-    HoldingItem, ItemInfo, LibraryWatch, LoanPage, LoanRecord, LibraryClient, SearchBook,
+    HoldingItem, ItemInfo, LibraryClient, LibraryWatch, LoanPage, LoanRecord, SearchBook,
     SearchItem, SearchPage, build_search_items, describe_search_items,
 };
 
@@ -17,15 +17,18 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
     priority: ru41::modules::DEFAULT_PRIORITY,
     config_key: Some("library"),
     schedule: |config| {
-        let library = config.sources.get_or_default::<crate::LibrarySection>("library");
+        let library = config
+            .sources
+            .get_or_default::<crate::LibrarySection>("library");
         vec![ru41::modules::JobSchedule::simple(
             "library",
             library
                 .interval_secs
                 .unwrap_or(config::LibrarySection::DEFAULT_INTERVAL_SECS),
             library.is_ready(),
-            (!library.is_ready())
-                .then(|| "需 sources.library 或 RU41_JWXT_USERNAME/PASSWORD（与教务同套 CAS 凭证）".into()),
+            (!library.is_ready()).then(|| {
+                "需 sources.library 或 RU41_JWXT_USERNAME/PASSWORD（与教务同套 CAS 凭证）".into()
+            }),
         )]
     },
     tracker: |config, store, name| {
@@ -34,7 +37,7 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
         }
         let library = config.sources.get::<crate::LibrarySection>("library")?;
         let (notifier, notify_target) =
-            ru41::bootstrap::assembly::notify_pair(config, library.notify)?;
+            ru41::bootstrap::assembly::notify_pair_tracked(config, store.clone(), library.notify)?;
         let service_config = library.resolved(notify_target)?;
         let client = LibraryClient::new(
             service_config.username.clone(),

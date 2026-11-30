@@ -25,7 +25,9 @@ impl LibraryQqCommand {
 
 impl SimpleCommand for LibraryQqCommand {
     fn verbs(&self) -> &'static [&'static str] {
-        &["借阅", "借书", "图书", "续借", "找书", "查书", "馆藏", "追书", "订书"]
+        &[
+            "借阅", "借书", "图书", "续借", "找书", "查书", "馆藏", "追书", "订书",
+        ]
     }
 
     fn help(&self) -> &'static str {
@@ -37,7 +39,8 @@ impl SimpleCommand for LibraryQqCommand {
     }
 
     async fn run(&self, arg: &str, ctx: &CommandContext<'_>) -> Result<Option<Reply>> {
-        if let Some(reply) = ctx.require_private("查询借阅", "借阅记录属于个人数据")? {
+        if let Some(reply) = ctx.require_private("查询借阅", "借阅记录属于个人数据")?
+        {
             return Ok(Some(Reply::text(reply)));
         }
         let worker = self.clone();
@@ -45,10 +48,16 @@ impl SimpleCommand for LibraryQqCommand {
         ru41::plugins::bridge(async move { worker.dispatch(arg).await }).await
     }
 
-    async fn run_command(&self, verb: &str, arg: &str, ctx: &CommandContext<'_>) -> Result<Option<Reply>> {
+    async fn run_command(
+        &self,
+        verb: &str,
+        arg: &str,
+        ctx: &CommandContext<'_>,
+    ) -> Result<Option<Reply>> {
         match verb {
             "续借" => {
-                if let Some(reply) = ctx.require_private("续借图书", "借阅记录属于个人数据")? {
+                if let Some(reply) = ctx.require_private("续借图书", "借阅记录属于个人数据")?
+                {
                     return Ok(Some(Reply::text(reply)));
                 }
                 let worker = self.clone();
@@ -63,7 +72,8 @@ impl SimpleCommand for LibraryQqCommand {
             }
             // 追书是个人跟踪清单（含推送），与借阅同级私聊闸。
             "追书" | "订书" => {
-                if let Some(reply) = ctx.require_private("追书", "追书清单属于个人数据")? {
+                if let Some(reply) = ctx.require_private("追书", "追书清单属于个人数据")?
+                {
                     return Ok(Some(Reply::text(reply)));
                 }
                 let worker = self.clone();
@@ -120,28 +130,19 @@ impl LibraryQqCommand {
             ))));
         }
         let today = local_today();
-        let mut lines = vec![format!(
-            "## 在借清单（{} 本）\n",
-            page.records.len()
-        )];
+        let mut lines = vec![format!("## 在借清单（{} 本）\n", page.records.len())];
         for record in &page.records {
             let days = record
                 .norm_return_date
                 .as_deref()
                 .and_then(|d| {
-                    chrono::NaiveDate::parse_from_str(
-                        d.trim().get(..10).unwrap_or(d),
-                        "%Y-%m-%d",
-                    )
-                    .ok()
+                    chrono::NaiveDate::parse_from_str(d.trim().get(..10).unwrap_or(d), "%Y-%m-%d")
+                        .ok()
                 })
                 .map(|due| (due - today).num_days());
             match days {
                 Some(days) => lines.push(crate::service::format_loan_line(record, days)),
-                None => lines.push(format!(
-                    "- 《{}》｜应还日期未知",
-                    record.display_title()
-                )),
+                None => lines.push(format!("- 《{}》｜应还日期未知", record.display_title())),
             }
         }
         lines.push(String::new());
@@ -153,9 +154,7 @@ impl LibraryQqCommand {
 
     async fn list_history(&self) -> Result<Option<Reply>> {
         if let Err(err) = self.client.ensure_session().await {
-            return Ok(Some(Reply::text(format!(
-                "## 图书馆登录失败\n\n{err}"
-            ))));
+            return Ok(Some(Reply::text(format!("## 图书馆登录失败\n\n{err}"))));
         }
         let page = match self.client.loan_history(10).await {
             Ok(page) => page,
@@ -164,14 +163,13 @@ impl LibraryQqCommand {
             }
         };
         if page.records.is_empty() {
-            return Ok(Some(Reply::text("## 借阅历史\n\n还没有借阅记录。".to_owned())));
+            return Ok(Some(Reply::text(
+                "## 借阅历史\n\n还没有借阅记录。".to_owned(),
+            )));
         }
         let mut lines = vec!["## 借阅历史（最近 10 条）\n".to_owned()];
         for record in &page.records {
-            let returned = record
-                .return_date
-                .clone()
-                .unwrap_or_else(|| "在借".into());
+            let returned = record.return_date.clone().unwrap_or_else(|| "在借".into());
             lines.push(format!(
                 "- 《{}》｜借出 {}｜归还 {}",
                 record.display_title(),
@@ -217,8 +215,10 @@ impl LibraryQqCommand {
         }
         // 按相关度顺序逐条查馆藏：零单册的整条滤掉（追了也等不到，看了也没用），
         // 集齐 8 条候选即停；馆藏查询失败的不滤（可能是网络抖动），只是没有状态行。
-        let mut entries: Vec<(&crate::source::SearchBook, Option<Vec<crate::source::HoldingItem>>)> =
-            Vec::new();
+        let mut entries: Vec<(
+            &crate::source::SearchBook,
+            Option<Vec<crate::source::HoldingItem>>,
+        )> = Vec::new();
         for book in &page.books {
             if entries.len() >= 8 {
                 break;
@@ -270,14 +270,11 @@ impl LibraryQqCommand {
                 for item in items {
                     let loc = item.location_name.clone().unwrap_or_else(|| "未知".into());
                     let sample = item.is_sample();
-                    let idx = order
-                        .iter()
-                        .position(|l| *l == loc)
-                        .unwrap_or_else(|| {
-                            order.push(loc.clone());
-                            parts.push((loc, 0, 0, sample));
-                            parts.len() - 1
-                        });
+                    let idx = order.iter().position(|l| *l == loc).unwrap_or_else(|| {
+                        order.push(loc.clone());
+                        parts.push((loc, 0, 0, sample));
+                        parts.len() - 1
+                    });
                     parts[idx].2 += 1;
                     if item.is_on_shelf() {
                         parts[idx].1 += 1;
@@ -332,8 +329,7 @@ impl LibraryQqCommand {
         let mut markup = ReplyMarkup::new();
         for (book, holdings) in entries.iter().take(3) {
             let worth_tracking = holdings.as_ref().is_some_and(|items| {
-                !items.is_empty()
-                    && items.iter().all(|h| !h.is_on_shelf() || h.is_sample())
+                !items.is_empty() && items.iter().all(|h| !h.is_on_shelf() || h.is_sample())
             });
             if !worth_tracking {
                 continue;
@@ -424,7 +420,9 @@ impl LibraryQqCommand {
     /// 取消追书（墓碑停用）。
     fn cancel_watch(&self, id_or_title: &str) -> Result<Option<Reply>> {
         if id_or_title.is_empty() {
-            return Ok(Some(Reply::text("用法：`/追书 取消 <recordId或书名>`".to_owned())));
+            return Ok(Some(Reply::text(
+                "用法：`/追书 取消 <recordId或书名>`".to_owned(),
+            )));
         }
         match self.client.cancel_watch(id_or_title) {
             Ok(Some(title)) => Ok(Some(Reply::text(format!(
@@ -506,8 +504,7 @@ impl LibraryQqCommand {
             return Ok(Some(Reply::text(format!("## 追书失败\n\n{err}"))));
         }
         // 走到这里必然 loanable == 0（>0 已在上面拒收）。
-        let hint =
-            "🔴 当前无可借（样本库仅阅览 / 全部被借出），可借了会第一时间通知你".to_owned();
+        let hint = "🔴 当前无可借（样本库仅阅览 / 全部被借出），可借了会第一时间通知你".to_owned();
         let mut markup = ReplyMarkup::new();
         markup.push_row(vec![
             MarkupButton::new("📌 追书列表", "/追书 列表"),
@@ -529,9 +526,7 @@ impl LibraryQqCommand {
             )));
         }
         if let Err(err) = self.client.ensure_session().await {
-            return Ok(Some(Reply::text(format!(
-                "## 图书馆登录失败\n\n{err}"
-            ))));
+            return Ok(Some(Reply::text(format!("## 图书馆登录失败\n\n{err}"))));
         }
         let page = match self.client.loans().await {
             Ok(page) => page,
@@ -559,10 +554,7 @@ impl LibraryQqCommand {
             }
             1 => match self.client.renew(matches[0]).await {
                 Ok(message) => {
-                    let new_due = matches[0]
-                        .norm_return_date
-                        .clone()
-                        .unwrap_or_default();
+                    let new_due = matches[0].norm_return_date.clone().unwrap_or_default();
                     Ok(Some(Reply::text(format!(
                         "## ✅ 续借成功\n\n- 《{}》\n- 原应还：{new_due}\n- 平台回复：{message}\n\n> 新应还日期以图书馆为准，可回复 `/借阅` 复核。",
                         matches[0].display_title()

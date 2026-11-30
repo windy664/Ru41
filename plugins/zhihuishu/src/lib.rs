@@ -33,8 +33,11 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
             return Ok(None);
         }
         let zhihuishu = config.sources.get::<crate::ZhihuishuSection>("zhihuishu")?;
-        let (notifier, notify_target) =
-            ru41::bootstrap::assembly::notify_pair(config, zhihuishu.notify)?;
+        let (notifier, notify_target) = ru41::bootstrap::assembly::notify_pair_tracked(
+            config,
+            store.clone(),
+            zhihuishu.notify,
+        )?;
         let vault = ru41::bootstrap::assembly::vault_if_ready(
             config,
             zhihuishu.resolved(notify_target.clone())?.vault_sync,

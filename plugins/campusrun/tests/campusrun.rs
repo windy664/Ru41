@@ -487,10 +487,7 @@ async fn review_rechecks_a_clean_record_and_catches_a_late_flag() {
     .unwrap();
     assert_eq!(outcomes.len(), 1, "{outcomes:?}");
     assert!(!outcomes[0].flagged, "{outcomes:?}");
-    assert!(
-        channel.sent.lock().unwrap().is_empty(),
-        "没判违规就不该推"
-    );
+    assert!(channel.sent.lock().unwrap().is_empty(), "没判违规就不该推");
     let doc = store
         .document("campusrun.review", "1371568189")
         .unwrap()
@@ -532,4 +529,107 @@ async fn review_rechecks_a_clean_record_and_catches_a_late_flag() {
         .unwrap()
         .unwrap();
     assert_eq!(doc.value["flagged"], serde_json::json!(true));
+}
+
+/// 会失败的假渠道：第一次发送失败，之后成功。
+struct FlakyChannel {
+    sent: std::sync::Mutex<Vec<String>>,
+    fail_next: std::sync::atomic::AtomicBool,
+}
+
+impl ru41::ports::channel::NotifyChannel for FlakyChannel {
+    fn channel_id(&self) -> &str {
+        "mock"
+    }
+
+    fn send<'a>(
+        &'a self,
+        target: &'a str,
+        _msg_id: Option<&'a str>,
+        text: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + Send + 'a>> {
+        Box::pin(async move {
+            if self
+                .fail_next
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                anyhow::bail!("通道抖动");
+            }
+            self.sent.lock().unwrap().push(format!("{target}|{text}"));
+            Ok(())
+        })
+    }
+}
+
+/// ⭐ **推送失败不能等于「已通知」**（2026-11-30 修）。
+///
+/// 原来：落账（台账写 flagged=true）发生在推送**之前**，而推送失败只打一行日志
+/// ⇒ 下一轮看到「已落账 + 判过违规」就 `continue` ⇒ **通知永久丢失**。
+/// 现在：落账先记 `notified=false`，**推送成功**才置 true ⇒ 失败则下一轮补推。
+#[tokio::test]
+async fn failed_notification_is_retried_on_the_next_round() {
+    let (base_url, _seen) = mock_console().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store: Arc<dyn ru41::ports::storage::TaskStore> = Arc::new(
+        ru41::adapters::database::sqlite::SqliteTaskStore::open(&dir.path().join("s.db")).unwrap(),
+    );
+
+    let client = CampusrunClient::new(&section(&base_url)).unwrap();
+    let channel = Arc::new(FlakyChannel {
+        sent: std::sync::Mutex::new(Vec::new()),
+        fail_next: std::sync::atomic::AtomicBool::new(true),
+    });
+    let notifier: Arc<dyn ru41::ports::channel::NotifyChannel> = channel.clone();
+    let tracker = ru41_plugin_campusrun::service::CampusrunTracker::with_review(
+        client,
+        store.clone(),
+        Some(notifier),
+        "user:test".to_owned(),
+    );
+
+    // 第一轮：判违规 ⇒ 落账，但推送失败。
+    let _ = <_ as ru41::ingress::schedule::SimplePollJob>::poll(&tracker).await;
+    let doc = store
+        .document("campusrun.review", "1371568189")
+        .unwrap()
+        .expect("复查查到了就必须落账");
+    assert_eq!(doc.value["flagged"], serde_json::json!(true));
+    assert_eq!(
+        doc.value["notified"],
+        serde_json::json!(false),
+        "推送没成功就不能记成已通知：{:?}",
+        doc.value
+    );
+    assert!(
+        channel.sent.lock().unwrap().is_empty(),
+        "这一轮确实没发出去"
+    );
+
+    // 第二轮：通道恢复 ⇒ **补推**同一条（不是不推了事）。
+    let _ = <_ as ru41::ingress::schedule::SimplePollJob>::poll(&tracker).await;
+    {
+        // guard 的作用域收紧到块里：不能跨到后面的 await（clippy await_holding_lock）。
+        let sent = channel.sent.lock().unwrap();
+        assert_eq!(sent.len(), 1, "推送失败的那条下一轮必须补上: {sent:?}");
+        assert!(sent[0].contains("运动数据有问题"), "{sent:?}");
+    }
+
+    let doc = store
+        .document("campusrun.review", "1371568189")
+        .unwrap()
+        .expect("台账还在");
+    assert_eq!(
+        doc.value["notified"],
+        serde_json::json!(true),
+        "补推成功后才记已通知：{:?}",
+        doc.value
+    );
+
+    // 第三轮：已通知 ⇒ 不再推。
+    let _ = <_ as ru41::ingress::schedule::SimplePollJob>::poll(&tracker).await;
+    assert_eq!(
+        channel.sent.lock().unwrap().len(),
+        1,
+        "补推过一次就够，别刷屏"
+    );
 }

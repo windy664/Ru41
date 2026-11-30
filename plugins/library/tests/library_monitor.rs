@@ -1,9 +1,8 @@
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{Duration, Local};
 use ru41::{
-    adapters::database::sqlite::SqliteTaskStore,
-    ports::channel::NotifyChannel,
+    adapters::database::sqlite::SqliteTaskStore, ports::channel::NotifyChannel,
     ports::storage::TaskStore,
 };
 use ru41_plugin_library::{LibraryClient, LibraryConfig, LibraryTracker};
@@ -39,10 +38,7 @@ fn mock_library_api(payload: &'static str) -> (String, Arc<Mutex<Vec<String>>>) 
                 if head.trim().is_empty() {
                     break;
                 }
-                headers_clone
-                    .lock()
-                    .unwrap()
-                    .push(head.trim().to_owned());
+                headers_clone.lock().unwrap().push(head.trim().to_owned());
             }
             let mut body = vec![0; content_length];
             reader.read_exact(&mut body).unwrap();
@@ -113,7 +109,14 @@ fn make_tracker(
     notifier: Option<Arc<dyn NotifyChannel>>,
     remind_days: i64,
 ) -> LibraryTracker {
-    make_tracker_full(store, api_base, "http://localhost/cas", session_path, notifier, remind_days)
+    make_tracker_full(
+        store,
+        api_base,
+        "http://localhost/cas",
+        session_path,
+        notifier,
+        remind_days,
+    )
 }
 
 fn make_tracker_full(
@@ -124,7 +127,15 @@ fn make_tracker_full(
     notifier: Option<Arc<dyn NotifyChannel>>,
     remind_days: i64,
 ) -> LibraryTracker {
-    make_tracker_find(store, api_base, "http://localhost/find", cas_base, session_path, notifier, remind_days)
+    make_tracker_find(
+        store,
+        api_base,
+        "http://localhost/find",
+        cas_base,
+        session_path,
+        notifier,
+        remind_days,
+    )
 }
 
 fn make_tracker_find(
@@ -263,7 +274,14 @@ async fn expired_jwt_reports_login_failure_daily() {
         Arc::new(SqliteTaskStore::open(&dir.path().join("state.db")).unwrap());
     let channel = Arc::new(MockChannel::default());
     let notifier: Arc<dyn NotifyChannel> = channel.clone();
-    let tracker = make_tracker_full(&store, &api_base, &api_base, session_path, Some(notifier), 3);
+    let tracker = make_tracker_full(
+        &store,
+        &api_base,
+        &api_base,
+        session_path,
+        Some(notifier),
+        3,
+    );
 
     let report = tracker.poll_once().await.unwrap();
     assert!(!report.login_ok);
@@ -308,10 +326,7 @@ fn mock_find_api() -> (String, Arc<Mutex<Vec<String>>>) {
                 if head.trim().is_empty() {
                     break;
                 }
-                headers_clone
-                    .lock()
-                    .unwrap()
-                    .push(head.trim().to_owned());
+                headers_clone.lock().unwrap().push(head.trim().to_owned());
             }
             let mut body = vec![0; content_length];
             reader.read_exact(&mut body).unwrap();
@@ -444,10 +459,9 @@ async fn watch_alert_on_zero_to_loanable_even_when_login_down() {
         assert!(sent[1].contains("图书馆登录态失效"));
     }
     // 基线已更新：last_loanable=1。
-    let watches: Vec<ru41_plugin_library::LibraryWatch> = serde_json::from_str(
-        &std::fs::read_to_string(dir.path().join("watch.json")).unwrap(),
-    )
-    .unwrap();
+    let watches: Vec<ru41_plugin_library::LibraryWatch> =
+        serde_json::from_str(&std::fs::read_to_string(dir.path().join("watch.json")).unwrap())
+            .unwrap();
     assert_eq!(watches[0].last_loanable, 1);
     assert!(watches[0].active);
 

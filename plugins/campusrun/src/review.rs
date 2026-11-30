@@ -97,7 +97,10 @@ pub async fn review_recent_records(
     target: &str,
     now_ms: i64,
 ) -> Result<Vec<ReviewOutcome>> {
-    let records = client.records().await.map_err(|error| anyhow::anyhow!("{error}"))?;
+    let records = client
+        .records()
+        .await
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
     let mut outcomes = Vec::new();
     for record in records {
         let Some(start_ms) = record.start_time else {
@@ -114,12 +117,33 @@ pub async fn review_recent_records(
         let review_id = rrid.to_string();
         let existing = store.document(REVIEW_KIND, &review_id)?;
         if let Some(doc) = &existing {
-            // 判过违规（已经推过了）⇒ 不再查、不再推。
+            // 判过违规 ⇒ 看**推没推成功**：
+            // - notified=true  ⇒ 已推过 ⇒ 不再查、不再推。
+            // - notified=false ⇒ 判违规时推送失败（发送失败只打日志，见下面）⇒
+            //   **补推**：台账已经落好，不重查（省一次接口调用），直接重发通知。
+            // - 字段缺失（老台账，2026-11-30 之前）⇒ 当作已推过 ⇒ 不重复打扰。
             if doc.value.get("flagged").and_then(|v| v.as_bool()) == Some(true) {
-                continue;
+                match doc.value.get("notified").and_then(|v| v.as_bool()) {
+                    Some(false) => {
+                        // 补推：台账里已有判定内容 ⇒ 不用重查（省一次接口调用）。
+                        // 但渲染要「什么时候跑的」⇒ 台账缺 start_time 就跳过。
+                        let Some(start_time) = doc.value.get("start_time").and_then(|v| v.as_i64())
+                        else {
+                            eprintln!("[campusrun] 复查 {rrid} 台账缺起跑时间，跳过补推");
+                            continue;
+                        };
+                        outcomes.push(outcome_from_record(doc, start_time));
+                        continue;
+                    }
+                    _ => continue,
+                }
             }
             // 查过但没判违规 ⇒ 按间隔再查一次（第 3 天查太早，违规可能第 4~7 天才出现）。
-            let checked_at = doc.value.get("checked_at").and_then(|v| v.as_i64()).unwrap_or(0);
+            let checked_at = doc
+                .value
+                .get("checked_at")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
             if now_ms - checked_at < REVIEW_RECHECK_INTERVAL_SECS * 1000 {
                 continue;
             }
@@ -161,6 +185,18 @@ pub async fn review_recent_records(
                 "cheat_reasons": outcome.cheat_reasons,
                 "can_appeal": outcome.can_appeal,
                 "rrid": rrid,
+                // ⚠️ **通知送达状态与判定状态分开记**（2026-11-30 修）：
+                // 原来「落账完成」被当成「已经推过了」⇒ 推送失败（发送失败只打一行
+                // 日志）⇒ 下一轮看到已落账就不再推 ⇒ **通知永久丢失**。
+                // 现在落账先记 notified=false，**推送成功**后才置 true ⇒
+                // 失败则下一轮补推（台账里已有判定内容，不用重查）。
+                "notified": false,
+                // 补推时要渲染「什么时候跑的 / 跑了多远」⇒ 一并落账。
+                "start_time": outcome.start_time,
+                "distance_km": outcome.distance_km,
+                "status_info": outcome.status_info,
+                "appeal_info": outcome.appeal_info,
+                "incomplete_reasons": outcome.incomplete_reasons,
             }),
         )?;
 
@@ -181,11 +217,80 @@ pub async fn review_recent_records(
         && !target.trim().is_empty()
     {
         let text = render_review_notice(&flagged);
-        if let Err(error) = notifier.send(target, None, &text).await {
-            eprintln!("[campusrun] 复查通知发送失败：{error:#}");
+        match notifier.send(target, None, &text).await {
+            Ok(()) => {
+                // ✅ 送达 ⇒ 把这几条记成「已通知」⇒ 下轮不再推。
+                // ⚠️ 必须**推送成功**才置位：发送失败时保持 notified=false，
+                // 下一轮从台账补推（不再重查）。
+                for outcome in &flagged {
+                    mark_notified(store, outcome.rrid, now_ms)?;
+                }
+            }
+            Err(error) => {
+                // 发送失败 ⇒ notified 保持 false ⇒ 下一轮补推。
+                // ⚠️ 原来这里只打日志、而台账已落 ⇒ 通知永久丢失（2026-11-30 修）。
+                eprintln!("[campusrun] 复查通知发送失败（下轮补推）：{error:#}");
+            }
         }
     }
     Ok(outcomes)
+}
+
+/// 把台账里的判定内容还原成 outcome（补推时用，不用再查接口）。
+fn outcome_from_record(doc: &ru41::domain::records::Document, start_time: i64) -> ReviewOutcome {
+    let value = &doc.value;
+    ReviewOutcome {
+        rrid: value
+            .get("rrid")
+            .and_then(|v| v.as_i64())
+            .unwrap_or_default(),
+        flagged: value
+            .get("flagged")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true),
+        cheat_reasons: value
+            .get("cheat_reasons")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        can_appeal: value.get("can_appeal").and_then(|v| v.as_i64()),
+        appeal_info: value
+            .get("appeal_info")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
+        status_info: value
+            .get("status_info")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
+        incomplete_reasons: value
+            .get("incomplete_reasons")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        distance_km: value.get("distance_km").and_then(|v| v.as_f64()),
+        start_time: Some(start_time),
+    }
+}
+
+/// 推送成功后把台账的 notified 置 true（带 revision 做 CAS，失败不报错）。
+fn mark_notified(store: &dyn TaskStore, rrid: i64, now_ms: i64) -> Result<()> {
+    let id = rrid.to_string();
+    let Some(doc) = store.document(REVIEW_KIND, &id)? else {
+        return Ok(());
+    };
+    let mut record = doc.value.clone();
+    record["notified"] = serde_json::json!(true);
+    record["notified_at"] = serde_json::json!(now_ms);
+    store.put_document(REVIEW_KIND, &id, Some(doc.revision), &record)?;
+    Ok(())
 }
 
 /// 复查通知的正文（只转述服务端给的，不编因果）。
@@ -295,6 +400,10 @@ mod tests {
     /// 复查的三个时间常量必须自洽：
     /// 开始复查（3 天）< 回扫窗口上限（14 天），且复查间隔 ≤ 窗口长度。
     #[test]
+    #[allow(
+        clippy::assertions_on_constants,
+        reason = "这条测试的作用就是钉住常量取值与它们之间的关系"
+    )]
     fn review_window_constants_are_consistent() {
         assert_eq!(REVIEW_AFTER_SECS, 3 * 86_400);
         assert!(REVIEW_AFTER_SECS < REVIEW_WINDOW_SECS);

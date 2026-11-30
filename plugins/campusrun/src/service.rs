@@ -59,18 +59,21 @@ async fn collect_violations(
     };
     let mut flagged_records: Vec<_> = records
         .into_iter()
-        .filter(|record| record.status.is_some_and(|code| code != 0) || record.appeal_status.is_some_and(|code| code != 0))
+        .filter(|record| {
+            record.status.is_some_and(|code| code != 0)
+                || record.appeal_status.is_some_and(|code| code != 0)
+        })
         .collect();
     // 最近的在前：用户问的是「最近为什么被拒」，先给最新的。
-    flagged_records.sort_by(|a, b| b.start_time.cmp(&a.start_time));
+    flagged_records.sort_by_key(|record| std::cmp::Reverse(record.start_time));
     flagged_records.truncate(VIOLATION_DETAIL_LIMIT);
 
     let mut out = Vec::new();
     for record in flagged_records {
-        if let Ok(detail) = client.record(record.rrid).await {
-            if detail.is_flagged() || record.appeal_status.is_some_and(|code| code != 0) {
-                out.push(crate::model::ViolationDetail::from_detail(&detail));
-            }
+        if let Ok(detail) = client.record(record.rrid).await
+            && (detail.is_flagged() || record.appeal_status.is_some_and(|code| code != 0))
+        {
+            out.push(crate::model::ViolationDetail::from_detail(&detail));
         }
     }
     out
@@ -365,9 +368,9 @@ pub async fn silence_left(
             .iter()
             .find(|item| item.current.unwrap_or(false))
             .or_else(|| {
-                data.accounts
-                    .iter()
-                    .find(|item| Some(item.id.as_deref().unwrap_or_default()) == data.current.as_deref())
+                data.accounts.iter().find(|item| {
+                    Some(item.id.as_deref().unwrap_or_default()) == data.current.as_deref()
+                })
             })?;
         item_last_submit_ms(current)
     });

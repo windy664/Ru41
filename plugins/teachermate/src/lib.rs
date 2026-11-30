@@ -25,7 +25,8 @@ pub fn build_tracker(config: &Config, store: Arc<dyn TaskStore>) -> Result<Teach
     let tm = config
         .sources
         .get::<crate::TeachermateSection>("teachermate")?;
-    let (notifier, notify_target) = ru41::bootstrap::assembly::notify_pair(config, tm.notify)?;
+    let (notifier, notify_target) =
+        ru41::bootstrap::assembly::notify_pair_tracked(config, store.clone(), tm.notify)?;
     let resolved = tm.resolved(notify_target)?;
     let client = TeachermateClient::new(resolved.openid.clone())
         .with_openid_file(resolved.openid_path.clone());
@@ -40,7 +41,8 @@ pub fn build_work_tracker(
     let tm = config
         .sources
         .get::<crate::TeachermateSection>("teachermate")?;
-    let (notifier, notify_target) = ru41::bootstrap::assembly::notify_pair(config, tm.notify)?;
+    let (notifier, notify_target) =
+        ru41::bootstrap::assembly::notify_pair_tracked(config, store.clone(), tm.notify)?;
     let resolved = tm.resolved(notify_target.clone())?;
     let vault = ru41::bootstrap::assembly::vault_if_ready(config, resolved.work_vault_sync)?;
     Ok(TeachermateWorkTracker::new(

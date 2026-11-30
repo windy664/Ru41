@@ -31,7 +31,7 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
         }
         let section = config.sources.get::<CompshareSection>("compshare")?;
         let (notifier, notify_target) =
-            ru41::bootstrap::assembly::notify_pair(config, section.notify)?;
+            ru41::bootstrap::assembly::notify_pair_tracked(config, store.clone(), section.notify)?;
         let resolved = section.resolved(notify_target)?;
         let base_url = resolved.base_url.clone();
         Ok(Some(Box::new(CompshareTracker::new(
