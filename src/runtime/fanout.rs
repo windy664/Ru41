@@ -164,6 +164,8 @@ impl FanoutNotifier {
         // 记录**尝试过**哪些渠道（哪怕失败）—— Telegram 通道的 send 不打任何日志，
         // 没有这个字段就完全看不出「通知到底发到哪儿了、哪个渠道没发成」。
         let mut attempted: Vec<String> = Vec::new();
+        // 各渠道的失败原因；全部试完后统一上报。
+        let mut failed: Vec<(String, anyhow::Error)> = Vec::new();
         for (name, channel_target) in self.targets_for(target) {
             if delivered.contains_key(&name) {
                 continue;
@@ -196,19 +198,32 @@ impl FanoutNotifier {
                 }
             };
             if let Err(error) = result {
-                // 记账：已送达的渠道保留，下一轮只补这个渠道。
-                record["status"] = serde_json::Value::String("retry_scheduled".into());
-                record["next_at"] = serde_json::Value::from(now + 120);
-                record["sent"] = Self::sent_value(&delivered);
-                self.store
-                    .put_document("delivery", delivery_id, Some(revision), &record)?;
-                return Err(error);
+                // ⚠️ **一个渠道失败不该阻断后面的渠道**（2026-11-30 生产复验抓到）：
+                // 主渠道 qq 失败时如果直接 return，并行渠道 telegram 就**根本没试**
+                // ⇒ 用户在两个渠道都收不到。必须继续把剩下的渠道都试完，
+                // 最后再汇总报错让上层重试（重试时只补没送达的渠道）。
+                failed.push((name.clone(), error));
+                continue;
             }
             delivered.insert(name.clone(), true);
             record["sent"] = Self::sent_value(&delivered);
             self.store
                 .put_document("delivery", delivery_id, Some(revision), &record)?;
             revision += 1;
+        }
+        if !failed.is_empty() {
+            // 记账：已送达的渠道保留，下一轮只补失败的渠道。
+            record["status"] = serde_json::Value::String("retry_scheduled".into());
+            record["next_at"] = serde_json::Value::from(now + 120);
+            record["sent"] = Self::sent_value(&delivered);
+            self.store
+                .put_document("delivery", delivery_id, Some(revision), &record)?;
+            let detail = failed
+                .iter()
+                .map(|(name, error)| format!("{name}: {error:#}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            anyhow::bail!("fanout 投递失败（{detail}）");
         }
         record["status"] = serde_json::Value::String("sent".into());
         record["next_at"] = serde_json::Value::from(0);
@@ -415,6 +430,26 @@ mod tests {
         assert!(result.is_err(), "失败要上报，调用方才知道要重试");
         assert_eq!(recorder.count("qq"), 1, "主渠道已送达的不能丢");
         assert_eq!(recorder.count("telegram"), 0, "失败的渠道确实没发出去");
+    }
+
+    /// ⭐ **主渠道失败也不能阻断并行渠道**：qq 挂了 ⇒ telegram 照样要试。
+    ///
+    /// ⚠️ 这条是生产复验抓出来的（2026-11-30）：第一版实现里「某渠道失败就
+    /// `return Err`」⇒ 主渠道 qq 失败时并行渠道**根本没被尝试**
+    /// ⇒ `attempted` 只记到 `['qq']` ⇒ 用户在两个渠道都收不到。
+    /// ⇒ 修法：把失败收集起来，**继续把剩下的渠道试完**，最后再汇总上报。
+    #[tokio::test]
+    async fn primary_channel_failure_does_not_block_fanout() {
+        let recorder = Arc::new(Recorder::default());
+        let (notifier, _dir) = notifier(&recorder, vec!["qq", "telegram"], vec!["qq"]);
+        let result = notifier.send("user:U1", None, "作业临期提醒").await;
+        assert!(result.is_err(), "失败要上报，调用方才知道要重试");
+        assert_eq!(recorder.count("qq"), 0, "主渠道确实没发出去");
+        assert_eq!(
+            recorder.count("telegram"),
+            1,
+            "主渠道挂了也不能连累并行渠道 —— 用户在 tg 上照样该收到"
+        );
     }
 
     /// ⭐ 重试**不能重复发**已送达的渠道：qq 成功、tg 失败 ⇒ 重试只补 tg。
