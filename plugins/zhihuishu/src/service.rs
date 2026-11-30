@@ -501,16 +501,9 @@ impl ZhihuishuTracker {
                             }
                             homework_work::ReminderAction::Acked(_response) => {
                                 lines.push(format!("- ✅ {label}｜临期提醒已确认"));
-                                // ⚠️ **不回勾待办**：用户点「我已提交」不等于做完了。
-                                // 完成判定以**平台状态**为准（状态翻转那条路径才回勾）。
-                            }
-                            homework_work::ReminderAction::Verifying { due } => {
-                                // 用户声称已提交，平台还没确认：继续提醒（2 小时一次）。
-                                if due {
-                                    lines.push(format!(
-                                        "- ⏳ {label}｜你标记过「我已提交」，但平台状态还没显示提交；若确实已交请忽略，否则请尽快提交"
-                                    ));
-                                }
+                                // ⚠️ **不回勾待办**：用户点「知道了」只说明他看到了提醒，
+                                // 不说明做完了。完成判定以**平台状态**为准
+                                // （状态翻转那条路径才回勾）。
                             }
                             _ => {}
                         }

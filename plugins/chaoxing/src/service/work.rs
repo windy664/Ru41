@@ -386,19 +386,9 @@ impl ChaoxingWorkTracker {
                                                 self.display_course(&course.title),
                                                 work.title,
                                             ));
-                                            // ⚠️ **不回勾待办**：用户点「我已提交」不等于做完了。
-                                            // 完成判定以**平台状态**为准——上面的
-                                            // 「未交 → 已交」分支才回勾（那才是平台说的）。
-                                        }
-                                        work_common::ReminderAction::Verifying { due } => {
-                                            // 用户声称已提交，平台还没确认：继续提醒（2 小时一次）。
-                                            if due {
-                                                lines.push(format!(
-                                                    "- ⏳{}｜{}｜你标记过「我已提交」，但平台状态还没显示提交；若确实已交请忽略，否则请尽快提交",
-                                                    self.display_course(&course.title),
-                                                    work.title,
-                                                ));
-                                            }
+                                            // ⚠️ **不回勾待办**：用户点「知道了」只说明他看到了
+                                            // 提醒，不说明做完了。完成判定以**平台状态**为准——
+                                            // 上面的「未交 → 已交」分支才回勾（那才是平台说的）。
                                         }
                                         _ => {}
                                     }
