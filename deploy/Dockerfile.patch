@@ -20,13 +20,19 @@ FROM ru41:base
 #   - imagemagick(convert): 主 Dockerfile 也没装, 之前是 patch 层补的
 #   - python3-pip: 主 Dockerfile 装完又 purge 掉了(为了减体积),
 #     但 patch 层一直留着 —— agent 有时要 pip 装包, 保持这个能力
+#   - openssh-client: 2026-11-30 加。容器要能走 SSH 推 Git 远端
+#     (gitcode 的 SSH 公钥「永不过期」, 而 HTTPS 访问令牌平台硬上限只有 1 年 ——
+#     实测把到期日填成 2099-12-31 也会被服务端钳回 2027-11-30)。
+#     没有 ssh 客户端时, 容器内 git 只能用 HTTPS + 短期令牌,
+#     每隔一年就得手工换一次凭证(还得过浏览器登录态)。
+#     装了它, 容器就能直接用挂进来的 SSH key 推远端, 一次到位长期免维护。
 # 其余工具与 pip 包(requests/bs4/lxml/yt-dlp/openpyxl)基底全有, 不重复装。
 #
 # ⚠️ 基底会随 CI 变(ru41:base ← ghcr latest) → 清单可能漂移。
 # build-fast.sh 在构建后会**逐个校验**关键工具在不在, 缺就报错(见那里的校验步骤)。
 USER root
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends imagemagick python3-pip \
+    && apt-get install -y --no-install-recommends imagemagick python3-pip openssh-client \
     && rm -rf /var/lib/apt/lists/*
 COPY target/release/ru41 /usr/local/bin/ru41
 # 技能包（src/modules）必须烤进 /usr/share/ru41/ —— **不能放 /etc/ru41**：

@@ -178,7 +178,7 @@ docker build -f "$BUILD_DIR/deploy/Dockerfile.patch" -t ru41:local "$BUILD_DIR"
 echo "[build-fast] 校验镜像里的工具"
 missing="$(docker run --rm --entrypoint sh ru41:local -c '
   missing=""
-  for tool in python3 pip3 curl jq rg zip unzip ffmpeg pandoc convert soffice sqlite3 git; do
+  for tool in python3 pip3 curl jq rg zip unzip ffmpeg pandoc convert soffice sqlite3 git ssh; do
     command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
   done
   for mod in requests bs4 lxml; do
