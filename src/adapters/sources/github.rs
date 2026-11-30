@@ -264,7 +264,7 @@ mod tests {
             GithubClient::parse_repo("https://github.com/o/r.git/"),
             Some(("o".into(), "r".into()))
         );
-        assert!(GithubClient::parse_repo("https://gitee.com/a/b").is_none());
+        assert!(GithubClient::parse_repo("https://example.com/a/b").is_none());
         assert!(GithubClient::parse_repo("https://github.com/onlyowner").is_none());
     }
 }

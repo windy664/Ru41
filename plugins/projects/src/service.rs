@@ -643,7 +643,7 @@ mod tests {
         assert!(find_repo_note(dir.path(), "P", "G", "n").is_none());
         std::fs::write(
             dir.path().join("笔记.md"),
-            "---\nrepo: https://gitee.com/a/b\n---\n",
+            "---\nrepo: https://example.com/a/b\n---\n",
         )
         .unwrap();
         // 非 GitHub 链接不算 GitHub 项目。

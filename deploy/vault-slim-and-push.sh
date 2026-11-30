@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Vault 瘦身并强推：清掉历史里的大文件（学生手册 PDF、竞赛二进制），
-# 让 gitee 仓库从 1GB 降到 ~35MB。
+# 让远端仓库从 1GB 降到 ~35MB。
 #
-# 前置：仓库已超配额时，gitee 的 pre-receive 会拒掉 force push
-#      （社区已知「配额死锁」），必须先在网页上点一次「存储库 GC」。
+# 前置：仓库已超配额时，某些平台的前端钩子会拒掉 force push，
+#      需要先在网页上做一次对象回收再强推。
 #
 # 用法：./deploy/vault-slim-and-push.sh <服务器上 vault 路径> [远端分支]
 set -euo pipefail
@@ -40,7 +40,7 @@ git ls-files | wc -l | sed 's/^/文件数: /'
 
 echo "==> 强推 $BRANCH"
 # filter-repo 会把 origin 删掉，这里按原来的地址补回来。
-REMOTE_URL="$(git config --get remote.origin.url || echo https://gitee.com/sui-heng/obsidian-vault.git)"
+REMOTE_URL="$(git config --get remote.origin.url || echo git@gitcode.com:Mackon/Obsidian-Vault.git)"
 git remote get-url origin >/dev/null 2>&1 || git remote add origin "$REMOTE_URL"
 git push --force origin "HEAD:refs/heads/$BRANCH"
 
@@ -48,4 +48,4 @@ echo "==> 清理本地旧对象"
 git reflog expire --expire=now --all
 git gc --prune=now --quiet
 du -sh .git
-echo "==> 完成：远端再点一次 gitee 的「存储库 GC」即可把旧 master 的对象也回收掉"
+echo "==> 完成：若远端仍留着旧 master 的对象，可在平台侧再做一次对象回收"

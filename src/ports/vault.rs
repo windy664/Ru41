@@ -117,7 +117,7 @@ pub trait Vault: Send + Sync {
     // rebase 又会撞冲突（冲突标记会插进笔记正文，而且本地没有 AI 合并能力）。
     // 改用成熟的 PR 模型：本地把自己的提交推到「待合并分支」，服务器把它
     // merge 进 master（冲突由服务器的 AI 语义合并解决），本地再取回结果。
-    // 全程保留同一仓库的历史——gitee 既是传输通道也是备份。
+    // 全程保留同一仓库的历史——远端既是传输通道也是备份。
 
     /// 远端某分支的 SHA；分支不存在返回 None（需先 fetch）。
     fn remote_branch_sha(&self, branch: &str) -> Result<Option<String>>;

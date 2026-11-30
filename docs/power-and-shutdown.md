@@ -60,7 +60,7 @@ git -c core.quotepath=false pull --rebase origin master
     └ git fetch --update-head-ok origin master       0.34s
     └ git merge --ff-only --no-autostash FETCH_HEAD  失败
 git -c core.quotepath=false rev-list --count ...     0.003s
-git send-pack --stateless-rpc --thin ... gitee       0.62s
+git send-pack --stateless-rpc --thin ... 远端       0.62s
 ```
 
 整轮里**没有出现 `gc`、`repack`、`pack-objects`、`index-pack`、`unpack-objects`、`maintenance` 中的任何一个**，全部子命令加起来不到 2 秒。同一个周期上 sar 显示整机 85%~87% 空闲。

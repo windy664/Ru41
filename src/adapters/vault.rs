@@ -390,7 +390,7 @@ impl Vault for GitVault {
                 }
             }
             // SSH 降级会把待合并提交直接写进这个 remote-tracking ref；
-            // Gitee 上没有对应分支时也要把它清掉，避免下一轮重复合并。
+            // 远端没有对应分支时也要把它清掉，避免下一轮重复合并。
             vault
                 .git(&[
                     "update-ref",
