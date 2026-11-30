@@ -132,6 +132,22 @@ for name in "${NAMES[@]}"; do
     ARGS+=(-v "$SKILLS_DIR:/usr/share/ru41/plugins:ro")
   fi
 
+  # SSH 挂载：容器要能走 SSH 推 Git 远端。
+  # 为什么必须 SSH 而不是 HTTPS+token（2026-11-30 实测）：
+  #   gitcode 的 SSH 公钥「永不过期」；而访问令牌（经典）平台硬上限 1 年 ——
+  #   实测把到期日填成 2099-12-31，服务端仍钳回 2027-11-30；
+  #   且 /setting/token（非经典）路由直接 302 回首页，没有第二种令牌。
+  #   容器若只能吃 1 年令牌，就得每年手工换一次凭证（还要过浏览器登录态）。
+  # 宿主目录内容：私钥 + ssh config + known_hosts（只读挂进容器）。
+  # 只给**挂了 vault** 的容器（obsidian/blog/jobs/events/competitions/campusrun
+  # 都会读写 vault 并推送），其余容器不挂。
+  SSH_DIR="$HOME/ru41-node-ssh"
+  if [[ -d "$SSH_DIR" ]] \
+     && printf '%s\n' "${ARGS[@]}" | grep -qF ':/vault' \
+     && ! printf '%s\n' "${ARGS[@]}" | grep -qF "$SSH_DIR:/home/node/.ssh"; then
+    ARGS+=(-v "$SSH_DIR:/home/node/.ssh:ro")
+  fi
+
   docker stop "$name" > /dev/null
   docker rm "$name" > /dev/null
   if [[ -n "$ENTRYPOINT" ]]; then
