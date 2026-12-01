@@ -190,6 +190,7 @@ printf '%s\n' '{"id":"ru41-prompt","type":"response","success":true}' '{"type":"
             timeout: Duration::from_secs(3),
             lease_secs: 30,
             retry_delay_secs: 10,
+            deferred_retry_delay_secs: 10,
         },
     };
     let (_sender, receiver) = watch::channel(false);
@@ -560,7 +561,41 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     let text = format!("{error:#}");
     assert!(text.contains("429"), "{text}");
     assert!(text.contains("Token Plan usage limit reached"), "{text}");
+    // 配额耗尽**单独归类**：它是「等更久再来」（配额按周期恢复），
+    // 不是「进程崩了」——不能和普通失败混在一起烧瞬态预算。
+    assert!(text.contains("provider quota exhausted"), "{text}");
+    assert!(!text.contains("did not finish normally"), "{text}");
+}
+
+#[tokio::test]
+async fn ordinary_stop_errors_still_carry_the_generic_reason() {
+    // 对照：不是配额类的错误照旧走通用文案（别把所有错误都染成配额）。
+    let _guard = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = PiAgent {
+        executable: executable(
+            dir.path(),
+            r#"
+printf '%s\n' '{"id":"ru41-prompt","type":"response","success":true,"data":{"disposition":"started"}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"stream was interrupted","content":[]}}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+"#,
+        ),
+        model: Some("test-model".into()),
+        provider: Some("test-provider".into()),
+        ..Default::default()
+    };
+    let error = match tokio::time::timeout(Duration::from_secs(10), agent.run(request(dir.path())))
+        .await
+        .unwrap()
+    {
+        Ok(_) => panic!("stopReason=error 应该失败"),
+        Err(error) => error,
+    };
+    let text = format!("{error:#}");
     assert!(text.contains("did not finish normally"), "{text}");
+    assert!(text.contains("stream was interrupted"), "{text}");
+    assert!(!text.contains("provider quota exhausted"), "{text}");
 }
 
 #[tokio::test]

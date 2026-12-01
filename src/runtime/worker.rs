@@ -23,7 +23,13 @@ pub struct WorkerConfig {
     pub runs_dir: PathBuf,
     pub timeout: Duration,
     pub lease_secs: i64,
+    /// 瞬态失败的重试间隔基数（秒）；按尝试次数指数退避并加抖动。
     pub retry_delay_secs: i64,
+    /// 延后类失败（配额耗尽、跑太慢）的重投间隔（秒）。
+    ///
+    /// 这类失败等几十秒重来没有意义（配额按周期恢复、慢任务重跑一样慢），
+    /// 走一条**独立**的长间隔 + 独立预算，不消耗瞬态预算。
+    pub deferred_retry_delay_secs: i64,
 }
 
 impl WorkerConfig {
@@ -38,8 +44,27 @@ impl WorkerConfig {
             (0..=86400).contains(&self.retry_delay_secs),
             "retry delay must be 0..86400 seconds"
         );
+        ensure!(
+            (0..=86400).contains(&self.deferred_retry_delay_secs),
+            "deferred retry delay must be 0..86400 seconds"
+        );
         Ok(())
     }
+}
+
+/// 退避抖动：在 `[base/4, base/2]` 里取一个偏移。
+///
+/// 目的不是「随机化」，是**把一批同时失败的任务错开醒来**——
+/// 否则它们会在同一秒一起重投、再一起撞同一堵墙。
+fn jitter(base: i64) -> i64 {
+    if base <= 0 {
+        return 0;
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.subsec_nanos() as i64)
+        .unwrap_or(0);
+    base / 4 + nanos % (base / 4 + 1)
 }
 
 #[derive(Debug, Serialize)]
@@ -111,8 +136,15 @@ impl Worker {
             Ok(agent) => agent,
             // 认领按注册底座过滤，正常不会走到这里；防御性记为失败。
             Err(error) => {
-                self.store
-                    .fail(&claim, &format!("{error:#}"), now(), 86400, false, false)?;
+                self.store.fail(
+                    &claim,
+                    &format!("{error:#}"),
+                    now(),
+                    86400,
+                    false,
+                    false,
+                    false,
+                )?;
                 let status = self
                     .store
                     .get(claim.task.id)?
@@ -162,10 +194,21 @@ impl Worker {
             let kind = classify(&error);
             let multiplier = 1_i64 << (claim.task.attempt_count - 1).clamp(0, 10);
             // 部署/重启打断的任务尽快重排，不走指数退避（它没消耗公平预算）。
+            //
+            // 延后类（配额耗尽、跑太慢没跑完）走**独立**的长间隔：
+            // 几十秒内重投只会再撞同一堵墙——2026-11-30 晚实测，额度没恢复时
+            // 3 次瞬态重试走的都是同一条路，20 分钟预算烧光还全灭。
             let delay = if interrupted {
                 30
             } else {
-                (self.config.retry_delay_secs * multiplier).min(86400)
+                match kind {
+                    FailureKind::Transient => {
+                        let base = (self.config.retry_delay_secs * multiplier).min(86400);
+                        base + jitter(base)
+                    }
+                    FailureKind::Deferred => self.config.deferred_retry_delay_secs,
+                    FailureKind::Permanent => 0,
+                }
             };
             eprintln!(
                 "[worker] task {} attempt {} failed ({kind:?}): {error:#}",
@@ -179,25 +222,35 @@ impl Worker {
                 delay,
                 interrupted,
                 kind == FailureKind::Transient,
+                kind == FailureKind::Deferred,
             )?;
             // 首次失败进入重试时留一条进度通知，避免用户在重试窗口里完全看不到动静。
             // 被部署/重启打断（interrupted）是基础设施噪音，不发通知，任务会静默重排。
+            //
+            // 延后类**只发一次**：它要等很久才重来，每次都发会变成噪音
+            // （6 次延后 = 6 条提醒）。用 task 级 key ⇒ insert-or-ignore 去重。
             let retrying = self
                 .store
                 .get(claim.task.id)?
                 .map(|task| task.status == TaskStatus::RetryScheduled)
                 .unwrap_or(false);
-            if retrying && !interrupted && claim.task.attempt_count == 1 {
+            let deferred = kind == FailureKind::Deferred;
+            let notify_key = if deferred {
+                format!("task-{}-deferred", claim.task.id)
+            } else {
+                format!("{run_id}-retry")
+            };
+            if retrying && !interrupted && (deferred || claim.task.attempt_count == 1) {
                 let mut reason = format!("{error:#}");
                 reason.truncate(300);
                 if let Err(doc_error) = self.store.put_document(
                     "progress",
-                    &format!("{run_id}-retry"),
+                    &notify_key,
                     None,
                     &serde_json::json!({
                         "task_id": claim.task.id,
                         "attempt_id": claim.attempt_id,
-                        "kind": "retry",
+                        "kind": if deferred { "deferred" } else { "retry" },
                         "status": "pending",
                         "error": reason,
                     }),

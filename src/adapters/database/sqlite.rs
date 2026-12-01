@@ -2,7 +2,7 @@ mod consumers;
 use super::TaskStatusCounts;
 use crate::{
     domain::{AgentResult, Attempt, Claim, EnqueueResult, RunContract, Task, TokenUsage},
-    ports::storage::{TaskStore, UsageRecord, UsageRun},
+    ports::storage::{MAX_DEFERRED_ATTEMPTS, TaskStore, UsageRecord, UsageRun},
 };
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
@@ -64,8 +64,8 @@ impl SqliteTaskStore {
                 tx.execute_batch(include_str!("../../../migrations/002_execution.sql"))?;
             }
             1 => tx.execute_batch(include_str!("../../../migrations/002_execution.sql"))?,
-            2..=8 => {}
-            other => bail!("unsupported database version {other}; expected 8"),
+            2..=9 => {}
+            other => bail!("unsupported database version {other}; expected 9"),
         }
         if version < 3 {
             tx.execute_batch(include_str!("../../../migrations/003_backends.sql"))?;
@@ -84,6 +84,11 @@ impl SqliteTaskStore {
         }
         if version < 8 {
             tx.execute_batch(include_str!("../../../migrations/008_usage.sql"))?;
+        }
+        if version < 9 {
+            tx.execute_batch(include_str!(
+                "../../../migrations/009_deferred_attempts.sql"
+            ))?;
         }
         tx.commit()?;
         Ok(Self {
@@ -342,8 +347,13 @@ impl TaskStore for SqliteTaskStore {
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // 恢复与认领共享同一事务。租约过期的原属主无法再提交。
         tx.execute("UPDATE attempts SET status='interrupted', finished_at=?1, error='worker lease expired' WHERE id IN (SELECT active_attempt_id FROM tasks WHERE status='running' AND lease_until<=?1)", [now])?;
-        tx.execute("UPDATE tasks SET status=CASE WHEN attempt_count<max_attempts THEN 'retry_scheduled' ELSE 'failed' END, available_at=?1, active_attempt_id=NULL, lease_until=NULL, last_error='worker lease expired', updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE status='running' AND lease_until<=?1", [now])?;
-        let task = tx.query_row("SELECT * FROM tasks WHERE backend_id=?2 AND contract=?3 AND status IN ('queued','retry_scheduled') AND available_at<=?1 AND attempt_count<max_attempts ORDER BY id LIMIT 1", params![now,backend,contract.as_str()], task_from_row).optional()?;
+        // 租约过期回收：任务卡在 running（worker 被杀）时的兜底。
+        // 判定要放宽到延后类预算：延后类失败时 attempt_count 被退回，
+        // 可能已经等于 max_attempts，但任务仍在 retry_scheduled 等重投。
+        tx.execute("UPDATE tasks SET status=CASE WHEN (attempt_count<max_attempts OR deferred_attempts<?2) THEN 'retry_scheduled' ELSE 'failed' END, available_at=?1, active_attempt_id=NULL, lease_until=NULL, last_error='worker lease expired', updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE status='running' AND lease_until<=?1", params![now, MAX_DEFERRED_ATTEMPTS])?;
+        // 认领：瞬态预算没烧完的照常认领；延后类（配额耗尽、跑太慢）
+        // 走自己的预算——它的 attempt_count 已退回，不能被瞬态预算挡住。
+        let task = tx.query_row("SELECT * FROM tasks WHERE backend_id=?2 AND contract=?3 AND status IN ('queued','retry_scheduled') AND available_at<=?1 AND (attempt_count<max_attempts OR (status='retry_scheduled' AND deferred_attempts<?4)) ORDER BY id LIMIT 1", params![now,backend,contract.as_str(),MAX_DEFERRED_ATTEMPTS], task_from_row).optional()?;
         let Some(task) = task else {
             tx.commit()?;
             return Ok(None);
@@ -463,14 +473,21 @@ impl TaskStore for SqliteTaskStore {
         delay_secs: i64,
         interrupted: bool,
         retryable: bool,
+        deferred: bool,
     ) -> Result<bool> {
         anyhow::ensure!(delay_secs >= 0, "retry delay must not be negative");
         let error = crate::util::truncate_chars(error, crate::util::ERROR_MAX_CHARS);
         let mut connection = self.connection()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // 被关停打断（interrupted）的 attempt 没跑完，不算真实失败：无条件重排
-        // （16 次 sanity 上限防病态循环），不消耗 max_attempts 的公平预算。
-        let changed = tx.execute("UPDATE tasks SET status=CASE WHEN (?6 AND attempt_count<max_attempts) OR (?7 AND attempt_count<16) THEN 'retry_scheduled' ELSE 'failed' END, available_at=?3, last_error=?4, active_attempt_id=NULL, lease_until=NULL, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1 AND active_attempt_id=?2 AND status='running' AND lease_until>?5", params![claim.task.id,claim.attempt_id,now+delay_secs,error,now,retryable,interrupted])?;
+        // 三条**互不消耗**的重投路径：
+        //  ① interrupted（进程被关停打断）：不算真实失败，无条件重排
+        //     （16 次 sanity 上限防病态循环），不消耗 max_attempts 的公平预算。
+        //  ② retryable（瞬态）：attempt_count < max_attempts 才重排。
+        //  ③ deferred（配额耗尽、跑太慢）：走**独立**的 deferred_attempts 预算，
+        //     并且把 attempt_count 退回去 —— 它不该偷吃瞬态预算。
+        //     （2026-11-30 晚：额度没恢复时 3 次瞬态重试全走同一条路，
+        //      20 分钟预算烧光还全灭。）
+        let changed = tx.execute("UPDATE tasks SET status=CASE WHEN (?7 AND attempt_count<16) OR (?6 AND attempt_count<max_attempts) OR (?8 AND deferred_attempts<?9) THEN 'retry_scheduled' ELSE 'failed' END, attempt_count=attempt_count-CASE WHEN ?8 THEN 1 ELSE 0 END, deferred_attempts=deferred_attempts+CASE WHEN ?8 THEN 1 ELSE 0 END, available_at=?3, last_error=?4, active_attempt_id=NULL, lease_until=NULL, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1 AND active_attempt_id=?2 AND status='running' AND lease_until>?5", params![claim.task.id,claim.attempt_id,now+delay_secs,error,now,retryable,interrupted,deferred,MAX_DEFERRED_ATTEMPTS])?;
         if changed == 1 {
             tx.execute(
                 "UPDATE attempts SET status=?2, error=?3, finished_at=?4 WHERE id=?1",

@@ -4,6 +4,17 @@ use crate::domain::{
 use anyhow::Result;
 use std::sync::Arc;
 
+/// 延后类失败（配额耗尽、跑太慢没跑完）的**独立**重投上限。
+///
+/// 与瞬态预算是两套：延后类只消耗自己的 `deferred_attempts`，
+/// 不消耗瞬态预算（`attempt_count` / `max_attempts`）。
+///
+/// 2026-11-30 晚的教训：一条课堂笔记任务撞 MiniMax 配额耗尽，
+/// 3 次瞬态重试全走同一条路（额度没恢复）⇒ 20 分钟预算烧光还全灭。
+/// 改成延后类后：每次隔 10 分钟重投、共 6 次（≈1 小时），
+/// 额度恢复后自动跑完，不碰瞬态预算。
+pub const MAX_DEFERRED_ATTEMPTS: i64 = 6;
+
 /// 一次尝试的 token 用量记录；用量聚合查询（`usage_since`）返回的行。
 /// 四个 token 数为 NULL（底座未上报）的尝试不会出现在查询结果里。
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -114,6 +125,11 @@ pub trait TaskStore: super::consumers::ConsumerStore {
     /// 终态写入失败记录；`retryable=false` 时跳过重试预算直接 failed。
     /// `interrupted=true`（进程被关停打断）不算真实失败：无条件重排
     /// （实现侧带 sanity 上限），不消耗 max_attempts 的公平预算。
+    ///
+    /// `deferred=true` 表示「延后类」失败（配额耗尽、跑太慢没跑完）：
+    /// 走**独立**的重投预算（`deferred_attempts`），**不消耗**瞬态预算
+    /// （`attempt_count`）。2026-11-30 晚的教训：这类失败在几十秒内重投
+    /// 只会再撞同一堵墙，把瞬态预算白白烧光。
     fn fail(
         &self,
         claim: &Claim,
@@ -122,6 +138,7 @@ pub trait TaskStore: super::consumers::ConsumerStore {
         delay_secs: i64,
         interrupted: bool,
         retryable: bool,
+        deferred: bool,
     ) -> Result<bool>;
 
     /// 记录一次尝试的 token 用量（底座事件流上报）；仅宿主 worker 调用，
@@ -259,8 +276,17 @@ impl<T: TaskStore + ?Sized> TaskStore for Arc<T> {
         delay_secs: i64,
         interrupted: bool,
         retryable: bool,
+        deferred: bool,
     ) -> Result<bool> {
-        (**self).fail(claim, error, now, delay_secs, interrupted, retryable)
+        (**self).fail(
+            claim,
+            error,
+            now,
+            delay_secs,
+            interrupted,
+            retryable,
+            deferred,
+        )
     }
     fn record_usage(&self, claim: &Claim, usage: &TokenUsage) -> Result<()> {
         (**self).record_usage(claim, usage)

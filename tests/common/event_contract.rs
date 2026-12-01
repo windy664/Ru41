@@ -90,7 +90,7 @@ pub fn assert_event_contract(store: &dyn TaskStore) {
     assert_eq!(claim.task.id, failed.id);
     assert!(
         store
-            .fail(&claim, "secret-error", 201, 10, false, false)
+            .fail(&claim, "secret-error", 201, 10, false, false, false)
             .unwrap()
     );
     store.retry(failed.id).unwrap();

@@ -9,7 +9,9 @@ use ru41::{
     ports::commands::{CommandContext, CommandHandler},
     ports::storage::TaskStore,
 };
-use ru41_plugin_lecture::{LectureConfig, LectureHandler, LectureSection, LectureWorker};
+use ru41_plugin_lecture::{
+    LectureConfig, LectureHandler, LectureSection, LectureWorker, plan_note,
+};
 use std::{
     future::Future,
     io::{BufRead, Write},
@@ -531,15 +533,116 @@ fn note_target_is_absolute_and_falls_back_to_inbox() {
     let store: Arc<dyn TaskStore> =
         Arc::new(SqliteTaskStore::open(&tmp.path().join("state.db")).unwrap());
     let w = worker(store, &tmp);
-    // 认得出课程：绝对路径 + 课程根（目录名由 agent 查课程总览对照表）。
-    let target = w.note_target("思想道德与法治", "2026-11-05");
+    // 认得出课程、目录已解析：绝对路径里带真实目录名。
+    let target = w.note_target(
+        "思想道德与法治",
+        "2026-11-05",
+        Some(std::path::Path::new("2026-Fall-大一上/思想道德与法治")),
+    );
     assert!(target.starts_with("/vault/"), "{target}");
     assert!(target.contains("01-Courses-课程"), "{target}");
     assert!(target.ends_with("课堂笔记.md"), "{target}");
+    assert!(target.contains("2026-Fall-大一上"), "{target}");
+    // 目录没解析出来：留占位符，agent 自己找。
+    let target = w.note_target("思想道德与法治", "2026-11-05", None);
+    assert!(target.contains("<课程目录>"), "{target}");
     // 认不出课程：落收件箱，不硬造课程目录。
-    let target = w.note_target("课堂录音", "2026-11-05");
+    let target = w.note_target("课堂录音", "2026-11-05", None);
     assert_eq!(
         target,
         "/vault/00-Inbox-收件箱/待归类-课堂笔记-2026-11-05.md"
     );
+}
+
+/// 造一个 Vault：课程根 + 学期目录 + 对照表 + 课程目录。
+fn vault_fixture(root: &std::path::Path) {
+    let semester = root.join("01-Courses-课程").join("2026-Fall-大一上");
+    std::fs::create_dir_all(semester.join("程序设计基础")).unwrap();
+    std::fs::write(
+        semester.join("课程总览.md"),
+        "# 课程总览\n\n\
+         | 课程目录 | 课表课程 | 课程号 | 教师 | 上课时间 | 周次 |\n\
+         | --- | --- | --- | --- | --- | --- |\n\
+         | [程序设计基础](程序设计基础/课程索引.md) | 程序设计基础 | NN1021 | 丘宏俊 | 周五 | 10-18周 |\n",
+    )
+    .unwrap();
+}
+
+/// 入队前解析课程目录 ⇒ 落点与提示词里都是**真实绝对路径**，不再有占位符。
+///
+/// 为什么要在入队前解析：让 agent 自己去 ls/grep 找目录要多花 2~4 轮工具调用。
+/// 2026-11-30 晚实测：备用模型那条路径比主模型多跑 4 轮、总耗时超过
+/// 300 秒预算 ⇒ 任务被判超时失败（连烧 3 次重试预算）。
+#[test]
+fn plan_resolves_the_real_course_directory_before_enqueue() {
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = tmp.path().join("vault");
+    std::fs::create_dir_all(&vault).unwrap();
+    vault_fixture(&vault);
+
+    let mut cfg = config(tmp.path().join("work"));
+    cfg.vault_root = vault.to_string_lossy().into_owned();
+    let plan = plan_note(&cfg, "程序设计基础", "2026-11-30");
+
+    // 落点是真实绝对路径：没有占位符。
+    assert!(!plan.note_path.contains("<课程目录>"), "{}", plan.note_path);
+    assert!(
+        plan.note_path
+            .ends_with("2026-Fall-大一上/程序设计基础/课堂笔记.md"),
+        "{}",
+        plan.note_path
+    );
+    // 提示词里直接给出目录：agent 不用再找、也不用再读课程总览。
+    assert!(
+        plan.course_line.contains("2026-Fall-大一上/程序设计基础"),
+        "{}",
+        plan.course_line
+    );
+    assert!(
+        !plan.course_line.contains("课程总览.md"),
+        "{}",
+        plan.course_line
+    );
+}
+
+/// 解析不出目录时**不猜**：留占位符 + 保留让 agent 自己找的引导。
+/// 猜错目录比多跑两轮工具调用更伤。
+#[test]
+fn plan_keeps_the_placeholder_when_the_directory_cannot_be_resolved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = tmp.path().join("vault");
+    std::fs::create_dir_all(&vault).unwrap();
+    vault_fixture(&vault);
+
+    let mut cfg = config(tmp.path().join("work"));
+    cfg.vault_root = vault.to_string_lossy().into_owned();
+    let plan = plan_note(&cfg, "查无此课", "2026-11-30");
+
+    assert!(plan.note_path.contains("<课程目录>"), "{}", plan.note_path);
+    assert!(
+        plan.course_line.contains("课程总览.md"),
+        "{}",
+        plan.course_line
+    );
+}
+
+/// 课程认不出来（fallback）⇒ 落收件箱，不硬造课程目录。
+#[test]
+fn plan_falls_back_to_the_inbox_for_unknown_courses() {
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = tmp.path().join("vault");
+    std::fs::create_dir_all(&vault).unwrap();
+
+    let mut cfg = config(tmp.path().join("work"));
+    cfg.vault_root = vault.to_string_lossy().into_owned();
+    let plan = plan_note(&cfg, "课堂录音", "2026-11-30");
+
+    assert_eq!(
+        plan.note_path,
+        format!(
+            "{}/00-Inbox-收件箱/待归类-课堂笔记-2026-11-30.md",
+            vault.to_string_lossy()
+        )
+    );
+    assert!(!plan.note_path.contains("<课程目录>"), "{}", plan.note_path);
 }

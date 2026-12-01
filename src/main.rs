@@ -176,7 +176,14 @@ async fn main() -> Result<()> {
                         timeout_secs.or(config.worker.timeout_secs).unwrap_or(300),
                     ),
                     lease_secs: 30,
-                    retry_delay_secs: 10,
+                    // 瞬态重试基数：原来硬编码 10，改成可配。
+                    retry_delay_secs: config.worker.retry_delay_secs.unwrap_or(10) as i64,
+                    // 延后类（配额耗尽、跑太慢）的重投间隔：默认 10 分钟。
+                    // 这类失败走独立预算，等更久才重来，不消耗瞬态预算。
+                    deferred_retry_delay_secs: config
+                        .worker
+                        .deferred_retry_delay_secs
+                        .unwrap_or(600) as i64,
                 },
             };
             let receiver = shutdown_channel()?;

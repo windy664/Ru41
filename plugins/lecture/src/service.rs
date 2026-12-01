@@ -104,6 +104,71 @@ impl Clone for LectureWorker {
     }
 }
 
+/// 笔记落点方案：目标文件绝对路径 + 给 agent 的课程说明。
+#[derive(Debug, Clone)]
+pub struct NotePlan {
+    /// Vault 里的目标文件绝对路径。
+    pub note_path: String,
+    /// prompt 里讲课程归属与目录位置的那几行。
+    pub course_line: String,
+}
+
+/// 入队前解析课程目录并组装落点。
+///
+/// 解析不出目录时**不猜**：留 `<课程目录>` 占位符 + 引导 agent 自己找
+/// （猜错目录比多跑两轮工具调用更伤）。
+pub fn plan_note(config: &LectureConfig, course: &str, date: &str) -> NotePlan {
+    let vault_root = config.vault_root.trim_end_matches('/');
+    let course_root = format!("{vault_root}/{}", config.vault_dir.trim_end_matches('/'));
+    if course == config.fallback_course {
+        let note_path = format!(
+            "{vault_root}/{}/待归类-课堂笔记-{date}.md",
+            config.inbox_dir.trim_end_matches('/')
+        );
+        return NotePlan {
+            course_line: format!(
+                "- 课表核对：录音时间没落在任何课的区间里，课程未知，笔记暂存到收件箱（{note_path}）；\
+                 请在汇报末尾写一行「这节更像哪门课：<课程名>」，由人工归位"
+            ),
+            note_path,
+        };
+    }
+    // 入队前解析真实课程目录：agent 拿到绝对路径直接写，
+    // 不用自己 ls/grep 找（省 2~4 轮工具调用 ≈ 20~200 秒）。
+    // 2026-11-30 晚实测：备用模型那条路径比主模型多跑 4 轮、
+    // 总耗时超过 300 秒预算 ⇒ 任务被判超时失败。
+    let resolved = crate::vault::resolve_course_dir(
+        &Path::new(vault_root).join(config.vault_dir.trim_end_matches('/')),
+        course,
+    );
+    let note_path = match resolved.as_deref() {
+        Some(dir) => format!(
+            "{course_root}/{}/课堂笔记.md",
+            dir.to_string_lossy().trim_end_matches('/')
+        ),
+        None => format!("{course_root}/<课程目录>/课堂笔记.md"),
+    };
+    let course_line = match resolved.as_deref() {
+        Some(dir) => format!(
+            "- 课表核对课程：{course}（录音时间落在该课的课表区间内，以此为准）\n\
+             - 课程目录：{course_root}/{}/（**已按课表课程名核对过，直接用，不要另找目录**）",
+            dir.to_string_lossy().trim_end_matches('/')
+        ),
+        None => format!(
+            "- 课表核对课程：{course}（录音时间落在该课的课表区间内，以此为准）\n\
+             - 课程目录：在 {course_root}/ 下找这门课的目录。目录名可能与课程名不同\
+             （如课表「程序设计基础」对应目录「C语言程序设计」），而且通常在学期子目录下\
+             （如 2026-Fall-大一上/）。先读该目录树里的「课程总览.md」，\
+             在「课程目录 | 课表课程」对照表里按课表课程名「{course}」查目录名；\
+             查不到再用 ls 找同名目录；确实没有才在最近的学期目录下新建。"
+        ),
+    };
+    NotePlan {
+        note_path,
+        course_line,
+    }
+}
+
 impl LectureWorker {
     pub fn new(store: Arc<dyn TaskStore>, options: TodoOptions, config: LectureConfig) -> Self {
         Self {
@@ -336,7 +401,8 @@ impl LectureWorker {
     /// 插件侧自己做额度预检（剩余时长不够就不上传）；`--no-fallback` 表示
     /// 听悟失败时**不要**在插件内回落本地 —— 由 lecture 自己兜底（它有切片逻辑）。
     fn call_tingwu(&self, raw: &std::path::Path, text_out: &std::path::Path) -> Result<String> {
-        let binary = std::env::var("RU41_BINARY").unwrap_or_else(|_| "/usr/local/bin/ru41".to_owned());
+        let binary =
+            std::env::var("RU41_BINARY").unwrap_or_else(|_| "/usr/local/bin/ru41".to_owned());
         let output = std::process::Command::new(&binary)
             .arg("tingwu")
             .arg("transcribe")
@@ -348,12 +414,18 @@ impl LectureWorker {
             .with_context(|| format!("调用听悟插件失败（{}）", binary))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            let tail: String = stderr.chars().rev().take(400).collect::<Vec<_>>().into_iter().rev().collect();
+            let tail: String = stderr
+                .chars()
+                .rev()
+                .take(400)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
             bail!("听悟插件返回 {:?}：{}", output.status.code(), tail.trim());
         }
-        std::fs::read_to_string(text_out).with_context(|| {
-            format!("读听悟输出 {} 失败", text_out.display())
-        })
+        std::fs::read_to_string(text_out)
+            .with_context(|| format!("读听悟输出 {} 失败", text_out.display()))
     }
 
     /// 工作区清理：删切片（磁盘大头），原始音频过保留期再删；转写文本保留。
@@ -438,9 +510,12 @@ impl LectureWorker {
     }
 
     /// 笔记落点（Vault 绝对路径）。课程认不出来时落收件箱，不硬造课程目录。
-    /// 认得出时只给到课程根，真实目录名由 agent 查「课程总览.md」对照表决定
-    /// （课表课程名与 vault 目录名不一定一致，如「程序设计基础」↔「C语言程序设计」）。
-    pub fn note_target(&self, course: &str, date: &str) -> String {
+    ///
+    /// `course_dir` 是**入队前解析出的真实目录**（相对课程根，如
+    /// `2026-Fall-大一上/程序设计基础`）：解析出来了就直接给绝对路径，
+    /// agent 不用再 ls/grep 找目录（省 2~4 轮工具调用）；
+    /// 没解析出来才留 `<课程目录>` 占位符，由 course_line 里的引导兜底。
+    pub fn note_target(&self, course: &str, date: &str, course_dir: Option<&Path>) -> String {
         let vault_root = self.config.vault_root.trim_end_matches('/');
         if course == self.config.fallback_course {
             return format!(
@@ -448,10 +523,14 @@ impl LectureWorker {
                 self.config.inbox_dir.trim_end_matches('/')
             );
         }
-        format!(
-            "{vault_root}/{}/<课程目录>/课堂笔记.md",
-            self.config.vault_dir.trim_end_matches('/')
-        )
+        let course_root = self.config.vault_dir.trim_end_matches('/');
+        match course_dir {
+            Some(dir) => format!(
+                "{vault_root}/{course_root}/{}/课堂笔记.md",
+                dir.to_string_lossy().trim_end_matches('/')
+            ),
+            None => format!("{vault_root}/{course_root}/<课程目录>/课堂笔记.md"),
+        }
     }
 
     /// 入队 agent 整理结构化笔记；转写全量内联进 prompt，agent 只写笔记进 Vault。
@@ -469,28 +548,9 @@ impl LectureWorker {
             .single()
             .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
             .unwrap_or_default();
-        let vault_root = self.config.vault_root.trim_end_matches('/');
-        let course_root = format!(
-            "{vault_root}/{}",
-            self.config.vault_dir.trim_end_matches('/')
-        );
-        let unknown = course == self.config.fallback_course;
-        let note_path = self.note_target(course, &date);
-        let course_line = if unknown {
-            format!(
-                "- 课表核对：录音时间没落在任何课的区间里，课程未知，笔记暂存到收件箱（{note_path}）；\
-                 请在汇报末尾写一行「这节更像哪门课：<课程名>」，由人工归位"
-            )
-        } else {
-            format!(
-                "- 课表核对课程：{course}（录音时间落在该课的课表区间内，以此为准）\n\
-                 - 课程目录：在 {course_root}/ 下找这门课的目录。目录名可能与课程名不同\
-                 （如课表「程序设计基础」对应目录「C语言程序设计」），而且通常在学期子目录下\
-                 （如 2026-Fall-大一上/）。先读该目录树里的「课程总览.md」，\
-                 在「课程目录 | 课表课程」对照表里按课表课程名「{course}」查目录名；\
-                 查不到再用 ls 找同名目录；确实没有才在最近的学期目录下新建。"
-            )
-        };
+        let plan = plan_note(&self.config, course, &date);
+        let note_path = plan.note_path;
+        let course_line = plan.course_line;
         // 短转写直接内联；长的只给文件路径，让 agent 分段读（上下文小、可续跑）。
         let transcript_source = if transcript.text.chars().count() <= TRANSCRIPT_INLINE_LIMIT {
             format!("以下是本次转写原文：\n\n{}", transcript.text)
@@ -672,7 +732,10 @@ mod tests {
             transcript_source: "以下是本次转写原文：\n\n老师讲…",
         });
         assert!(prompt.contains("同一件事只写一遍"), "{prompt}");
-        assert!(prompt.contains("与本课主题和考试无关的课堂内容不写"), "{prompt}");
+        assert!(
+            prompt.contains("与本课主题和考试无关的课堂内容不写"),
+            "{prompt}"
+        );
         assert!(prompt.contains("不要进清单"), "{prompt}");
         assert!(prompt.contains("不是考场论据"), "{prompt}");
     }

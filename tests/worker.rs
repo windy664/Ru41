@@ -59,6 +59,7 @@ fn worker_with(dir: &std::path::Path, agent: impl AgentBackend + 'static) -> Wor
             timeout: Duration::from_secs(2),
             lease_secs: 10,
             retry_delay_secs: 10,
+            deferred_retry_delay_secs: 10,
         },
     }
 }
@@ -254,6 +255,7 @@ fn failing_worker(
     dir: &std::path::Path,
     error: fn() -> anyhow::Error,
     retry_delay_secs: i64,
+    deferred_retry_delay_secs: i64,
 ) -> Worker {
     let mut backends = BackendRegistry::default();
     backends.register(FailingAgent { error }).unwrap();
@@ -269,6 +271,7 @@ fn failing_worker(
             timeout: Duration::from_secs(2),
             lease_secs: 60,
             retry_delay_secs,
+            deferred_retry_delay_secs,
         },
     }
 }
@@ -280,6 +283,7 @@ async fn permanent_failure_skips_retry_budget() {
     let mut worker = failing_worker(
         dir.path(),
         || ru41::domain::error::Ru41Error::Config("bad config".into()).into(),
+        10,
         10,
     );
     worker.store.enqueue("event", "hello").unwrap();
@@ -304,6 +308,7 @@ async fn invalid_output_retries_until_budget_exhausted() {
     let mut worker = failing_worker(
         dir.path(),
         || ru41::domain::error::Ru41Error::InvalidOutput("not json".into()).into(),
+        0,
         0,
     );
     worker.store.enqueue("event", "hello").unwrap();
@@ -427,6 +432,7 @@ async fn conversation_session_is_saved_and_resumed() {
             timeout: Duration::from_secs(2),
             lease_secs: 60,
             retry_delay_secs: 10,
+            deferred_retry_delay_secs: 10,
         },
     };
     let route = ru41::domain::NotifyRoute {
@@ -533,6 +539,7 @@ async fn conversation_resume_requires_matching_model() {
             timeout: Duration::from_secs(2),
             lease_secs: 60,
             retry_delay_secs: 10,
+            deferred_retry_delay_secs: 10,
         },
     };
     let route = ru41::domain::NotifyRoute {
@@ -689,4 +696,112 @@ async fn knowledge_injection_passes_sanitizer_and_restores() {
     let attempts = w.store.attempts(report.task_id).unwrap();
     let summary = &attempts[0].result.as_ref().unwrap().summary;
     assert!(summary.contains("Sup3rSecret99"), "summary: {summary}");
+}
+
+/// 超时是「慢」不是「错」：走延后类，**不烧**瞬态预算。
+///
+/// 2026-11-30 晚的教训：超时按瞬态重试 ⇒ 3 次走的都是同一条路，
+/// 20 分钟预算烧光还全灭。判据：重试次数超过瞬态预算（3 次），
+/// 且 attempt_count 全程为 0。
+#[tokio::test]
+async fn timeout_retries_beyond_the_transient_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut worker = failing_worker(
+        dir.path(),
+        || ru41::domain::error::Ru41Error::Timeout.into(),
+        10,
+        // 延后间隔设 0：方便立刻重投，判据只关心预算与次数。
+        0,
+    );
+    worker.store.enqueue("event", "hello").unwrap();
+    let (_sender, receiver) = watch::channel(false);
+    let mut statuses = Vec::new();
+    let mut task_id = 0;
+    for _ in 0..10 {
+        let Some(report) = worker.run_once(receiver.clone()).await.unwrap() else {
+            break;
+        };
+        task_id = report.task_id;
+        statuses.push(report.status);
+        if report.status == TaskStatus::Failed {
+            break;
+        }
+    }
+    // 瞬态预算是 3 次；延后类有自己的预算 ⇒ 重试次数明显更多。
+    assert!(
+        statuses.len() > 3,
+        "延后类不该被瞬态预算（3 次）卡住：{statuses:?}"
+    );
+    assert_eq!(statuses.last(), Some(&TaskStatus::Failed));
+    // 瞬态预算一次都没被烧。
+    let task = worker.store.get(task_id).unwrap().unwrap();
+    assert_eq!(task.attempt_count, 0, "超时不烧瞬态预算");
+}
+
+/// 配额耗尽走延后类：同样不烧瞬态预算。
+#[tokio::test]
+async fn quota_exhaustion_does_not_burn_the_transient_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut worker = failing_worker(
+        dir.path(),
+        || {
+            ru41::domain::error::Ru41Error::QuotaExhausted("Token Plan usage limit reached".into())
+                .into()
+        },
+        10,
+        0,
+    );
+    worker.store.enqueue("event", "hello").unwrap();
+    let (_sender, receiver) = watch::channel(false);
+    let mut statuses = Vec::new();
+    let mut task_id = 0;
+    for _ in 0..10 {
+        let Some(report) = worker.run_once(receiver.clone()).await.unwrap() else {
+            break;
+        };
+        task_id = report.task_id;
+        statuses.push(report.status);
+        if report.status == TaskStatus::Failed {
+            break;
+        }
+    }
+    assert!(
+        statuses.len() > 3,
+        "配额耗尽不该被瞬态预算（3 次）卡住：{statuses:?}"
+    );
+    let task = worker.store.get(task_id).unwrap().unwrap();
+    assert_eq!(task.attempt_count, 0, "配额耗尽不烧瞬态预算");
+}
+
+/// 延后类**只提醒一次**（task 级去重键）：不能变成噪音。
+///
+/// 用户明确说过不要噪音：6 次延后 = 6 条提醒是不可接受的。
+#[tokio::test]
+async fn deferred_failures_notify_only_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut worker = failing_worker(
+        dir.path(),
+        || {
+            ru41::domain::error::Ru41Error::QuotaExhausted("Token Plan usage limit reached".into())
+                .into()
+        },
+        10,
+        0,
+    );
+    worker.store.enqueue("event", "hello").unwrap();
+    let (_sender, receiver) = watch::channel(false);
+    for _ in 0..6 {
+        let Some(report) = worker.run_once(receiver.clone()).await.unwrap() else {
+            break;
+        };
+        if report.status == TaskStatus::Failed {
+            break;
+        }
+    }
+    let progress = worker.store.documents("progress", 100).unwrap();
+    let deferred_notices = progress
+        .iter()
+        .filter(|doc| doc.value["kind"] == "deferred")
+        .count();
+    assert_eq!(deferred_notices, 1, "延后类只该提醒一次，不能变成噪音");
 }

@@ -465,7 +465,9 @@ impl ru41::ports::channel::NotifyChannel for Recorder {
 
 fn fail_current_task(store: &Arc<dyn TaskStore>, error: &str) {
     let claim = store.claim("worker", 100, 30).unwrap().unwrap();
-    store.fail(&claim, error, 101, 10, false, false).unwrap();
+    store
+        .fail(&claim, error, 101, 10, false, false, false)
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

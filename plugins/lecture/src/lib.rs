@@ -8,10 +8,11 @@ pub mod dns;
 pub mod handler;
 pub mod pending;
 pub mod service;
+pub mod vault;
 
 pub use config::{LectureConfig, LectureSection};
 pub use handler::LectureHandler;
-pub use service::LectureWorker;
+pub use service::{LectureWorker, NotePlan, plan_note};
 
 use ru41::modules::{DEFAULT_PRIORITY, JobSchedule, ModuleDef, no_cli, no_image_consumers};
 

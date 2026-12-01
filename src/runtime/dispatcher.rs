@@ -537,6 +537,17 @@ fn progress_text(doc: &crate::domain::records::Document, task: &Task) -> String 
             task.id,
             task_brief(task),
         )
+    } else if doc.value["kind"] == "deferred" {
+        // 延后类：配额耗尽 / 跑太慢。等更久才重来，且**只提醒一次**。
+        let error = doc.value["error"].as_str().unwrap_or("未知错误");
+        let brief = crate::util::truncate_chars(error.lines().next().unwrap_or("未知错误"), 80);
+        format!(
+            "## ⏳ 任务 `#{}` 暂时卡住\n\n{}\n\n\
+             遇到供应方额度或执行时间的问题，已推迟重试（不占用其它任务的重试额度）。\
+             恢复后会自动继续，结果出来会通知你。\n\n> {brief}",
+            task.id,
+            task_brief(task),
+        )
     } else {
         format!("▶️ 任务 `#{}` 开始执行", task.id)
     }

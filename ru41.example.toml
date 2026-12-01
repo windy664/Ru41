@@ -18,6 +18,12 @@ path = ".ru41/state.db"
 timeout_secs = 300
 runs_dir = ".ru41/runs"
 sanitize = true
+# 瞬态失败（网络抖动、进程崩了）的重试间隔基数（秒）：按尝试次数指数退避并加抖动。
+retry_delay_secs = 10
+# 延后类失败（供应方配额耗尽、跑太慢没跑完）的重投间隔（秒）。
+# 这类失败走独立预算，不消耗上面的瞬态预算：配额按周期恢复、慢任务重跑一样慢，
+# 几十秒内重投只会再撞同一堵墙。
+deferred_retry_delay_secs = 600
 
 [todo]
 utc_offset_minutes = 480

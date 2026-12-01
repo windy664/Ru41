@@ -4,7 +4,7 @@ use crate::{
     domain::{
         AgentResult, Attempt, Claim, EnqueueResult, RunContract, Task, TaskStatus, TokenUsage,
     },
-    ports::storage::{TaskStore, UsageRecord, UsageRun},
+    ports::storage::{MAX_DEFERRED_ATTEMPTS, TaskStore, UsageRecord, UsageRun},
 };
 use anyhow::{Context, Result, bail};
 use postgres::{Client, NoTls, Row};
@@ -54,8 +54,8 @@ impl PostgresTaskStore {
                 tx.batch_execute(include_str!("../../../migrations/postgres/001_tasks.sql"))?;
                 tx.execute("INSERT INTO schema_migrations(version) VALUES (1)", &[])?;
             }
-            Some(1..=6) => {}
-            Some(other) => bail!("unsupported database version {other}; expected 6"),
+            Some(1..=7) => {}
+            Some(other) => bail!("unsupported database version {other}; expected 7"),
         }
         if version.unwrap_or(0) < 2 {
             tx.batch_execute(include_str!("../../../migrations/postgres/002_notify.sql"))?;
@@ -78,6 +78,12 @@ impl PostgresTaskStore {
         if version.unwrap_or(0) < 6 {
             tx.batch_execute(include_str!("../../../migrations/postgres/006_usage.sql"))?;
             tx.execute("INSERT INTO schema_migrations(version) VALUES (6)", &[])?;
+        }
+        if version.unwrap_or(0) < 7 {
+            tx.batch_execute(include_str!(
+                "../../../migrations/postgres/007_deferred_attempts.sql"
+            ))?;
+            tx.execute("INSERT INTO schema_migrations(version) VALUES (7)", &[])?;
         }
         tx.commit()?;
         Ok(Self {
@@ -347,14 +353,18 @@ impl TaskStore for PostgresTaskStore {
             let mut tx = client.transaction()?;
             // 恢复与认领共享同一事务。租约过期的原属主无法再提交。
             tx.execute("UPDATE attempts SET status='interrupted', finished_at=$1, error='worker lease expired' WHERE id IN (SELECT active_attempt_id FROM tasks WHERE status='running' AND lease_until<=$1)", &[&now])?;
-            tx.execute("UPDATE tasks SET status=CASE WHEN attempt_count<max_attempts THEN 'retry_scheduled' ELSE 'failed' END, available_at=$1, active_attempt_id=NULL, lease_until=NULL, last_error='worker lease expired', updated_at=now() WHERE status='running' AND lease_until<=$1", &[&now])?;
+            // 租约过期回收：判定放宽到延后类预算（延后类失败时 attempt_count 被退回，
+            // 可能已等于 max_attempts，但任务仍在 retry_scheduled 等重投）。
+            tx.execute("UPDATE tasks SET status=CASE WHEN (attempt_count<max_attempts OR deferred_attempts<$2) THEN 'retry_scheduled' ELSE 'failed' END, available_at=$1, active_attempt_id=NULL, lease_until=NULL, last_error='worker lease expired', updated_at=now() WHERE status='running' AND lease_until<=$1", &[&now, &MAX_DEFERRED_ATTEMPTS])?;
             // SKIP LOCKED 让并发 Worker 各自领到不同任务。
+            // 延后类（配额耗尽、跑太慢）走自己的预算：attempt_count 已退回，
+            // 不能被瞬态预算挡住。
             let task = tx
                 .query_opt(
                     &format!(
-                        "SELECT {TASK_COLUMNS} FROM tasks WHERE backend_id=$2 AND contract=$3 AND status IN ('queued','retry_scheduled') AND available_at<=$1 AND attempt_count<max_attempts ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED"
+                        "SELECT {TASK_COLUMNS} FROM tasks WHERE backend_id=$2 AND contract=$3 AND status IN ('queued','retry_scheduled') AND available_at<=$1 AND (attempt_count<max_attempts OR (status='retry_scheduled' AND deferred_attempts<$4)) ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED"
                     ),
-                    &[&now, &backend, &contract.as_str()],
+                    &[&now, &backend, &contract.as_str(), &MAX_DEFERRED_ATTEMPTS],
                 )?
                 .map(|row| task_from_row(&row))
                 .transpose()?;
@@ -491,14 +501,19 @@ impl TaskStore for PostgresTaskStore {
         delay_secs: i64,
         interrupted: bool,
         retryable: bool,
+        deferred: bool,
     ) -> Result<bool> {
         outside_runtime(|| {
             anyhow::ensure!(delay_secs >= 0, "retry delay must not be negative");
             let error = crate::util::truncate_chars(error, crate::util::ERROR_MAX_CHARS);
             let mut client = self.client()?;
             let mut tx = client.transaction()?;
-            // 与 sqlite 一致：interrupted 不算真实失败，无条件重排（16 次上限）。
-            let changed = tx.execute("UPDATE tasks SET status=CASE WHEN ($6 AND attempt_count<max_attempts) OR ($7 AND attempt_count<16) THEN 'retry_scheduled' ELSE 'failed' END, available_at=$3, last_error=$4, active_attempt_id=NULL, lease_until=NULL, updated_at=now() WHERE id=$1 AND active_attempt_id=$2 AND status='running' AND lease_until>$5", &[&claim.task.id,&claim.attempt_id,&(now+delay_secs),&error,&now,&retryable,&interrupted])?;
+            // 与 sqlite 一致：三条互不消耗的重投路径。
+            //  ① interrupted：不算真实失败，无条件重排（16 次上限）。
+            //  ② retryable（瞬态）：attempt_count < max_attempts。
+            //  ③ deferred（配额耗尽、跑太慢）：独立的 deferred_attempts 预算，
+            //     并把 attempt_count 退回去——它不该偷吃瞬态预算。
+            let changed = tx.execute("UPDATE tasks SET status=CASE WHEN ($6 AND attempt_count<max_attempts) OR ($7 AND attempt_count<16) OR ($8 AND deferred_attempts<$9) THEN 'retry_scheduled' ELSE 'failed' END, attempt_count=attempt_count-CASE WHEN $8 THEN 1 ELSE 0 END, deferred_attempts=deferred_attempts+CASE WHEN $8 THEN 1 ELSE 0 END, available_at=$3, last_error=$4, active_attempt_id=NULL, lease_until=NULL, updated_at=now() WHERE id=$1 AND active_attempt_id=$2 AND status='running' AND lease_until>$5", &[&claim.task.id,&claim.attempt_id,&(now+delay_secs),&error,&now,&retryable,&interrupted,&deferred,&MAX_DEFERRED_ATTEMPTS])?;
             if changed == 1 {
                 tx.execute(
                     "UPDATE attempts SET status=$2, error=$3, finished_at=$4 WHERE id=$1",

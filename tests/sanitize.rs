@@ -194,6 +194,7 @@ async fn agent_sees_masked_prompt_and_store_keeps_restored_result() {
             timeout: Duration::from_secs(2),
             lease_secs: 10,
             retry_delay_secs: 10,
+            deferred_retry_delay_secs: 10,
         },
     };
     let task = store

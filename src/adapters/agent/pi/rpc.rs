@@ -380,6 +380,8 @@ impl PiAgent {
             let mut session_id: Option<String> = None;
             let mut actual_model: Option<String> = None;
             let mut asked_state = false;
+            // 这轮有没有撞过「配额耗尽」（区别于瞬时限流）。
+            let mut quota_seen = false;
             let mut steer_tick = tokio::time::interval(std::time::Duration::from_secs(2));
             steer_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
@@ -467,6 +469,13 @@ impl PiAgent {
                         ) {
                             actual_model = Some(format!("{provider}/{model}"));
                         }
+                        // 记住「这轮撞过配额耗尽」：它和「瞬时限流」不是一回事，
+                        // 几十秒后重投照样撞墙（2026-11-30 晚实测）。
+                        if let Some(detail) = event["message"]["errorMessage"].as_str()
+                            && is_quota_exhausted(detail)
+                        {
+                            quota_seen = true;
+                        }
                         // 权威用量在最终消息上：Anthropic 协议端点（如 MiniMax）
                         // 流式期间 message_update 一直是 0，只有收尾才给真值。
                         if let Some(reported) = usage_from_event(&event["message"]) {
@@ -518,10 +527,17 @@ impl PiAgent {
                     let message =
                         final_message.context("Pi did not produce an assistant message")?;
                     let stop_reason = message["stopReason"].as_str().unwrap_or("unknown");
-                    ensure!(
-                        stop_reason == "stop",
-                        Ru41Error::AgentProcess(pi_stop_error(stop_reason, &message))
-                    );
+                    if stop_reason != "stop" {
+                        // 配额耗尽要和「进程崩了」分开：配额按周期恢复，
+                        // 几十秒后重投照样撞墙（2026-11-30 晚实测：Pi 自己的
+                        // 重试表把 Token Plan 限额当普通限流，白等 2 秒再撞一次）。
+                        let detail = message["errorMessage"].as_str().unwrap_or_default();
+                        return Err(if quota_seen || is_quota_exhausted(detail) {
+                            Ru41Error::QuotaExhausted(detail.to_owned()).into()
+                        } else {
+                            Ru41Error::AgentProcess(pi_stop_error(stop_reason, &message)).into()
+                        });
+                    }
                     // 走 message_text：它会把**思考段**剥掉（MiniMax-M3 把思考
                     // 和契约 JSON 放在同一个 text block 里，2026-11-23 实测），
                     // 否则「散文更长就以散文为准」的兜底会把思考推给用户。
@@ -624,6 +640,31 @@ fn prune_session_forks(dir: &Path, keep_session_id: &str) {
     }
 }
 
+/// 认出「配额耗尽」，与「瞬时限流」严格分开。
+///
+/// 只认**账号/套餐额度**用尽的措辞，绝不认裸的 `429` / `rate_limit`——
+/// 那类是秒级限流，重试有用，必须留在瞬态里。
+///
+/// 措辞抄自 Pi 自己的 `NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN`
+/// （`pi-ai/dist/utils/retry.js`）：Pi 把 MiniMax 的
+/// 「Token Plan usage limit reached」漏在那张表外，于是当普通限流处理。
+/// 我们在自己的适配层补上这一条，不必改第三方包。
+fn is_quota_exhausted(text: &str) -> bool {
+    const PATTERNS: &[&str] = &[
+        // MiniMax：Token Plan 额度用尽（2056）
+        "token plan usage limit reached",
+        // OpenAI / 网关通用
+        "insufficient_quota",
+        "quota exceeded",
+        "out of budget",
+        "available balance",
+        "monthly usage limit reached",
+        "subscription_sharing_usage_limit_exceeded",
+    ];
+    let lower = text.to_ascii_lowercase();
+    PATTERNS.iter().any(|pattern| lower.contains(pattern))
+}
+
 /// stopReason 不是 stop 时，把 Pi 给出的真实原因带出来。
 ///
 /// Pi 在 429（配额用尽）、401（key 失效）、协议中断时都会填 errorMessage，
@@ -642,8 +683,39 @@ fn pi_stop_error(stop_reason: &str, message: &serde_json::Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{prune_session_forks, session_dir_for};
+    use super::{is_quota_exhausted, prune_session_forks, session_dir_for};
     use std::path::Path;
+
+    /// MiniMax 的 Token Plan 额度用尽 ⇒ 认成「配额耗尽」。
+    #[test]
+    fn recognizes_minimax_token_plan_exhaustion() {
+        let text = "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\
+                    \"message\":\"Token Plan usage limit reached: Upgrade your Token Plan \
+                    or purchase Credits for more usage. (2056)\"}}";
+        assert!(is_quota_exhausted(text));
+    }
+
+    /// ⚠️ 裸的 429 / rate_limit 是**瞬时限流**，重试有用 ⇒ 不能认成配额耗尽。
+    /// 认错会让任务白等好几分钟才重投。
+    #[test]
+    fn plain_rate_limit_is_not_quota_exhaustion() {
+        assert!(!is_quota_exhausted("429 rate limit exceeded, retry in 2s"));
+        assert!(!is_quota_exhausted(
+            "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\"}}"
+        ));
+        assert!(!is_quota_exhausted("Too Many Requests"));
+        assert!(!is_quota_exhausted(""));
+    }
+
+    /// 网关通用措辞同样认得出。
+    #[test]
+    fn recognizes_generic_quota_wording() {
+        assert!(is_quota_exhausted(
+            "insufficient_quota: your account balance is too low"
+        ));
+        assert!(is_quota_exhausted("quota exceeded for this organization"));
+        assert!(is_quota_exhausted("out of budget"));
+    }
 
     /// 不同会话要落在不同子目录：否则清理旧 fork 会误删别人的会话。
     #[test]

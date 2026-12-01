@@ -76,7 +76,10 @@ fn expired_owner_is_fenced_and_recovery_keeps_history() {
         ..Default::default()
     };
     assert!(!a.succeed(&old, &result, None, 112).unwrap());
-    assert!(!a.fail(&old, "late failure", 112, 10, false, true).unwrap());
+    assert!(
+        !a.fail(&old, "late failure", 112, 10, false, true, false)
+            .unwrap()
+    );
     assert!(b.succeed(&new, &result, Some("thread"), 112).unwrap());
     let attempts = b.attempts(new.task.id).unwrap();
     assert_eq!(attempts.len(), 2);
@@ -137,7 +140,7 @@ fn retry_delay_budget_and_manual_retry_preserve_attempts() {
         let now = 100 + i * 20;
         let claim = store.claim("worker", now, 30).unwrap().unwrap();
         store
-            .fail(&claim, "offline", now + 1, 10, false, true)
+            .fail(&claim, "offline", now + 1, 10, false, true, false)
             .unwrap();
         assert!(store.claim("worker", now + 2, 30).unwrap().is_none());
     }
@@ -163,7 +166,7 @@ fn interrupted_fail_requeues_beyond_retry_budget() {
         let now = 100 + i * 20;
         let claim = store.claim("worker", now, 30).unwrap().unwrap();
         store
-            .fail(&claim, "offline", now + 1, 0, false, true)
+            .fail(&claim, "offline", now + 1, 0, false, true, false)
             .unwrap();
     }
     assert_eq!(store.get(id).unwrap().unwrap().status, TaskStatus::Failed);
@@ -171,7 +174,7 @@ fn interrupted_fail_requeues_beyond_retry_budget() {
     let claim = store.claim("worker", 500, 30).unwrap().unwrap();
     // 部署/重启打断不算真实失败：预算耗尽、retryable=false 也必须重排。
     store
-        .fail(&claim, "worker shutting down", 501, 30, true, false)
+        .fail(&claim, "worker shutting down", 501, 30, true, false, false)
         .unwrap();
     assert_eq!(
         store.get(id).unwrap().unwrap().status,

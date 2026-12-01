@@ -75,6 +75,14 @@ pub struct WorkerSection {
     pub timeout_secs: Option<u64>,
     pub runs_dir: Option<PathBuf>,
     pub sanitize: Option<bool>,
+    /// 瞬态失败的重试间隔基数（秒）。默认 10；按尝试次数指数退避（10/20/40…）
+    /// 并加抖动，把同时失败的任务错开。
+    pub retry_delay_secs: Option<u64>,
+    /// 延后类失败（供应方配额耗尽、跑太慢没跑完）的重投间隔（秒）。默认 600。
+    ///
+    /// 这类失败走**独立**的预算（不消耗上面的瞬态预算），等更久才重来：
+    /// 配额按周期恢复、慢任务重跑一样慢，几十秒内重投只会再撞同一堵墙。
+    pub deferred_retry_delay_secs: Option<u64>,
 }
 
 /// 知识库向量检索（RAG）配置；索引库与模型缓存都是可重建的衍生数据。

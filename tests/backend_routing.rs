@@ -74,6 +74,7 @@ async fn two_backends_share_worker_but_never_take_each_others_tasks() {
             timeout: Duration::from_secs(1),
             lease_secs: 10,
             retry_delay_secs: 1,
+            deferred_retry_delay_secs: 1,
         },
     };
     // 同一个 Worker 按任务绑定的 backend_id 路由到对应底座。
