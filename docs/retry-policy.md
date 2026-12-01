@@ -111,6 +111,26 @@ deferred_retry_delay_secs = 600
 
 ⚠️ `retry_delay_secs` 以前是**硬编码 10**（`src/main.rs`），现已可配。
 
+## 4.1 主力模型（2026-12-01 换）
+
+生产主力已从 `minimax/MiniMax-M3` 换成 **`intern/Sage-S2.1-Flash`**：
+
+```toml
+model = "intern/Sage-S2.1-Flash"
+provider = "intern"
+api_key_env = "INTERN_API_KEY"
+base_url = "https://discovery-api.intern-ai.org.cn"
+api = "anthropic-messages"
+fallback_models = []          # ← 故意留空
+```
+
+- **不留 MiniMax 兜底**：MiniMax 那个 key 额度彻底用尽，402 `insufficient_balance`
+  连一次调用都过不了 ⇒ 留在 fallback 链里等于 **Pi 每次重试都切过去再失败一次**
+  （多花时间、还污染失败原因）。配置段 `[agent.pi.providers.minimax]` 仍保留备用。
+- 换完后的生产实证：task 541 前 3 次 attempt（MiniMax）全撞 402 ⇒ 第 4 次
+  （attempt 770，intern）**145 秒成功**；task 542 首次 attempt（intern）**131 秒成功**。
+- 教训：**兜底链里的每一条都必须是「此刻真的能用」的**，否则兜底本身变成故障源。
+
 ## 5. 判据
 
 | 层 | 文件 | 覆盖 |
