@@ -66,6 +66,23 @@
 `NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN`）漏了 MiniMax 这条措辞。
 我们**不改第三方包**，在自己的适配层补这一层分类。
 
+#### 真实数据抓到的缺口：402 insufficient_balance
+
+2026-12-01 10:05，task 541（arxiv digest）连续 3 次 attempt 全撞
+`402 {"type":"insufficient_balance_error","message":"insufficient balance (1008)"}`。
+**判据表里没有这条措辞** ⇒ 被当成普通失败（瞬态）⇒ 白烧 3 次预算 ⇒ 任务判死。
+
+⇒ 补进表里：`insufficient balance` / `insufficient_balance` /
+`payment required` / `credit balance is too low` /
+`account balance is too low` / `out of credit` /
+`exceeded your current quota` / `billing`。
+
+⚠️ 仍然**不认**裸 `402` 与裸 `429`：前者会撞 request_id 里的数字串，
+后者是秒级限流（重试有用），必须留在瞬态里。
+
+⇒ **教训**：判据表不会自己长全。真实失败一次，就会暴露一条漏掉的措辞。
+每次线上撞到新措辞，都要回填表 + 加一条单测。
+
 ### 2.3 延后类不偷吃瞬态预算
 
 `deferred_attempts` 是独立计数器；延后类失败时 `attempt_count` **退回**

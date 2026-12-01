@@ -149,6 +149,21 @@ services:
       - run
       - class-remind
 
+  # 课堂录音转写：ffmpeg 切片 → ASR 转写 → 入队 agent 整理笔记。
+  # ⚠️ **必须挂载 Vault**：入队前要解析课表课程名对应的真实课程目录
+  # （2026-12-01 实测：没挂 /vault ⇒ 解析读不到目录 ⇒ prompt 里留
+  #  <课程目录> 占位符 ⇒ agent 仍要自己 ls/grep 找目录，多跑 2~4 轮）。
+  lecture:
+    <<: *ru41-common
+    profiles: [lecture]
+    volumes:
+      - ../ru41.toml:/etc/ru41/ru41.toml:ro
+      - ../.ru41:/data
+      - ${RU41_VAULT_PATH:?set RU41_VAULT_PATH to the vault clone dir}:/vault
+      - ../.ru41/plugins:/etc/ru41/plugins:ro
+      - ../plugins.d:/etc/ru41/plugins.d:ro
+    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "schedule", "run", "lecture"]
+
   # Obsidian 闭环：qq（/记一下）与 worker（执行整理任务）也需挂载 Vault。
   obsidian:
     <<: *ru41-common
