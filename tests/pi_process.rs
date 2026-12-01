@@ -649,3 +649,34 @@ while read -r _; do :; done
     // 会话模式不再传 --no-session。
     assert!(!args.lines().any(|a| a == "--no-session"));
 }
+
+#[tokio::test]
+async fn insufficient_balance_is_classified_as_quota_exhaustion() {
+    // ⚠️ 2026-12-01 真实撞到：MiniMax 余额不足（402 insufficient_balance 1008）。
+    // 这条措辞之前漏在判据表外 ⇒ 被当成普通失败 ⇒ 白烧 3 次瞬态重试预算。
+    let _guard = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = PiAgent {
+        executable: executable(
+            dir.path(),
+            r#"
+printf '%s\n' '{"id":"ru41-prompt","type":"response","success":true,"data":{"disposition":"started"}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"402 {\"type\":\"error\",\"error\":{\"type\":\"insufficient_balance_error\",\"message\":\"insufficient balance (1008)\"}}","content":[]}}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+"#,
+        ),
+        model: Some("test-model".into()),
+        provider: Some("test-provider".into()),
+        ..Default::default()
+    };
+    let error = match tokio::time::timeout(Duration::from_secs(10), agent.run(request(dir.path())))
+        .await
+        .unwrap()
+    {
+        Ok(_) => panic!("stopReason=error 应该失败"),
+        Err(error) => error,
+    };
+    let text = format!("{error:#}");
+    assert!(text.contains("provider quota exhausted"), "{text}");
+    assert!(text.contains("insufficient balance"), "{text}");
+}

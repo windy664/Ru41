@@ -651,13 +651,25 @@ fn prune_session_forks(dir: &Path, keep_session_id: &str) {
 /// 我们在自己的适配层补上这一条，不必改第三方包。
 fn is_quota_exhausted(text: &str) -> bool {
     const PATTERNS: &[&str] = &[
-        // MiniMax：Token Plan 额度用尽（2056）
+        // MiniMax：Token Plan 额度用尽（429 / 2056）
         "token plan usage limit reached",
+        // MiniMax：账户余额不足（402 insufficient_balance / 1008）。
+        // ⚠️ 2026-12-01 真实撞到：连撞 3 次 attempt 全废——因为漏了这条措辞，
+        // 被当成普通失败（瞬态）⇒ 白烧 3 次预算。
+        "insufficient balance",
+        "insufficient_balance",
+        "payment required",
+        // Anthropic / Gemini 的同类措辞
+        "credit balance is too low",
+        "account balance is too low",
+        "out of credit",
+        "exceeded your current quota",
         // OpenAI / 网关通用
         "insufficient_quota",
         "quota exceeded",
         "out of budget",
         "available balance",
+        "billing",
         "monthly usage limit reached",
         "subscription_sharing_usage_limit_exceeded",
     ];
@@ -715,6 +727,25 @@ mod tests {
         ));
         assert!(is_quota_exhausted("quota exceeded for this organization"));
         assert!(is_quota_exhausted("out of budget"));
+    }
+
+    /// ⚠️ 2026-12-01 真实撞到：MiniMax 余额不足（402 / 1008）。
+    /// 这条之前漏在表外 ⇒ 被当成普通失败 ⇒ 白烧 3 次重试预算（task 541 全废）。
+    #[test]
+    fn recognizes_minimax_insufficient_balance() {
+        let text = "402 {\"type\":\"error\",\"error\":{\"type\":\"insufficient_balance_error\",\
+                    \"message\":\"insufficient balance (1008)\",\"request_id\":\"075cb553ffc96\"}}";
+        assert!(is_quota_exhausted(text));
+    }
+
+    /// Anthropic / Gemini 的同类措辞。
+    #[test]
+    fn recognizes_other_balance_wording() {
+        assert!(is_quota_exhausted(
+            "Your credit balance is too low to access the API"
+        ));
+        assert!(is_quota_exhausted("exceeded your current quota"));
+        assert!(is_quota_exhausted("402 payment required"));
     }
 
     /// 不同会话要落在不同子目录：否则清理旧 fork 会误删别人的会话。
