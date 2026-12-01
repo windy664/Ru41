@@ -104,6 +104,16 @@ pub fn registry(
             pi.provider.is_none() || pi.model.is_some(),
             "agent.pi.provider requires model"
         );
+        // 思考档位与输出上限在装配阶段就校验：Pi 自己不校验 thinking
+        // （写错只 warning 然后照默认值跑），配置笔误要在启动时就红，
+        // 不能等到任务跑起来才发现「设了等于没设」。
+        let thinking = crate::adapters::agent::pi::validate_thinking(pi.thinking.as_deref())?;
+        if let Some(max_tokens) = pi.max_tokens {
+            anyhow::ensure!(
+                max_tokens > 0,
+                "agent.pi.max_tokens must be greater than 0 (got {max_tokens})"
+            );
+        }
         let bin = pi.bin.clone().unwrap_or_else(|| PathBuf::from("pi"));
         let executable = if bin.components().count() > 1 {
             std::fs::canonicalize(bin)?
@@ -125,6 +135,9 @@ pub fn registry(
             fallback_models: pi.fallback_models.clone(),
             providers: pi_providers(pi),
             input: pi.input.clone(),
+            max_tokens: pi.max_tokens,
+            reasoning: pi.reasoning,
+            thinking: thinking.clone(),
             id: "pi".into(),
         };
         backends.register(base)?;
@@ -148,6 +161,9 @@ pub fn registry(
                     fallback_models: pi.fallback_models.clone(),
                     providers: pi_providers(pi),
                     input: pi.input.clone(),
+                    max_tokens: pi.max_tokens,
+                    reasoning: pi.reasoning,
+                    thinking: thinking.clone(),
                     id: "pi".into(),
                 }
             })?;

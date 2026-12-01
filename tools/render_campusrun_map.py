@@ -151,6 +151,19 @@ def main():
     cp_pts = [cp_xy(c) for c in checkpoints]
     fence_pts = [fence_xy(f) for f in fences]
 
+    # 比例尺用的参考纬度：**从数据里取**，不写死常量。
+    # （本仓库是公开的，写死校园附近的纬度会泄露位置；这个值只影响
+    #  mercator 比例尺的 0.01%，取哪个点都一样。）
+    ref_lat = 0.0
+    for t in tracks:
+        for p in t["points"]:
+            if p.get("gLat") is not None and p.get("gLng") is not None:
+                _, w_lat = geo.gcj02_to_wgs84(p["gLng"], p["gLat"])
+                ref_lat = w_lat
+                break
+        if ref_lat:
+            break
+
     # 视野：轨迹 + 打卡点（围栏只画边，允许出画）
     focus = [p for pts in track_pts for p in pts] + cp_pts
     fx0 = min(p[0] for p in focus)
@@ -162,7 +175,7 @@ def main():
     half = max(fx1 - fx0, fy1 - fy0) / 2 + MARGIN_PX
     # 取正方形视野
     px_bbox = (cx - half, cx + half, cy - half, cy + half)
-    print(f"视野 {2*half:.0f}×{2*half:.0f} 像素（zoom {zoom}，≈{2*half*156543.03392*math.cos(math.radians(23.451))/2**zoom:.0f} 米见方）")
+    print(f"视野 {2*half:.0f}×{2*half:.0f} 像素（zoom {zoom}，≈{2*half*156543.03392*math.cos(math.radians(ref_lat))/2**zoom:.0f} 米见方）")
 
     print("取瓦片…")
     base, (ox, oy) = build_basemap(px_bbox, zoom, cache)
@@ -218,7 +231,7 @@ def main():
         spine.set_color("#888")
 
     # ---- 比例尺 + 指北针（放右下角的白底小框里，别压内容）----
-    m_per_px = 156543.03392 * math.cos(math.radians(23.451)) / (2 ** zoom)
+    m_per_px = 156543.03392 * math.cos(math.radians(ref_lat)) / (2 ** zoom)
     bar_m = 100
     bar_px = bar_m / m_per_px
     # 框的尺寸按**固定像素**算（早先按 bar_px 倍乘 ⇒ 框比图还大，把地图盖住了）

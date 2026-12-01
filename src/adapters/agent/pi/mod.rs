@@ -5,4 +5,4 @@ mod rpc;
 mod steer;
 mod ui;
 
-pub use rpc::{PiAgent, PiProvider};
+pub use rpc::{PiAgent, PiProvider, THINKING_LEVELS, validate_thinking};

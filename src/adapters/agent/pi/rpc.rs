@@ -45,6 +45,19 @@ pub struct PiAgent {
     /// 模型输入模态（text/image）：写进 models.json，声明 image 后 Pi 的
     /// read 工具才会把图片作为附件发给模型。
     pub input: Vec<String>,
+    /// 单次请求的输出 token 上限（写进 models.json 的 `maxTokens`）。
+    ///
+    /// Pi 的默认值是 16384；推理模型的思考 token 与正文共用这份额度，
+    /// 思考烧光 ⇒ `stopReason=length`、正文为空。留空 = 沿用 Pi 默认值。
+    pub max_tokens: Option<u64>,
+    /// 模型是否支持推理（写进 models.json 的 `reasoning`）。
+    ///
+    /// ⚠️ Pi 的 `getSupportedThinkingLevels` 第一行是
+    /// `if (!model.reasoning) return ["off"]` ⇒ 不声明 reasoning 时思考档位
+    /// 被钳成 off ⇒ `--thinking` 变死参数 ⇒ 请求里不带 thinking 字段。
+    pub reasoning: Option<bool>,
+    /// 思考档位（Pi 的 `--thinking`）；留空 = 沿用 Pi 默认档（medium）。
+    pub thinking: Option<String>,
     /// 备用模型链：主模型失败（限流/服务端错误/协议中断）时由 Pi virtual model 按顺序切换。
     /// 每项写 `供应方/模型` 或裸 `模型`（沿用主供应方）。
     pub fallback_models: Vec<String>,
@@ -53,6 +66,32 @@ pub struct PiAgent {
     pub providers: std::collections::BTreeMap<String, PiProvider>,
     /// 底座 ID（pi / pi-session）。
     pub id: String,
+}
+
+/// Pi 的合法思考档位（对应 CLI 的 `--thinking`）。
+///
+/// Pi 自己**不校验**这个值：写错只记一条 warning 然后照默认值跑
+/// （cli/args.js 里 isValidThinkingLevel 失败时只 push 一条 diagnostic）。
+/// 所以 Ru41 这边必须自己挡一道，否则配置笔误会静默变成「没改」。
+pub const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// 校验思考档位：空值 → None（沿用 Pi 默认档）；非法值 → 配置错误。
+///
+/// 放在装配阶段就会红，不等到任务跑起来才发现档位没生效。
+pub fn validate_thinking(level: Option<&str>) -> Result<Option<String>> {
+    match level.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(value) => {
+            ensure!(
+                THINKING_LEVELS.contains(&value),
+                Ru41Error::Config(format!(
+                    "pi thinking must be one of {} (got {value})",
+                    THINKING_LEVELS.join(", ")
+                ))
+            );
+            Ok(Some(value.to_owned()))
+        }
+    }
 }
 
 /// Pi 的额外供应方：端点 + 密钥来源 + 输入模态。
@@ -100,6 +139,9 @@ impl Default for PiAgent {
             fallback_models: Vec::new(),
             providers: Default::default(),
             input: vec!["text".to_owned(), "image".to_owned()],
+            max_tokens: None,
+            reasoning: None,
+            thinking: None,
             id: "pi".into(),
         }
     }
@@ -309,6 +351,13 @@ impl PiAgent {
             if let Some(provider) = &candidate.provider {
                 command.args(["--provider", provider]);
             }
+        }
+        // 思考档位：Pi 默认 medium。推理模型的思考 token 与正文**共用**同一个
+        // 输出上限，思考就能把正文额度烧光 ⇒ stopReason=length、正文 0 字、
+        // 工具调用 0 次（2026-12-01 晚报任务 3 连败的实证）。
+        // 档位在这里先校验：Pi 自己不校验（写错只 warning），不能让笔误静默生效。
+        if let Some(level) = validate_thinking(self.thinking.as_deref())? {
+            command.args(["--thinking", &level]);
         }
         // 密钥只走环境变量；配置与日志里只有变量名。
         // 额外供应方的密钥也要注入——fallback 链里可能有它们。

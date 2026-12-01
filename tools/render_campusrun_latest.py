@@ -123,6 +123,13 @@ def main():
     pts = track["points"]
     tp = [(p, px_of_gcj(p["gLat"], p["gLng"]))
           for p in pts if p.get("gLat") is not None and p.get("gLng") is not None]
+    # 比例尺用的参考纬度：从数据里取，不写死常量（仓库公开，写死会泄露位置）。
+    ref_lat = 0.0
+    for p in pts:
+        if p.get("gLat") is not None and p.get("gLng") is not None:
+            _, w_lat = geo.gcj02_to_wgs84(p["gLng"], p["gLat"])
+            ref_lat = w_lat
+            break
     cps = [(c, cp_xy(c)) for c in checkpoints]
     fs = [(f, fence_xy(f)) for f in fences]
 
@@ -253,7 +260,7 @@ def main():
         spine.set_color("#888")
 
     # 比例尺 + 指北针
-    m_per_px = 156543.03392 * math.cos(math.radians(23.451)) / (2 ** zoom)
+    m_per_px = 156543.03392 * math.cos(math.radians(ref_lat)) / (2 ** zoom)
     bar_m = 50
     bar_px = bar_m / m_per_px
     box_w, box_h = bar_px + 90, 86

@@ -1,6 +1,6 @@
 #![cfg(unix)]
 use ru41::{
-    adapters::agent::pi::{PiAgent, PiProvider},
+    adapters::agent::pi::{PiAgent, PiProvider, THINKING_LEVELS, validate_thinking},
     domain::RunContract,
     ports::agent::{AgentBackend, AgentRequest},
 };
@@ -679,4 +679,184 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     let text = format!("{error:#}");
     assert!(text.contains("provider quota exhausted"), "{text}");
     assert!(text.contains("insufficient balance"), "{text}");
+}
+
+#[test]
+fn max_tokens_is_written_into_models_json() {
+    // 2026-12-01 晚报任务 3 连败的根因：Pi 对自定义 provider 模型的输出上限
+    // 默认 16384，推理模型的思考 token 与正文共用这份额度 ⇒ 思考烧光 ⇒
+    // stopReason=length、正文 0 字。写进 models.json 的 maxTokens 才能改。
+    let agent = PiAgent {
+        model: Some("intern/Sage-S2.1-Flash".into()),
+        provider: Some("intern".into()),
+        base_url: Some("https://discovery-api.intern-ai.org.cn".into()),
+        api: Some("anthropic-messages".into()),
+        api_key_env: Some("INTERN_API_KEY".into()),
+        max_tokens: Some(65536),
+        ..Default::default()
+    };
+    let models = agent
+        .models_json("intern/Sage-S2.1-Flash", Some("intern"))
+        .unwrap();
+    assert_eq!(
+        models["providers"]["intern"]["models"][0]["maxTokens"],
+        65536
+    );
+
+    // 不配就不写这个键：行为与改动前逐字一致（沿用 Pi 的 16384 默认值）。
+    let plain = PiAgent {
+        model: Some("intern/Sage-S2.1-Flash".into()),
+        provider: Some("intern".into()),
+        base_url: Some("https://discovery-api.intern-ai.org.cn".into()),
+        ..Default::default()
+    };
+    let models = plain
+        .models_json("intern/Sage-S2.1-Flash", Some("intern"))
+        .unwrap();
+    assert!(
+        models["providers"]["intern"]["models"][0]
+            .get("maxTokens")
+            .is_none(),
+        "没配 max_tokens 时不该凭空写一个上限"
+    );
+}
+
+#[tokio::test]
+async fn thinking_level_is_passed_to_pi() {
+    let _guard = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = PiAgent {
+        executable: executable(
+            dir.path(),
+            r#"
+printf '%s\n' '{"id":"ru41-prompt","type":"response","success":true,"data":{"disposition":"started"}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"{\"summary\":\"ok\"}"}]}}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+"#,
+        ),
+        thinking: Some("low".into()),
+        ..Default::default()
+    };
+    let output = tokio::time::timeout(Duration::from_secs(10), agent.run(request(dir.path())))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(output.result.summary, "ok");
+    let args = std::fs::read_to_string(dir.path().join("args.txt")).unwrap();
+    let lines: Vec<&str> = args.lines().collect();
+    let pos = lines
+        .iter()
+        .position(|a| *a == "--thinking")
+        .expect("thinking 档位应该传给 pi");
+    assert_eq!(lines[pos + 1], "low");
+}
+
+#[tokio::test]
+async fn no_thinking_flag_when_unset() {
+    // 不配 thinking = 沿用 Pi 默认档（medium）：命令行里不该凭空多一个档位，
+    // 否则「没改」和「改了」在生产日志里长得一样，查不出来。
+    let _guard = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = PiAgent {
+        executable: executable(
+            dir.path(),
+            r#"
+printf '%s\n' '{"id":"ru41-prompt","type":"response","success":true,"data":{"disposition":"started"}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"{\"summary\":\"ok\"}"}]}}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+"#,
+        ),
+        ..Default::default()
+    };
+    tokio::time::timeout(Duration::from_secs(10), agent.run(request(dir.path())))
+        .await
+        .unwrap()
+        .unwrap();
+    let args = std::fs::read_to_string(dir.path().join("args.txt")).unwrap();
+    assert!(!args.lines().any(|a| a == "--thinking"), "{args}");
+}
+
+#[test]
+fn invalid_thinking_level_is_rejected() {
+    // ⚠️ 负向测试：Pi 自己**不校验**这个值（cli/args.js 里写错只 push 一条
+    // warning 然后照默认值跑）⇒ 配置笔误会静默变成「设了等于没设」。
+    // Ru41 这边必须红。
+    assert!(validate_thinking(Some("turbo")).is_err());
+    assert!(validate_thinking(Some("MEDIUM")).is_err());
+    assert!(validate_thinking(Some("")).unwrap().is_none());
+    assert_eq!(validate_thinking(None).unwrap(), None);
+    for level in THINKING_LEVELS {
+        assert_eq!(
+            validate_thinking(Some(level)).unwrap().as_deref(),
+            Some(level),
+            "合法档位不该被拒：{level}"
+        );
+    }
+    // 装配阶段也要红：配置写错不能拖到任务跑起来才发现。
+    use ru41::bootstrap::config::Config;
+    let config: Config = toml::from_str(
+        "[agent.pi]\nenabled=true\nmodel='intern/Sage-S2.1-Flash'\nprovider='intern'\nthinking='turbo'\n",
+    )
+    .unwrap();
+    let error = match ru41::bootstrap::agents::registry(&config.agent, Default::default()) {
+        Ok(_) => panic!("非法思考档位应该在装配阶段就报错"),
+        Err(error) => error,
+    };
+    let text = format!("{error:#}");
+    assert!(text.contains("thinking"), "{text}");
+}
+
+#[test]
+fn pi_output_budget_configuration_is_parsed() {
+    use ru41::bootstrap::config::Config;
+    let config: Config = toml::from_str(
+        "[agent.pi]\nenabled=true\nmodel='intern/Sage-S2.1-Flash'\nprovider='intern'\n\
+         max_tokens=65536\nthinking='low'\n",
+    )
+    .unwrap();
+    assert_eq!(config.agent.pi.max_tokens, Some(65536));
+    assert_eq!(config.agent.pi.thinking.as_deref(), Some("low"));
+
+    // 默认值 = 不写任何东西：行为与改动前一致。
+    let config: Config = toml::from_str("[agent.pi]\nenabled=true\n").unwrap();
+    assert_eq!(config.agent.pi.max_tokens, None);
+    assert_eq!(config.agent.pi.thinking, None);
+}
+
+#[test]
+fn reasoning_flag_is_written_into_models_json() {
+    // ⚠️ Pi 的 getSupportedThinkingLevels 第一行：`if (!model.reasoning) return ["off"]`
+    // ⇒ 不声明 reasoning 时思考档位被钳成 off ⇒ `--thinking` 变死参数、
+    // 请求里不带 thinking 字段（抓包实测：声明前 thinking: null）。
+    let agent = PiAgent {
+        model: Some("intern/Sage-S2.1-Flash".into()),
+        provider: Some("intern".into()),
+        base_url: Some("https://discovery-api.intern-ai.org.cn".into()),
+        reasoning: Some(true),
+        ..Default::default()
+    };
+    let models = agent
+        .models_json("intern/Sage-S2.1-Flash", Some("intern"))
+        .unwrap();
+    assert_eq!(
+        models["providers"]["intern"]["models"][0]["reasoning"],
+        true
+    );
+
+    // 不配就不写：行为与改动前逐字一致。
+    let plain = PiAgent {
+        model: Some("intern/Sage-S2.1-Flash".into()),
+        provider: Some("intern".into()),
+        base_url: Some("https://discovery-api.intern-ai.org.cn".into()),
+        ..Default::default()
+    };
+    let models = plain
+        .models_json("intern/Sage-S2.1-Flash", Some("intern"))
+        .unwrap();
+    assert!(
+        models["providers"]["intern"]["models"][0]
+            .get("reasoning")
+            .is_none(),
+        "没配 reasoning 时不该凭空声明"
+    );
 }

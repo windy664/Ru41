@@ -129,6 +129,19 @@ impl PiAgent {
                 if !input.is_empty() {
                     entry.insert("input".into(), json!(input));
                 }
+                // 输出 token 上限：Pi 的默认是 16384（provider-composer.js 的
+                // `definition.maxTokens ?? 16384`）。推理模型的思考 token 与正文
+                // 共用这份额度，思考烧光就 stopReason=length、正文为空。
+                // 留空 = 不写这个键，沿用 Pi 默认值（不改行为）。
+                if let Some(max_tokens) = self.max_tokens {
+                    entry.insert("maxTokens".into(), json!(max_tokens));
+                }
+                // 是否支持推理：不声明时 Pi 的 getSupportedThinkingLevels 直接
+                // 返回 ["off"] ⇒ 思考档位被钳成 off ⇒ `--thinking` 变死参数、
+                // 请求里也不带 thinking 字段。留空 = 不写（行为与改动前一致）。
+                if let Some(reasoning) = self.reasoning {
+                    entry.insert("reasoning".into(), json!(reasoning));
+                }
                 entries.push(Value::Object(entry));
             }
             provider.insert("models".into(), Value::Array(entries));

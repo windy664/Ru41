@@ -660,6 +660,36 @@ pub struct PiSection {
     /// 缺省 ["text","image"]——模型本身不支持图片时由 Pi 侧忽略附件。
     #[serde(default = "default_input_modalities")]
     pub input: Vec<String>,
+    /// 单次请求的输出 token 上限（写进 models.json 的 `maxTokens`）。
+    ///
+    /// Pi 对自定义 provider 模型的默认上限是 16384
+    /// （provider-composer.js：`maxTokens: definition.maxTokens ?? 16384`）。
+    /// 推理模型的**思考 token 与正文共用**这份额度：思考烧光额度 ⇒
+    /// `stopReason=length`、正文 0 字、工具调用 0 次（2026-12-01 实测：
+    /// 思考 16384 全用完，正文一个字没写）。
+    ///
+    /// 留空 = 用 Pi 的默认值（不改行为）。
+    /// ⚠️ 只对**自定义端点**生效：models.json 只在配了 base_url 时才写，
+    /// 用 Pi 内置 provider 目录时这个值没有落点。
+    pub max_tokens: Option<u64>,
+    /// 模型是否支持推理（写进 models.json 的 `reasoning`）。
+    ///
+    /// ⚠️ **Pi 侧的真开关**：Pi 的 `getSupportedThinkingLevels` 第一行就是
+    /// `if (!model.reasoning) return ["off"]` ⇒ 不声明 reasoning 时，
+    /// Pi 会把思考档位**钳成 off**，`--thinking` 变成死参数，Pi 也就不会
+    /// 在请求里带 `thinking` 字段（抓包实测：声明前 `thinking: null`，
+    /// 声明后 `thinking: {type:"enabled",budget_tokens:2048}`）。
+    ///
+    /// 留空 = 不写这个键（Pi 默认按不支持思考处理，行为与改动前一致）。
+    pub reasoning: Option<bool>,
+    /// 思考档位（Pi 的 `--thinking`）：off / minimal / low / medium / high / xhigh / max。
+    ///
+    /// ⚠️ **只有 `reasoning = true` 时才生效**（见上）。
+    /// 留空 = 用 Pi 的默认档（medium）。
+    /// ⚠️ Pi 自己**不校验**这个值——写错只记一条 warning 然后照默认值跑
+    /// （cli/args.js 里 isValidThinkingLevel 失败只 push diagnostic），
+    /// 所以 Ru41 这边先挡一道，不让配置笔误静默变成「没改」。
+    pub thinking: Option<String>,
     /// 工具白名单（Pi 的 --tools，逗号分隔，如 "read,write,edit,bash"）。
     /// 留空则禁用全部工具：只做文本分析。启用后 Pi 的工具没有操作系统级沙箱，
     /// 权限与 Codex 的 bypass 模式相当。

@@ -59,6 +59,23 @@ bin = "codex"
 # tools = "read,write,edit,bash"
 # extensions = ["/home/node/.pi/agent/npm/node_modules/pi-chrome-use/extensions/browser-execute.ts"]
 #
+# 单次请求的输出 token 上限（写进 models.json 的 maxTokens）。
+# Pi 对自定义端点的默认上限是 16384；推理模型的思考 token 与正文共用这份额度，
+# 思考烧光 ⇒ stopReason=length、正文一个字没写。
+# ⚠️ 只对自定义端点生效（配了 base_url 才写 models.json）。
+# max_tokens = 65536
+#
+# 模型是否支持推理（写进 models.json 的 reasoning）。
+# ⚠️ 这是 Pi 侧的真开关：不声明时 Pi 的 getSupportedThinkingLevels 直接返回 ["off"]，
+# 思考档位被钳成 off ⇒ 下面的 thinking 变死参数、请求里也不带 thinking 字段。
+# reasoning = true
+#
+# 思考档位（Pi 的 --thinking）：off / minimal / low / medium / high / xhigh / max。
+# ⚠️ 只有 reasoning = true 时才生效。留空 = 用 Pi 的默认档（medium）。
+# ⚠️ 端点可能无视这个预算（书生端点实测如此：low 档照样烧掉 28068 token），
+# 真要保险还是靠 max_tokens。
+# thinking = "low"
+#
 # [agent.pi.extra_env]
 # BU_CDP_WS = "ws://ru41-browser:3000/chromium"
 
