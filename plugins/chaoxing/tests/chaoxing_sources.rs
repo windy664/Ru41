@@ -1056,6 +1056,8 @@ async fn auto_sign_platform_reject_marks_and_never_retries() {
         &format!("http://{addr}"),
         dir.path().join("cookies.json"),
         Some(channel.clone()),
+        // 坐标是**占位值**（测试只用它做距离判断，断言不依赖具体位置）。
+        // ⚠️ 别填真实学校坐标：仓库是公开的，坐标会暴露位置。
         Some((39.9042, 116.4074, "教学楼".into())),
         None,
         true,
