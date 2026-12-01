@@ -752,13 +752,16 @@ async fn clean(
         "local_deleted": deleted_local,
         "local_freed_mib": round2(deleted_bytes as f64 / 1048576.0),
         "cloud_candidates": cloud,
+        // ⚠️ cloud_candidates 是**本次处理的清单**（dry-run 时 = 待删，
+        // --yes 时 = 已删），不是「云端还剩这些」。想看还剩多少，再跑一次 dry-run。
+        "cloud_deleted_ids": if options.yes { cloud.clone() } else { Vec::new() },
         "cloud_kept": kept,
         "cloud_skipped_imported": skipped_imported,
         "cloud_skipped_imported_count": skipped_imported.len(),
         "cloud_permanent": options.permanent,
         "cloud_deleted": if options.yes { cloud.len() } else { 0 },
         "note": if options.yes {
-            "已执行删除（云端任务先进回收站，除非 --permanent）"
+            "已执行删除（云端任务先进回收站，除非 --permanent）；cloud_candidates 是本次删掉的清单，不是剩余"
         } else {
             "只列清单，没删 —— 真删加 --yes"
         },
