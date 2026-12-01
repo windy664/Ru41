@@ -32,6 +32,18 @@ import geo_cn as geo  # noqa: E402
 
 TILE = 256
 UA = "ru41-campusrun-view/1.0 (personal one-off map)"
+
+# ⚠️ 瓦片源：**OSM 官方只提供 z0~z19**，z20 直接回 400
+# （"You requested an invalid tile."）——2026-12-01 实测踩过。
+# 试过的替代品都不可用：CartoDB 要 API key（瓦片上直接印 "API KEY REQUIRED"）、
+# tile.openstreetmap.de 的 z20 是灰底空瓦片、ArcGIS 的 z20 几乎没有路网标注。
+# ⇒ **上限就是 z19**，脚本里会拦住更大的值。
+# 可用环境变量 TILE_URL / TILE_TAG / TILE_ATTRIB 覆盖。
+TILE_URL = os.environ.get(
+    "TILE_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png")
+TILE_TAG = os.environ.get("TILE_TAG", "osm")
+TILE_ATTRIB = os.environ.get("TILE_ATTRIB", "© OpenStreetMap 贡献者")
+MAX_ZOOM = 19
 MARGIN_PX = 60          # 内容四周留白
 
 
@@ -57,10 +69,10 @@ def lonlat_to_px(lng, lat, zoom):
 
 
 def fetch_tile(zoom, tx, ty, cache_dir):
-    path = os.path.join(cache_dir, f"{zoom}_{tx}_{ty}.png")
+    path = os.path.join(cache_dir, f"{TILE_TAG}_{zoom}_{tx}_{ty}.png")
     if os.path.exists(path) and os.path.getsize(path) > 0:
         return path
-    url = f"https://tile.openstreetmap.org/{zoom}/{tx}/{ty}.png"
+    url = TILE_URL.format(z=zoom, x=tx, y=ty)
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     with urllib.request.urlopen(req, timeout=30) as resp:
         data = resp.read()
@@ -101,6 +113,9 @@ def main():
            else "/home/torin/Projects/Ru41/docs/assets/campusrun-track-map.png")
     zoom = int(sys.argv[3]) if len(sys.argv) > 3 else 19
     cache = "/tmp/osm_tiles"
+    if zoom > MAX_ZOOM:
+        print(f"❌ 当前瓦片源最高只到 z{MAX_ZOOM}（z{zoom} 会 400）")
+        return 1
 
     font = setup_font()
     print(f"中文字体：{font or '（没有，用默认）'}")
@@ -271,7 +286,7 @@ def main():
 
     fig.text(0.5, 0.009,
              "数据：运动世界校园跑真实记录（pace-forge 控制台 → OBS 轨迹明细）· "
-             "底图 © OpenStreetMap 贡献者　|　坐标已统一换算到 WGS-84",
+             f"底图 {TILE_ATTRIB}　|　坐标已统一换算到 WGS-84",
              ha="center", fontsize=9.5, color="#888")
 
     os.makedirs(os.path.dirname(out), exist_ok=True)

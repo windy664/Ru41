@@ -145,6 +145,20 @@ def main():
             print(f"   rrid={rrid} 解码失败：{exc}")
             continue
         pts = flatten_points(pts)
+        # 把平台对这条记录的**原始判定**也带上（人工复验时要对着看）
+        detail = {}
+        try:
+            raw_detail = unwrap(get(f"/api/record/{rrid}"))
+            if isinstance(raw_detail, dict):
+                detail = {k: raw_detail.get(k) for k in
+                          ("rrid", "reasonList", "statusInfo", "speed", "selDistance",
+                           "speedTop", "speedBottom", "totalDis", "totalTime",
+                           "validDis", "validTime", "complete", "status",
+                           "unCompleteReason", "isCheat", "appealStatus",
+                           "avgStepFreq", "totalSteps", "calorie", "totalAscent",
+                           "startTime", "stopTime") if k in raw_detail}
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError):
+            pass
         tracks.append({
             "rrid": rrid,
             "uuid": uuid,
@@ -157,6 +171,7 @@ def main():
             "avg_step_freq": rec.get("avgStepFreq"),
             "complete": rec.get("complete"),
             "status": rec.get("status"),
+            "detail": detail,
             "points": pts,
         })
         print(f"   rrid={rrid} 轨迹点 {len(pts)}（{used_key}）")
