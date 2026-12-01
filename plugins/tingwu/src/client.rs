@@ -130,6 +130,31 @@ impl TaskSummary {
     pub fn is_local_upload(&self) -> bool {
         self.task_id.starts_with("rc-upload-")
     }
+
+    /// 上传时刻（毫秒），从 `rc-upload-{毫秒时间戳}-{序号}` 里取。
+    ///
+    /// task_id 是**我们自己生成**的（见上传逻辑），所以这个格式是我们自己的契约。
+    /// 取不出来 ⇒ 返回 `None` ⇒ 调用方按「不能确定」处理（保守不删）。
+    pub fn uploaded_at_millis(&self) -> Option<i64> {
+        let rest = self.task_id.strip_prefix("rc-upload-")?;
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        if digits.is_empty() {
+            return None;
+        }
+        digits.parse::<i64>().ok()
+    }
+
+    /// 这是「本次会话之前」留下的上传残留吗（可以安全清掉）？
+    ///
+    /// 只认**自己上传**（`rc-upload-` 前缀）**且**上传时刻早于给定时刻的：
+    /// 用户的资料（`aliyun-drive-` / `meeting#`）一律不碰；
+    /// 时间戳取不出来的（格式变了）也一律不碰 —— 宁可漏删，不可误删。
+    pub fn is_stale_upload(&self, before_millis: i64) -> bool {
+        self.is_local_upload()
+            && self
+                .uploaded_at_millis()
+                .is_some_and(|at| at < before_millis)
+    }
 }
 
 /// 账号权益（听悟的「剩余时长 / 剩余存储」）。
@@ -323,6 +348,27 @@ impl TingwuClient {
         cleanup: bool,
         permanent: bool,
     ) -> Result<TranscribeOutcome> {
+        // ── 自愈：先清掉「上一轮残留」的云端任务 ─────────────────────────
+        // 为什么需要（2026-12-01 生产实测并复现）：清理动作挂在「转写成功之后」，
+        // 所以「上传成功 → 清理之前」进程被杀（部署重启、OOM、容器被 kill）时，
+        // 云端那个任务就留下了 —— 实测转写中途 kill 插件进程，云端立刻多出
+        // 一个 `rc-upload-…`，几十 MB 的原始音频就那么躺在账号里。
+        //
+        // 自愈办法：**每次转写开始前**先扫一遍云端，把「早于本次」的上传残留删掉。
+        // 此时本次还没上传 ⇒ 不会误删自己；只碰 `rc-upload-` 前缀 ⇒ 用户的
+        // 资料（阿里云盘导入、网页版会议记录）一律不碰。
+        // 清不掉也不影响本次转写（稿子还是要拿）。
+        if cleanup {
+            match self.cleanup_stale_uploads(permanent).await {
+                Ok(count) if count > 0 => {
+                    eprintln!("[tingwu] 清掉 {count} 个上一轮残留的云端任务");
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!("[tingwu] 清理上一轮残留失败（不影响本次转写）：{error:#}");
+                }
+            }
+        }
         let transcript = self.transcribe_inner(path).await?;
         let cleanup = if !cleanup {
             CloudCleanup::Skipped
@@ -690,6 +736,34 @@ impl TingwuClient {
         self.post("/api/trash/request?delAllTrashes&c=web", &body)
             .await?;
         Ok(())
+    }
+
+    /// ⭐ 自愈：清掉「上一轮残留」的云端上传任务，返回清掉几个。
+    ///
+    /// 残留是怎么来的（2026-12-01 生产实测并复现）：清理动作挂在「转写成功之后」，
+    /// 于是「上传成功 → 清理之前」进程被杀（部署重启、OOM、容器被 kill）时，
+    /// 云端那个任务就留下了 —— 实测转写中途 kill 插件进程，云端立刻多出一个
+    /// `rc-upload-…`，课堂录音几十 MB 就那么躺在账号里。
+    ///
+    /// 口径：
+    ///   - 只删**自己上传**的（`rc-upload-` 前缀）⇒ 用户的资料（阿里云盘导入、
+    ///     网页版会议记录）一律不碰；
+    ///   - 只删**早于本次**的 ⇒ 不会误删正在并行转写的那个；
+    ///   - 时间戳从自己的 task_id 里取（`rc-upload-{毫秒}-{序号}`）⇒ 取不出来的
+    ///     一律不删（宁可漏删，不可误删）。
+    pub async fn cleanup_stale_uploads(&self, permanent: bool) -> Result<usize> {
+        let before = chrono::Utc::now().timestamp_millis();
+        let tasks = self.list(200).await?;
+        let stale: Vec<String> = tasks
+            .iter()
+            .filter(|task| task.is_stale_upload(before))
+            .map(|task| task.trans_id.clone())
+            .collect();
+        if stale.is_empty() {
+            return Ok(0);
+        }
+        self.delete_trans(&stale, permanent).await?;
+        Ok(stale.len())
     }
 
     /// 本地 ASR 兜底转写（听悟配额用完 / 网络挂时用）。
@@ -1230,5 +1304,55 @@ mod quota_gate_tests {
     fn unknown_duration_does_not_block() {
         // 读不到音频时长（0）时一律放行 —— 不知道就不拦人
         assert!(quota_gate(0, 0.0).is_none());
+    }
+}
+
+#[cfg(test)]
+mod stale_upload_tests {
+    use super::TaskSummary;
+
+    fn task(task_id: &str) -> TaskSummary {
+        TaskSummary {
+            trans_id: "t".into(),
+            task_id: task_id.into(),
+            show_name: String::new(),
+            status: 0,
+            duration_secs: 0.0,
+            word_count: 0,
+            show_time_ms: 0,
+        }
+    }
+
+    /// 前缀与时间戳是**两道保险**：任何一道不满足，都不算残留。
+    ///
+    /// 为什么要两道：前缀挡住**用户的资料**（阿里云盘导入、网页版会议记录），
+    /// 时间戳挡住**正在并行转写的那个**（自己上传的，但比本次新）。
+    #[test]
+    fn stale_detection_needs_both_the_prefix_and_an_older_timestamp() {
+        // 自己上传的、时间戳更早 ⇒ 是残留。
+        assert!(task("rc-upload-1000-2").is_stale_upload(2000));
+        // 用户自己的资料：没有这个前缀 ⇒ 永远不算残留。
+        assert!(!task("meeting#5650892").is_stale_upload(2000));
+        assert!(!task("aliyun-drive-4396c1676162488cbe0ce83f58e5d109").is_stale_upload(2000));
+        // 自己上传的，但比本次新（可能正在转写）⇒ 不算残留。
+        assert!(!task("rc-upload-3000-2").is_stale_upload(2000));
+        // 前缀对但时间戳取不出来（格式变了）⇒ 宁可漏删，不可误删。
+        assert!(!task("rc-upload-abc-2").is_stale_upload(2000));
+        assert!(!task("rc-upload--2").is_stale_upload(2000));
+    }
+
+    /// 时间戳从 `rc-upload-{毫秒}-{序号}` 里取，取不出就返回 None。
+    #[test]
+    fn upload_timestamp_is_read_from_the_task_id() {
+        assert_eq!(
+            task("rc-upload-1712345678901-2").uploaded_at_millis(),
+            Some(1_712_345_678_901)
+        );
+        assert_eq!(
+            task("rc-upload-1712345678901-7").uploaded_at_millis(),
+            Some(1_712_345_678_901)
+        );
+        assert_eq!(task("meeting#5650892").uploaded_at_millis(), None);
+        assert_eq!(task("rc-upload-abc-2").uploaded_at_millis(), None);
     }
 }

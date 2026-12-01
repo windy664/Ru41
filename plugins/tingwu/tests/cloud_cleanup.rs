@@ -44,6 +44,10 @@ struct Recorded {
     base: Option<String>,
     /// delTrans 是否一律报错。
     fail_delete: bool,
+    /// getTransList 返回的任务行（云端已有的任务）。
+    list_rows: Vec<Value>,
+    /// getTransList 是否一律报错。
+    fail_list: bool,
 }
 
 type Shared = Arc<Mutex<Recorded>>;
@@ -89,6 +93,22 @@ async fn fake_tingwu(
             )
         }
         "syncPutLink" => (StatusCode::OK, axum::Json(json!({"code": "0"}))),
+        "getTransList" => {
+            let (rows, fail) = {
+                let guard = state.lock().unwrap();
+                (guard.list_rows.clone(), guard.fail_list)
+            };
+            if fail {
+                return (
+                    StatusCode::OK,
+                    axum::Json(json!({"code": "500", "message": "列不出来"})),
+                );
+            }
+            (
+                StatusCode::OK,
+                axum::Json(json!({"code": "0", "data": rows})),
+            )
+        }
         "getTransStatus" => (
             StatusCode::OK,
             axum::Json(json!({
@@ -153,8 +173,19 @@ fn silent_wav(path: &std::path::Path) {
 
 /// 起一个假听悟服务器。`fail_delete` = delTrans 一律报错。
 async fn start_fake(fail_delete: bool) -> (String, Shared) {
+    start_fake_with(fail_delete, false, Vec::new()).await
+}
+
+/// 起一个假听悟服务器，并预置云端已有的任务行。
+async fn start_fake_with(
+    fail_delete: bool,
+    fail_list: bool,
+    list_rows: Vec<Value>,
+) -> (String, Shared) {
     let recorded: Shared = Arc::new(Mutex::new(Recorded {
         fail_delete,
+        fail_list,
+        list_rows,
         ..Default::default()
     }));
     let app = Router::new()
@@ -170,6 +201,36 @@ async fn start_fake(fail_delete: bool) -> (String, Shared) {
         axum::serve(listener, app).await.unwrap();
     });
     (base, recorded)
+}
+
+/// 云端一行「我们自己上传的」任务（`rc-upload-{毫秒}-{序号}`）。
+fn upload_row(trans_id: &str, millis: i64) -> Value {
+    json!({
+        "transId": trans_id,
+        "taskId": format!("rc-upload-{millis}-2"),
+        "status": 0,
+        "tag": {"showName": "课堂录音.m4a"},
+    })
+}
+
+/// 云端一行**用户自己的资料**（不能碰）。
+fn user_row(trans_id: &str, task_id: &str) -> Value {
+    json!({
+        "transId": trans_id,
+        "taskId": task_id,
+        "status": 0,
+        "tag": {"showName": "2026-11-29 15:50 记录"},
+    })
+}
+
+/// 从一条 delTrans 请求体里取出 transIds。
+fn deleted_ids(body: &Value) -> Vec<String> {
+    body["transIds"]
+        .as_array()
+        .expect("transIds 要是数组")
+        .iter()
+        .filter_map(|value| value.as_str().map(str::to_owned))
+        .collect()
 }
 
 fn section(base_url: &str) -> TingwuSection {
@@ -278,4 +339,148 @@ fn cleanup_defaults_are_conservative_but_on() {
     let section = TingwuSection::default();
     assert!(section.cleanup_cloud(), "默认要删平台上的这次任务");
     assert!(!section.cleanup_permanent(), "默认进回收站，不默认永久删");
+}
+
+// ────────────────────────────────────────────────────────────────────
+// 自愈：转写开始前清掉「上一轮残留」的云端任务
+//
+// 2026-12-01 生产实测并复现：清理动作挂在「转写成功之后」，
+// 于是「上传成功 → 清理之前」进程被杀（部署重启、OOM、容器被 kill）时，
+// 云端那个任务就留下了 —— 实测转写中途 kill 插件进程，云端立刻多出
+// 一个 `rc-upload-…`，课堂录音几十 MB 就那么躺在账号里。
+// ────────────────────────────────────────────────────────────────────
+
+/// ⭐ 自愈：转写开始前就把「上一轮残留」的上传任务清掉。
+#[tokio::test]
+async fn stale_uploads_are_cleaned_before_the_next_transcription() {
+    let (base, recorded) =
+        start_fake_with(false, false, vec![upload_row("trans-stale-001", 1_000)]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.m4a");
+    silent_wav(&path);
+
+    let client = TingwuClient::new("cookie", &section(&base)).unwrap();
+    let outcome = client
+        .transcribe_with_cleanup(&path, true, false)
+        .await
+        .expect("转写应成功");
+    assert_eq!(outcome.cleanup, CloudCleanup::Deleted);
+
+    let recorded = recorded.lock().unwrap();
+    assert_eq!(recorded.deletes.len(), 2, "应当先清残留、再删本次");
+    assert_eq!(
+        deleted_ids(&recorded.deletes[0]),
+        vec!["trans-stale-001".to_owned()],
+        "第一次 delTrans 清的是上一轮残留"
+    );
+    assert_eq!(
+        deleted_ids(&recorded.deletes[1]),
+        vec!["trans-mock-001".to_owned()],
+        "第二次 delTrans 删的是本次上传的那个"
+    );
+}
+
+/// 自愈**只碰我们自己上传的**：用户的资料（阿里云盘导入、网页版会议记录）一律不删。
+#[tokio::test]
+async fn self_heal_never_touches_user_materials() {
+    let (base, recorded) = start_fake_with(
+        false,
+        false,
+        vec![
+            user_row("trans-user-001", "meeting#5650892"),
+            user_row(
+                "trans-user-002",
+                "aliyun-drive-4396c1676162488cbe0ce83f58e5d109",
+            ),
+        ],
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("d.m4a");
+    silent_wav(&path);
+
+    let client = TingwuClient::new("cookie", &section(&base)).unwrap();
+    client
+        .transcribe_with_cleanup(&path, true, false)
+        .await
+        .expect("转写应成功");
+
+    let recorded = recorded.lock().unwrap();
+    assert_eq!(recorded.deletes.len(), 1, "只该发本次那一次 delTrans");
+    assert_eq!(
+        deleted_ids(&recorded.deletes[0]),
+        vec!["trans-mock-001".to_owned()],
+        "用户自己的资料不能出现在删除列表里"
+    );
+}
+
+/// 并行保护：比本次**更新**的上传任务不删（可能是另一个正在转写的）。
+#[tokio::test]
+async fn uploads_newer_than_this_run_are_not_deleted() {
+    let future = chrono::Utc::now().timestamp_millis() + 600_000;
+    let (base, recorded) =
+        start_fake_with(false, false, vec![upload_row("trans-future-001", future)]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("e.m4a");
+    silent_wav(&path);
+
+    let client = TingwuClient::new("cookie", &section(&base)).unwrap();
+    client
+        .transcribe_with_cleanup(&path, true, false)
+        .await
+        .expect("转写应成功");
+
+    let recorded = recorded.lock().unwrap();
+    assert_eq!(recorded.deletes.len(), 1, "只该发本次那一次 delTrans");
+    assert_eq!(
+        deleted_ids(&recorded.deletes[0]),
+        vec!["trans-mock-001".to_owned()],
+        "比本次更新的任务不能被当成残留删掉"
+    );
+}
+
+/// 自愈列不出来（云端 API 报错）⇒ 不影响本次转写。
+#[tokio::test]
+async fn self_heal_failure_does_not_fail_the_transcription() {
+    let (base, recorded) = start_fake_with(false, true, Vec::new()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f.m4a");
+    silent_wav(&path);
+
+    let client = TingwuClient::new("cookie", &section(&base)).unwrap();
+    let outcome = client
+        .transcribe_with_cleanup(&path, true, false)
+        .await
+        .expect("列不出来也不能算转写失败");
+    assert_eq!(
+        outcome.transcript.full_text(),
+        "老师讲了一句话",
+        "稿子照常拿到"
+    );
+    assert_eq!(
+        deleted_ids(&recorded.lock().unwrap().deletes[0]),
+        vec!["trans-mock-001".to_owned()],
+        "自愈没删成，但本次还是删了"
+    );
+}
+
+/// 关掉清理 ⇒ 连自愈都不做（一个字节都不删）。
+#[tokio::test]
+async fn self_heal_is_skipped_when_cleanup_is_off() {
+    let (base, recorded) =
+        start_fake_with(false, false, vec![upload_row("trans-stale-002", 1_000)]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("g.m4a");
+    silent_wav(&path);
+
+    let client = TingwuClient::new("cookie", &section(&base)).unwrap();
+    let outcome = client
+        .transcribe_with_cleanup(&path, false, false)
+        .await
+        .expect("转写应成功");
+    assert_eq!(outcome.cleanup, CloudCleanup::Skipped);
+    assert!(
+        recorded.lock().unwrap().deletes.is_empty(),
+        "关掉就不该有任何删除请求（含自愈）"
+    );
 }
