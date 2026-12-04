@@ -18,8 +18,21 @@
     2026-11-30  18.0   「下周之前跑完 18 公里」
     2026-12-31  36.0   学期总目标
 
+⚠️ 这两个数字是**本地日程表写死的**，不是服务端给的：
+上游 `/api/semester` 的 semesterGoal=1，单位是米（pace-forge 源码
+api/semester.rs，实测样本 60000 即 60 km）⇒ 1 米 ≈ 这门课**没设**记分跑
+学期目标；semesterTargetDis / semesterTargetCount 都是空。
+⇒ 「目标 36 km」只是我们自己的期望，**不能当成学校要求**（要以 App 为准）。
+
 提交成绩是**不可逆写操作**，这里自动做 submit + confirm 两步。
 停：`systemctl --user disable --now campusrun-brush.timer`
+
+2026-12-04 修掉一个「判据自己会错」的坑：
+脚本曾把「账号有历史违规」当成「今天提交会被拒」⇒ 从 11-27 起天天跳过、
+一条没跑，还天天通知用户「提交会被直接拒绝、需要你去 App 处理」。
+实测：生产 pace-forge 已开 `run.ignore_cheat_flag = true`（闸门放行），
+且账号 11-21 被标记后 11-22~11-30 仍有 6 条提交成功、事后复查全部干净。
+⇒ 历史违规只进通知，**不再拦提交**。
 """
 from __future__ import annotations
 
@@ -266,14 +279,43 @@ def notify(text: str) -> None:
     log("通知没发出去（网关容器都不可用）")
 
 
+def cheat_gate(status: str | None, count: int | None) -> tuple[bool, str]:
+    """历史违规要不要拦今天的提交。返回 (拦不拦, 说明)。
+
+    ⚠️ 2026-12-04 改：**不拦**。
+    旧逻辑（2026-11-27 加）在这里看到 flagged 就拦，理由是
+    「提交会被 pace-forge 的提交前检查直接拒绝」——那个前提在生产上不成立：
+      · 生产 pace-forge 设了 run.ignore_cheat_flag = true ⇒ 闸门放行；
+      · 账号 11-21 被标记后，11-22 ~ 11-30 仍有 6 条提交成功，事后复查全部干净。
+    ⇒ 旧行为的后果：从 11-27 起脚本天天跳过、一条没跑，还天天跟用户说
+      「提交会被直接拒绝、需要你去 App 处理」——两句都是错的。
+
+    保留这个函数（而不是直接把判断删掉）是为了让**决策点可见、可测**：
+    tools/test_campusrun_brush.py 断言它对 flagged 返回「不拦」，
+    tools/contrast_campusrun_brush.py 拿它跟旧行为对照。
+    """
+    if status == "flagged":
+        return False, (
+            f"账号有历史违规记录（{count} 次）——不拦今天：生产已开 "
+            f"ignore_cheat_flag，且标记后仍有 6 条提交成功且复查干净"
+        )
+    return False, ""
+
+
 def cheat_status(token: str | None = None) -> tuple[str | None, int | None]:
     """账号的违规状态：('flagged' / 'no_record' / …, 违规条数)。
 
-    ⚠️ 2026-11-27: 被标记违规时 pace-forge 的提交前检查会**直接拒绝**
-    （「服务端已把当前账号标记为违规（违规 N 次）：先处理，别继续提交」，
-    见 pace-forge src/api/flow.rs 的 cheat 闸）⇒ 提交根本不会发生。
-    所以脚本先查这个：省掉一次注定失败的登记 + 确认，也省掉每天一条
-    「今天没跑成」的通知（只在违规条数变化时提醒一次）。
+    ⚠️ 2026-12-04 纠正一个**过时前提**（这条判据自己写错了）：
+    原注释说「被标记违规时 pace-forge 的提交前检查会直接拒绝 ⇒ 提交根本不会
+    发生」⇒ 于是脚本每天看到 flagged 就跳过，还发通知说「提交会被直接拒绝」。
+
+    实测不成立：
+    - 生产 pace-forge 的 `run.ignore_cheat_flag = true`（2026-11-30 起，
+      见 data/.pace-forge/config.toml）⇒ **闸门是放行的**，提交不会被拒。
+    - 提交台账 + 上游记录交叉验证：账号 11-21 已被标记，但 **11-22 ~ 11-30
+      共 6 条记录全部提交成功**，且事后复查全部「判干净」（flagged=false）。
+    ⇒ 所以「flagged」只说明**历史**上有过违规，**不预测**今天能不能提交。
+    现在这个函数只用来在通知里说明历史状态，不再用来拦提交。
     """
     token = token or console_token()
     if not token:
@@ -455,20 +497,29 @@ def main() -> int:
     if not should_run:
         return 0
 
-    # 账号被标记违规时，提交会被 pace-forge 的提交前检查直接拒绝 ⇒ 跑不成。
-    # 先查出来：省一次注定失败的登记 + 确认，也别每天推一条「今天没跑成」。
-    # 只在违规条数变化时提醒一次（条数变了 = 状态有变化，值得说）。
+    # 账号有历史违规**不拦今天的提交**（2026-12-04 改，见 cheat_status 的注释）。
+    #
+    # 旧逻辑（2026-11-27 加）在这里看到 flagged 就 return 0，理由是
+    # 「提交会被 pace-forge 的提交前检查直接拒绝」。那个前提在生产上不成立：
+    #   · 生产 pace-forge 设了 run.ignore_cheat_flag = true ⇒ 闸门放行；
+    #   · 账号 11-21 被标记后，11-22 ~ 11-30 仍有 6 条提交成功且事后复查干净。
+    # ⇒ 结果就是：**从 11-27 起脚本天天跳过，一条都没跑**，还天天跟用户说
+    #   「提交会被直接拒绝、需要你去 App 处理」——这话是错的。
+    #
+    # 现在：照跑。历史违规状态只进通知（让用户知道有前科），
+    # 真被拒的话由 run_once 返回的错误说话（见下面「提交失败」分支）。
     status, count = cheat_status(token)
-    if status == "flagged":
-        log(f"账号被标记违规（{count} 次），提交会被服务端直接拒绝，今天不跑")
-        if state.get("blocked_count") != count:
-            state["blocked_count"] = count
-            save_state(state)
-            notify(f"⚠️ 校园跑自动跑**跳过**\n"
-                   f"· 原因：账号被服务端标记违规（{count} 次），提交会被直接拒绝\n"
-                   f"· 需要你在运动世界校园 App 里处理（申诉通道可能已关）\n"
-                   f"· 当前有效里程 {km:.2f} km（目标 36 km，还差 {max(36.0 - km, 0.0):.2f} km）")
+    blocked, why = cheat_gate(status, count)
+    if blocked:
+        # ⚠️ 保留这条分支：将来若真要「被标记就不跑」，在这里改回去，
+        # 且要同时把下面的通知文案改成真实的归因（别再凭空造原因）。
+        log(why)
+        notify(f"⚠️ 校园跑自动跑**跳过**\n"
+               f"· 原因：{why}\n"
+               f"· 当前有效里程 {km:.2f} km（目标 36 km，还差 {max(36.0 - km, 0.0):.2f} km）")
         return 0
+    if status == "flagged":
+        log(why)
     if state.get("blocked_count") is not None:
         state.pop("blocked_count", None)
         save_state(state)
@@ -489,10 +540,19 @@ def main() -> int:
         log(f"已记：last_run={state['last_run']}，累计 {runs} 次")
         notify(format_success(record, km, after, runs, state))
         return 0
-    # 失败不更新 last_run → 下一轮还会再试（间隔照旧按上次成功算）
+    # 失败不更新 last_run → 下一轮还会再试（间隔照旧按上次成功算）。
+    #
+    # ⚠️ 归因要按**真实错误**说话（2026-12-04）：旧版把「有历史违规」写死成
+    # 失败原因，等于凭空造了一个原因（实测那天根本没提交过）。
+    # 现在 detail 里是什么就说什么；只有确实撞上违规闸门才提它。
+    hint = ""
+    if "标记为违规" in detail or "别继续提交" in detail:
+        hint = ("\n· ⚠️ 这次是真的被服务端违规闸门拒了"
+                "（账号在名单里，且提交闸门没放行）")
     notify(f"⚠️ 校园跑今天没跑成\n"
            f"· 原因：{detail}\n"
-           f"· 当前有效里程 {km:.2f} km（目标 36 km，还差 {max(36.0 - km, 0.0):.2f} km）")
+           f"· 当前有效里程 {km:.2f} km（目标 36 km，还差 {max(36.0 - km, 0.0):.2f} km）"
+           + hint)
     return 1
 
 
@@ -523,6 +583,9 @@ def format_success(record: dict, before_km: float, after_km: float | None,
             f"（目标 36 km，还差 {max(36.0 - after_km, 0.0):.2f} km）"
         )
     lines.append(f"· 第 {runs} 次")
+    # ⚠️ 提交成功 ≠ 没被标记：上游是**事后跑批**判违规（第 4~7 天才出现），
+    # 所以这里必须把「还要等回扫」说出来，不能让用户以为已经稳了。
+    lines.append("· ℹ️ 提交成功不等于没被判违规，服务端第 4~7 天回扫才算数")
     return "\n".join(lines)
 
 
