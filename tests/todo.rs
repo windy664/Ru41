@@ -349,3 +349,96 @@ fn rename_updates_title_by_exact_id() {
     assert!(service.rename(&item.id, "   ", now + 120).is_err());
     assert!(service.rename("todo_missing", "x", now + 120).is_err());
 }
+
+/// 回归：历史已完成条目把 limit 挤满，导致刚记下的未完成条目看不见。
+///
+/// 2026-12-09 生产实测：91 条待办里 48 条 completed，`#测试` 写库成功，
+/// 但 `list(All, now, 50)` 截断后前 50 条只剩 2 条 active，新条落第 55 位，
+/// 用户在清单里看不到，误以为「加不进去」。
+#[test]
+fn list_keeps_new_active_item_when_history_fills_the_limit() {
+    let (_dir, store, options, now) = fixture();
+    let service = TodoService::new(store, options);
+
+    // 60 条历史已完成（created_at 都早于新条目）。
+    let old = now - 30 * 86_400;
+    for i in 0..60 {
+        let item = add(&service, &format!("历史完成 {i}"), None, old + i, &options);
+        service.complete(item.short_id(), old + 100 + i).unwrap();
+    }
+
+    // 刚记下的未完成条目。
+    let fresh = add(&service, "刚记下的待办", None, now, &options);
+
+    let listed = service.list(TodoView::All, now, 50).unwrap();
+    assert_eq!(listed.len(), 50);
+    assert!(
+        listed.iter().any(|item| item.id == fresh.id),
+        "新加的 active 条目被历史 completed 挤出了 limit 窗口：{}",
+        listed
+            .iter()
+            .filter(|item| item.status == TodoStatus::Active)
+            .count()
+    );
+    // active 必须排在 completed 前面，否则渲染侧只取前若干条时还是会漏。
+    let first_completed = listed
+        .iter()
+        .position(|item| item.status != TodoStatus::Active);
+    let last_active = listed
+        .iter()
+        .rposition(|item| item.status == TodoStatus::Active);
+    if let (Some(first_completed), Some(last_active)) = (first_completed, last_active) {
+        assert!(
+            last_active < first_completed,
+            "active 与 completed 交错了：last_active={last_active} first_completed={first_completed}"
+        );
+    }
+}
+
+/// 回归：同样没有截止时间时，新条目要排在老条目前面（而不是永远垫底）。
+#[test]
+fn unscheduled_items_order_newest_first() {
+    let (_dir, store, options, now) = fixture();
+    let service = TodoService::new(store, options);
+
+    let older = add(&service, "先记的", None, now, &options);
+    let newer = add(&service, "后记的", None, now + 60, &options);
+
+    let listed = service.list(TodoView::All, now + 60, 10).unwrap();
+    let ids: Vec<&str> = listed.iter().map(|item| item.id.as_str()).collect();
+    let newer_at = ids.iter().position(|id| *id == newer.id).unwrap();
+    let older_at = ids.iter().position(|id| *id == older.id).unwrap();
+    assert!(
+        newer_at < older_at,
+        "没有截止时间的条目应按 created_at 降序（新的在前），实际 {:?}",
+        ids
+    );
+}
+
+/// 回归（补丁 B）：拖了很久没做完的家底条目，不能被近期完成的历史挤出 limit。
+///
+/// 只把 created_at 改降序（补丁 A）不够：60 条 completed 的 created_at 都比这条
+/// active 新，按降序排它仍在第 61 位，截断后照样看不见。必须让 active 优先占配额。
+#[test]
+fn list_keeps_old_active_item_when_recent_history_fills_the_limit() {
+    let (_dir, store, options, now) = fixture();
+    let service = TodoService::new(store, options);
+
+    // 40 天前记下、一直没做完的条目（created_at 比下面全部 completed 都早）。
+    let stale = add(&service, "拖着没做", None, now - 40 * 86_400, &options);
+
+    // 最近 60 条完成的历史，created_at 全部晚于 stale。
+    for i in 0..60 {
+        let at = now - 10 * 86_400 + i;
+        let item = add(&service, &format!("近期完成 {i}"), None, at, &options);
+        service.complete(item.short_id(), at + 1).unwrap();
+    }
+
+    let listed = service.list(TodoView::All, now, 50).unwrap();
+    assert_eq!(listed.len(), 50);
+    assert!(
+        listed.iter().any(|item| item.id == stale.id),
+        "老而未完成的条目被近期 completed 挤出了 limit 窗口"
+    );
+    assert_eq!(listed[0].id, stale.id, "active 必须排在 completed 前面");
+}

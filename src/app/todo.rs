@@ -171,6 +171,10 @@ impl TodoService {
             }
         }
         sort_active(&mut items);
+        // 未完成条目优先占配额：已完成/已取消的历史条目会把 limit 挤满，
+        // 刚记下或还没做的条目直接被截断掉——清单里看不见（2026-12-09 生产实测）。
+        // sort_by_key 是稳定排序：两个组内部保持 sort_active 的顺序。
+        items.sort_by_key(|item| item.status != TodoStatus::Active);
         items.truncate(limit);
         Ok(items)
     }
@@ -408,7 +412,9 @@ fn sort_active(items: &mut [TodoItem]) {
             .unwrap_or(i64::MAX)
             .cmp(&b.due_at.unwrap_or(i64::MAX))
             .then_with(|| b.priority.cmp(&a.priority))
-            .then_with(|| a.created_at.cmp(&b.created_at))
+            // 同一天没排期的条目：新记下的排前面（降序）。
+            // 原来升序，最新一条永远垫底，一截断就整条消失。
+            .then_with(|| b.created_at.cmp(&a.created_at))
             .then_with(|| a.id.cmp(&b.id))
     });
 }
