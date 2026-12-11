@@ -27,6 +27,10 @@ from datetime import datetime, timedelta, timezone
 # ⚠️ serve.py 在 import 时按 SIDECAR_DATA 算路径 ⇒ 必须先设好再 import。
 _TMP = tempfile.mkdtemp(prefix="serve-round-")
 os.environ["SIDECAR_DATA"] = _TMP
+# ⚠️ due_decision 有「每天 X 点前不开工」的闸门(默认 19 点)。本用例要验的是
+#    「陈旧轮次 ⇒ 该刷」，与几点跑无关 ⇒ 把开工点设成 0 点，否则 19:00 前跑 CI 必挂
+#    （2026-12-11 实测：18:12 跑 sidecar-image 就 red 在这一条上）。
+os.environ["SIDECAR_DAILY_HOUR"] = "0"
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
