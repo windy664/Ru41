@@ -1,0 +1,8 @@
+[Unit]
+Description=polymas 会话保活（每 30 分钟一次轻量鉴权，失效则触发续期）
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/windy2/Projects/zhihuishu-sidecar
+ExecStart=/usr/bin/docker exec ru41-sidecar sh -c "cd /app && python3 -u /scripts/polymas_keepalive.py"
+TimeoutStartSec=360

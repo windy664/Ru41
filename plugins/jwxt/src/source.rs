@@ -58,6 +58,12 @@ const TICKETS_PATH: &str = "/v1/tickets";
 const KAPTCHA_PATH: &str = "/kaptcha";
 /// 教务侧验票入口（联奕签发的 service）。
 pub const SSO_PATH: &str = "/sso/lyiotlogin";
+
+/// 智慧树（polymas）机构单点登录的 CAS service：学校 CAS 签票 → zhsoc 回调
+/// → 302 到 cloudapi.polymas.com 建立 ai-poly 会话。
+/// ⚠️ 逐字符照抄 CAS 登录页里浏览器实际发送的 service 参数（内层 `ssoLogin?redirect=`
+/// 的 `?` 是解码后的原样），校方按 service 白名单放行，改一个字符就可能被拒。
+pub const ZHS_CALLBACK: &str = "https://zhsoc.zhihuishu.com/api/callback?source=gzus&platformType=1&targetUrl=https%3A%2F%2Fcloudapi.polymas.com%2Foauth%2Flogin%2FssoLogin?redirect=https%3A%2F%2Fonlineservice-api.zhihuishu.com%2Fgateway%2Ff%2Fv1%2Flogin%2Fgologin";
 /// 学生个人课表（正方 jwglxt），一次返回整学期。
 const TIMETABLE_PATH: &str = "/jwglxt/kbcx/xskbcx_cxXsgrkb.html";
 /// 课表功能码（正方固定值）。
@@ -350,6 +356,9 @@ impl JwxtClient {
         struct TicketsResponse {
             #[serde(default)]
             tgt: Option<String>,
+            /// 该校 CAS 登录响应里同时给一枚针对 service 的 ST（浏览器就是直接拿它回调）。
+            #[serde(default)]
+            ticket: Option<String>,
             #[serde(default)]
             data: Option<serde_json::Value>,
         }
@@ -758,5 +767,214 @@ mod tests {
         assert_eq!(infer_term(d(1, 15)), ("2025".to_owned(), "3".to_owned()));
         assert_eq!(infer_term(d(3, 1)), ("2025".to_owned(), "12".to_owned()));
         assert_eq!(infer_term(d(6, 30)), ("2025".to_owned(), "12".to_owned()));
+    }
+}
+
+
+impl JwxtClient {
+    /// 带 service 的自动验证码登录：返回该 service 的 ST。
+    ///
+    /// 为什么要这条路：浏览器「机构登录 → CAS」拿到的就是登录响应里的 `ticket`，
+    /// 直接回调 service 即可；而 `POST /v1/tickets/<TGT>` 换出来的 ST 在本校的实现里
+    /// 交付给智慧树时会被退回登录页（实测 2026-12-11）。
+    pub async fn cas_login_for(&self, service: &str) -> Result<String> {
+        #[derive(Deserialize, Default)]
+        struct TicketsResponse {
+            #[serde(default)]
+            tgt: Option<String>,
+            #[serde(default)]
+            ticket: Option<String>,
+            #[serde(default)]
+            data: Option<serde_json::Value>,
+        }
+        let username = self.username.as_deref().context("缺 jwxt username")?;
+        let password = self.password.as_deref().context("缺 jwxt password")?;
+        let mut last_err = anyhow::anyhow!("未尝试");
+        for _ in 0..3 {
+            let (uid, path) = self.download_captcha().await?;
+            let png = std::fs::read(&path).context("读取验证码图片失败")?;
+            let Some(answer) = super::captcha::solve(&png) else {
+                continue;
+            };
+            let resp: TicketsResponse = self
+                .http
+                .post(format!("{}{}", self.cas_base, TICKETS_PATH))
+                .form(&[
+                    ("username", username),
+                    (
+                        "password",
+                        ru41::adapters::cas::ohdave_encrypt(
+                            password,
+                            &self.cas_exponent,
+                            &self.cas_modulus,
+                        )
+                        .as_str(),
+                    ),
+                    ("service", service),
+                    ("loginType", ""),
+                    ("id", uid.as_str()),
+                    ("code", answer.as_str()),
+                ])
+                .send()
+                .await
+                .context("CAS 登录请求失败")?
+                .json()
+                .await
+                .context("CAS 登录响应不是合法 JSON")?;
+            if let Some(tgt) = resp.tgt.as_deref().filter(|t| t.starts_with("TGT-")) {
+                self.persist_tgt(tgt)?;
+            }
+            if let Some(ticket) = resp.ticket.filter(|t| t.starts_with("ST-")) {
+                return Ok(ticket);
+            }
+            let code = resp
+                .data
+                .as_ref()
+                .and_then(|d| d.get("code"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("UNKNOWN")
+                .to_owned();
+            last_err = anyhow::anyhow!("CAS 登录被拒绝（{code}）");
+            if code == "PASSERROR" || code == "USERLOCK" || code == "USERDISABLED" {
+                break;
+            }
+        }
+        Err(last_err)
+    }
+}
+
+impl CookieJar {
+    /// 取出 domain 后缀命中的 cookie（name → value，按名排序稳定输出）。
+    pub fn cookies_named(
+        &self,
+        suffixes: &[&str],
+    ) -> std::collections::BTreeMap<String, String> {
+        let jar = self.cookies.lock().unwrap();
+        let mut out = std::collections::BTreeMap::new();
+        for ((domain, name), value) in jar.iter() {
+            let hit = suffixes
+                .iter()
+                .any(|s| domain == s || domain.ends_with(&format!(".{s}")));
+            if hit && !value.is_empty() {
+                out.insert(name.clone(), value.clone());
+            }
+        }
+        out
+    }
+}
+
+impl JwxtClient {
+    /// 智慧树（polymas）机构单点登录：CAS 签票 → 回调链 → 返回 polymas 会话 cookie。
+    ///
+    /// ⚠️ CAS 换票必须复用**同一个** HTTP 会话（CAS 用会话 cookie 绑 TGT），
+    /// 所以整条链都走 `self.http` 的 jar；另起客户端会拿到 500。
+    pub async fn zhs_cookies(&self) -> Result<serde_json::Value> {
+        // 直接走「带 service 的自动登录」：登录响应里的 ST 就是浏览器用的那一枚。
+        let st = self
+            .cas_login_for(ZHS_CALLBACK)
+            .await
+            .context("CAS 登录（智慧树 service）失败")?;
+        let mut url = reqwest::Url::parse(ZHS_CALLBACK).context("智慧树 service URL 非法")?;
+        url.query_pairs_mut().append_pair("ticket", &st);
+        // ⚠️ 智慧树对非浏览器 UA 会把 SSO 退回到登录中转页（wxTransit）⇒ 这里单独用浏览器 UA，
+        //    但仍复用同一个 cookie jar（换票后的 Set-Cookie 要继续带上）。
+        let browser_ua = concat!(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ",
+            "(KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+        );
+        let http = ru41::util::http_client_builder()
+            .user_agent(browser_ua)
+            .cookie_provider(self.jar.clone())
+            .build()
+            .context("构建智慧树 HTTP 客户端失败")?;
+        // 手动跟随重定向：既为记录每一跳（排障用），也避免 reqwest 默认跳转策略丢 header。
+        let mut hops: Vec<String> = Vec::new();
+        // ① 先访问智慧树登录页，建立登录中心侧 cookie（zhsoc 会看这些）
+        let entry = "https://login.zhihuishu.com/?origin=zhs";
+        if let Ok(r0) = http.get(entry).send().await {
+            hops.push(format!("entry {}", r0.status().as_u16()));
+        }
+        // ② 走 CAS 的 service 跳转（浏览器实际路径）：CAS 认票后 302 到智慧树，
+        //    再由智慧树换发会话；直接打 zhsoc callback 会被退回登录中心（实测）。
+        let mut next = match reqwest::Url::parse(&format!("{}/login", self.cas_base)) {
+            Ok(mut u) => {
+                u.query_pairs_mut()
+                    .append_pair("service", ZHS_CALLBACK)
+                    .append_pair("ticket", &st);
+                u.to_string()
+            }
+            Err(_) => url.to_string(),
+        };
+        let mut status = 0u16;
+        let mut body = String::new();
+        for _ in 0..8 {
+            let resp = http
+                .get(&next)
+                .header(reqwest::header::REFERER, "https://login.zhihuishu.com/")
+                .send()
+                .await
+                .context("智慧树 SSO 回调请求失败")?;
+            status = resp.status().as_u16();
+            hops.push(format!("{status} {}", next.chars().take(90).collect::<String>()));
+            if let Some(loc) = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_owned())
+            {
+                let base = resp.url().clone();
+                match base.join(&loc) {
+                    Ok(u) => {
+                        next = u.to_string();
+                        continue;
+                    }
+                    Err(_) => break,
+                }
+            }
+            body = resp.text().await.unwrap_or_default().chars().take(300).collect();
+            break;
+        }
+        if next.contains("login.zhihuishu.com") || next.contains("cas.gzus.edu.cn") {
+            // CAS 未放行 ⇒ 直接打 callback 再试一次（有些部署只认这个）
+            let mut u2 = reqwest::Url::parse(ZHS_CALLBACK).expect("service url");
+            u2.query_pairs_mut().append_pair("ticket", &st);
+            next = u2.to_string();
+            if let Ok(r2) = http.get(&next).send().await {
+                hops.push(format!("callback {}", r2.status().as_u16()));
+            }
+        }
+        let final_url = next;
+        let cookies = self.jar.cookies_named(&["zhihuishu.com", "polymas.com"]);
+        let ok = cookies.contains_key("ai-poly");
+        Ok(serde_json::json!({
+            "ok": ok,
+            "status": status,
+            "final_url": final_url,
+            "cookies": cookies,
+            "hops": hops,
+            "body_head": body,
+        }))
+    }
+
+    /// `POST /v1/tickets/<TGT>` 换 ST（纯 HTTP，无验证码）。
+    async fn mint_zhs_st(&self, tgt: &str) -> Result<String> {
+        let txt = self
+            .http
+            .post(format!("{}{}/{}", self.cas_base, TICKETS_PATH, tgt))
+            .form(&[("service", ZHS_CALLBACK), ("loginToken", "loginToken")])
+            .send()
+            .await
+            .context("CAS 换票请求失败")?
+            .text()
+            .await
+            .context("CAS 换票响应读取失败")?;
+        let st = txt.trim();
+        if !st.starts_with("ST-") {
+            anyhow::bail!(
+                "CAS 未返回 ST：{}",
+                txt.chars().take(120).collect::<String>()
+            );
+        }
+        Ok(st.to_owned())
     }
 }

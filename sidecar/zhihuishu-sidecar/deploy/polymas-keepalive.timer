@@ -1,0 +1,11 @@
+[Unit]
+Description=polymas 会话保活定时器
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=30min
+AccuracySec=30s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

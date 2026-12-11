@@ -1,0 +1,12 @@
+[Unit]
+Description=polymas 验证码求解桥（把 sidecar 截到的验证码交给 Ru41 求解）
+
+[Service]
+Type=simple
+WorkingDirectory=/home/windy2/Projects/zhihuishu-sidecar
+ExecStart=/usr/bin/python3 -u deploy/captcha_bridge.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

@@ -64,3 +64,22 @@ pub async fn login_json(tracker: &JwxtTracker, captcha: Option<&str>) -> Result<
         }
     }
 }
+
+
+/// 智慧树（polymas）机构单点登录：返回一份可用的 ai-poly / jt-cas 等会话 cookie。
+/// 供本机网关取凭证用（ru41 常驻局域网服务器，比浏览器流程省掉人工验证码）。
+pub async fn zhs_cookies_json(tracker: &JwxtTracker) -> Result<serde_json::Value> {
+    tracker.client().zhs_cookies().await
+}
+
+
+/// 解 CAS 算术验证码（供 sidecar 浏览器复用 Ru41 的模板求解器）。
+pub fn solve_captcha_json(path: &str) -> Result<serde_json::Value> {
+    let png = std::fs::read(path).with_context(|| format!("读不到验证码图片: {path}"))?;
+    let answer = crate::captcha::solve(&png);
+    Ok(serde_json::json!({
+        "ok": answer.is_some(),
+        "answer": answer,
+        "path": path,
+    }))
+}
