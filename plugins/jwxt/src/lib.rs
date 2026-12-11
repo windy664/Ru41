@@ -163,7 +163,6 @@ fn jwxt_cli(
     enum Job {
         Classes(crate::JwxtSection, String),
         Login(crate::JwxtTracker, Option<String>),
-        ZhsCookies(crate::JwxtTracker),
         SolveCaptcha(String),
         Courses(crate::courses::CourseSyncService),
     }
@@ -185,7 +184,6 @@ fn jwxt_cli(
                 config.sources.get::<crate::JwxtSection>("jwxt")?,
                 args.get(1).cloned().unwrap_or_else(|| "today".into()),
             )),
-            Some("zhs-cookies") => Ok(Job::ZhsCookies(build_tracker(config, store.clone())?)),
             Some("solve-captcha") => Ok(Job::SolveCaptcha(
                 args.get(1).cloned().context("solve-captcha 需要 PNG 路径")?,
             )),
@@ -207,7 +205,7 @@ fn jwxt_cli(
                 Ok(Job::Login(build_tracker(config, store.clone())?, captcha))
             }
             _ => anyhow::bail!(
-                "用法: ru41 jwxt classes [today|tomorrow|week|YYYY-MM-DD] | login [--captcha x] | zhs-cookies | solve-captcha <png> | courses"
+                "用法: ru41 jwxt classes [today|tomorrow|week|YYYY-MM-DD] | login [--captcha x] | solve-captcha <png> | courses"
             ),
         }
     })();
@@ -215,7 +213,6 @@ fn jwxt_cli(
         let value = match prepared? {
             Job::Classes(section, when) => cli::classes_json(store, &section, &when)?,
             Job::Login(tracker, captcha) => cli::login_json(&tracker, captcha.as_deref()).await?,
-            Job::ZhsCookies(tracker) => cli::zhs_cookies_json(&tracker).await?,
             Job::SolveCaptcha(path) => cli::solve_captcha_json(&path)?,
             Job::Courses(service) => serde_json::to_value(service.sync().await?)?,
         };
