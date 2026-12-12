@@ -129,13 +129,8 @@ impl JwxtSection {
     pub const DEFAULT_REMIND_HOUR: u8 = 21;
     /// 单节课时长默认值（分钟）。
     pub const DEFAULT_CLASS_DURATION_MINS: u64 = 45;
-    /// CAS 基址默认值。
-    pub const DEFAULT_CAS_BASE: &str = ru41::adapters::cas::GZUS_CAS_BASE;
     /// 教务基址默认值。
     pub const DEFAULT_JWXT_BASE: &str = "https://jwxt.gzus.edu.cn";
-    /// CAS 前端 RSA modulus 默认值（该校部署配置；改版时经本地配置覆盖）。
-    pub const DEFAULT_CAS_MODULUS: &str = ru41::adapters::cas::GZUS_CAS_MODULUS;
-    pub const DEFAULT_CAS_EXPONENT: &str = ru41::adapters::cas::GZUS_CAS_EXPONENT;
     /// 会话文件默认路径。
     pub const DEFAULT_SESSION_PATH: &str = ".ru41/jwxt/session.json";
 
@@ -165,15 +160,15 @@ impl JwxtSection {
             cas_base: self
                 .cas_base
                 .clone()
-                .unwrap_or_else(|| Self::DEFAULT_CAS_BASE.into()),
+                .unwrap_or_else(|| ru41::adapters::cas::GZUS_CAS_BASE.to_owned()),
             cas_modulus: self
                 .cas_modulus
                 .clone()
-                .unwrap_or_else(|| Self::DEFAULT_CAS_MODULUS.into()),
+                .unwrap_or_else(|| ru41::adapters::cas::GZUS_CAS_MODULUS.to_owned()),
             cas_exponent: self
                 .cas_exponent
                 .clone()
-                .unwrap_or_else(|| Self::DEFAULT_CAS_EXPONENT.into()),
+                .unwrap_or_else(|| ru41::adapters::cas::GZUS_CAS_EXPONENT.to_owned()),
             jwxt_base: self
                 .jwxt_base
                 .clone()

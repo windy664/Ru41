@@ -209,8 +209,8 @@ fn make_client(base: &str, session_path: std::path::PathBuf) -> JwxtClient {
         Some("2640000001".to_owned()),
         Some("test-pass".to_owned()),
         base.to_owned(),
-        JwxtSection::DEFAULT_CAS_MODULUS.to_owned(),
-        JwxtSection::DEFAULT_CAS_EXPONENT.to_owned(),
+        ru41::adapters::cas::GZUS_CAS_MODULUS.to_owned(),
+        ru41::adapters::cas::GZUS_CAS_EXPONENT.to_owned(),
         base.to_owned(),
         session_path,
     )
@@ -255,8 +255,8 @@ fn make_tracker_full(
         notifier,
         JwxtConfig {
             cas_base: base.to_owned(),
-            cas_modulus: JwxtSection::DEFAULT_CAS_MODULUS.to_owned(),
-            cas_exponent: JwxtSection::DEFAULT_CAS_EXPONENT.to_owned(),
+            cas_modulus: ru41::adapters::cas::GZUS_CAS_MODULUS.to_owned(),
+            cas_exponent: ru41::adapters::cas::GZUS_CAS_EXPONENT.to_owned(),
             jwxt_base: base.to_owned(),
             session_path,
             semester_start: Some(semester_start),

@@ -12,19 +12,11 @@
 //! 仅当密码错误/账号锁定等硬失败时才提醒人工介入。
 
 use anyhow::{Context, Result};
-use ru41::adapters::cas_login::{BROWSER_UA, CasClient, CasConfig, CasJar, Session};
+use ru41::adapters::cas_login::{BROWSER_UA, CasClient, CasConfig, CasJar, Session, host_of};
 use ru41::domain::timetable::CourseMeeting;
 use serde::Deserialize;
 use std::path::PathBuf;
 use std::sync::Arc;
-
-/// 从基址 URL 提取主机名（DoH 兜底按主机注入 resolve 表）。
-fn host_of(base: &str) -> String {
-    url::Url::parse(base)
-        .ok()
-        .and_then(|u| u.host_str().map(|h| h.to_owned()))
-        .unwrap_or_default()
-}
 
 /// 统一构建教务 HTTP 客户端：UA/超时/cookie jar + DNS 兜底覆盖
 /// （系统解析失败的 host 走公共 DoH 直连，见 [`ru41::util::dns_fallback_overrides`]）。

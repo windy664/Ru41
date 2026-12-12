@@ -256,7 +256,12 @@ mod tests {
         )
         .unwrap();
         let section = ZhihuishuSection {
-            report_path: Some(dir.path().join("report.json").to_string_lossy().into_owned()),
+            report_path: Some(
+                dir.path()
+                    .join("report.json")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
             // 明确清掉可能存在的环境变量影响
             sso_username: None,
             sso_password: None,

@@ -517,7 +517,10 @@ mod tests {
         );
 
         // 非中转页没有下一跳
-        assert_eq!(transit_next_url("https://passport.zhihuishu.com/login"), None);
+        assert_eq!(
+            transit_next_url("https://passport.zhihuishu.com/login"),
+            None
+        );
 
         // 普通 service（不含 ssoLogin）：包一层 cloudapi ssoLogin 再编码
         let next = transit_next_url(

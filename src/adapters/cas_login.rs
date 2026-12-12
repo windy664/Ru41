@@ -155,15 +155,6 @@ pub struct CasConfig {
     pub extra_hosts: Vec<String>,
 }
 
-/// CAS 登录被拒的形态，调用方据此决定提示语。
-#[derive(Debug, thiserror::Error)]
-pub enum CasError {
-    #[error("CAS 登录被拒绝：{0}")]
-    Rejected(String),
-    #[error(transparent)]
-    Other(#[from] anyhow::Error),
-}
-
 /// 从 URL 取主机名（DoH 兜底按主机注入 resolve 表）。
 pub fn host_of(base: &str) -> String {
     url::Url::parse(base)
@@ -207,12 +198,16 @@ impl CasClient {
             builder = builder.resolve(&over.host, over.addr);
         }
         let http = builder.build().expect("reqwest client build");
-        Self { jar, http, cfg }
+        let client = Self { jar, http, cfg };
+        client.restore_session();
+        client
     }
 
     /// 复用外部 jar 与客户端（调用方还要用同一份 cookie 访问自己的接口）。
     pub fn with_parts(cfg: CasConfig, jar: Arc<CasJar>, http: reqwest::Client) -> Self {
-        Self { jar, http, cfg }
+        let client = Self { jar, http, cfg };
+        client.restore_session();
+        client
     }
 
     pub fn jar(&self) -> Arc<CasJar> {
@@ -229,19 +224,27 @@ impl CasClient {
         self.jar.restore(entries);
     }
 
-    /// 读会话文件，并把 cookie 快照回灌 jar。
+    /// 读会话文件（**纯读**，不动 jar）。
+    ///
+    /// 曾经在这里顺手回灌 cookie，结果 persist_tgt 内部再调一次 load_session
+    /// 就把「刚换到的会话」用「会话文件里的陈旧快照」覆盖掉 —— 教务验票成功、
+    /// 课表接口却一直返回登录页（2026-12-12 生产实测 login_ok=false）。
+    /// 回灌只允许在构造时做一次，见 restore_session。
     pub fn load_session(&self) -> Session {
-        let Ok(raw) = std::fs::read_to_string(&self.cfg.session_path) else {
-            return Session::default();
-        };
-        let session: Session = serde_json::from_str(&raw).unwrap_or_default();
+        read_session(&self.cfg.session_path)
+    }
+
+    /// 用会话文件里的 cookie 快照初始化 jar（构造时调一次）。
+    pub fn restore_session(&self) {
+        let session = read_session(&self.cfg.session_path);
         let cookies: Vec<(String, String, String)> = session
             .cookies
             .iter()
             .map(|c| (c.domain.clone(), c.name.clone(), c.value.clone()))
             .collect();
-        self.jar.restore(&cookies);
-        session
+        if !cookies.is_empty() {
+            self.jar.restore(&cookies);
+        }
     }
 
     fn save_session(&self, session: &Session) -> Result<()> {
@@ -521,6 +524,13 @@ pub fn truncate(text: &str, max: usize) -> String {
     text.chars().take(max).collect::<String>() + "…"
 }
 
+fn read_session(path: &Path) -> Session {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Session::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
 /// 读 Playwright storage_state 的完整条目（域, 名, 值），用于预灌 cookie jar。
 pub fn storage_state_entries(path: &Path) -> Vec<(String, String, String)> {
     let Ok(raw) = std::fs::read_to_string(path) else {
@@ -595,6 +605,58 @@ mod tests {
             .and_then(|v| v.to_str().ok().map(str::to_owned))
             .unwrap_or_default();
         assert_eq!(value, "JSESSIONID=abc");
+    }
+
+    #[test]
+    fn persist_tgt_does_not_clobber_fresh_cookies_with_stale_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let session_path = dir.path().join("session.json");
+        // 会话文件里是陈旧快照
+        std::fs::write(
+            &session_path,
+            serde_json::to_vec(&serde_json::json!({
+                "cas_tgt": "TGT-old",
+                "cookies": [{"domain": "jwxt.gzus.edu.cn", "name": "JSESSIONID", "value": "stale"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let cfg = CasConfig {
+            cas_base: "https://cas.example/lyuapServer".into(),
+            modulus: "010001".into(),
+            exponent: "010001".into(),
+            username: None,
+            password: None,
+            service: "https://jwxt.example/sso".into(),
+            session_path: session_path.clone(),
+            extra_hosts: vec![],
+        };
+        let jar = Arc::new(CasJar::default());
+        let http = reqwest::Client::new();
+        let cas = CasClient::with_parts(cfg, jar.clone(), http);
+        // 构造时回灌：拿到 stale
+        let url = url::Url::parse("https://jwxt.gzus.edu.cn/jwglxt/").unwrap();
+        assert!(
+            jar.cookies(&url)
+                .and_then(|v| v.to_str().ok().map(str::to_owned))
+                .unwrap_or_default()
+                .contains("stale")
+        );
+        // 新会话覆盖 jar 后，persist_tgt 不能把它换回 stale
+        // 同一域名键（host-only）：fresh 覆盖 stale，才能验证「不被换回去」
+        let fresh =
+            reqwest::header::HeaderValue::from_static("JSESSIONID=fresh; Path=/");
+        let mut headers = std::iter::once(&fresh);
+        jar.set_cookies(&mut headers, &url);
+        cas.persist_tgt("TGT-new").unwrap();
+        let value = jar
+            .cookies(&url)
+            .and_then(|v| v.to_str().ok().map(str::to_owned))
+            .unwrap_or_default();
+        assert!(
+            value.contains("fresh") && !value.contains("stale"),
+            "persist_tgt 把 jar 里刚换到的 cookie 覆盖成了会话文件里的旧值：{value}"
+        );
     }
 
     #[test]

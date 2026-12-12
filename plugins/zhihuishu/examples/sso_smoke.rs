@@ -61,48 +61,6 @@ async fn trace(cfg: &SsoConfig) -> anyhow::Result<()> {
         cas.jar().merged().keys().cloned().collect::<Vec<_>>()
     );
 
-    // 再试后续候选跳：中转页之后的几种入口，看哪条能种下 ai-poly
-    let gologin = "https://onlineservice-api.zhihuishu.com/gateway/f/v1/login/gologin";
-    let sso_login = format!(
-        "https://cloudapi.polymas.com/oauth/login/ssoLogin?redirect={}",
-        gologin.replace(':', "%3A").replace('/', "%2F")
-    );
-    let candidates = [
-        "https://user.zhihuishu.com/zhsuser/login/isLogin".to_owned(),
-        sso_login.clone(),
-        format!(
-            "https://passport.zhihuishu.com/login?service={}",
-            sso_login.replace(':', "%3A").replace('/', "%2F")
-        ),
-    ];
-    for (index, candidate) in candidates.iter().enumerate() {
-        let resp = http.get(candidate).send().await?;
-        let status = resp.status();
-        let cookies: Vec<String> = resp
-            .headers()
-            .get_all(reqwest::header::SET_COOKIE)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .map(|v| v.split('=').next().unwrap_or_default().to_owned())
-            .collect();
-        let location = resp
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default()
-            .to_owned();
-        let body = resp.text().await.unwrap_or_default();
-        println!(
-            "[probe {index}] {status} {} set-cookie={cookies:?} location={} body[..160]={:?}",
-            &candidate[..candidate.len().min(100)],
-            &location[..location.len().min(100)],
-            &body[..body.len().min(160)]
-        );
-    }
-    println!(
-        "jar-after-probe={:?}",
-        cas.jar().merged().keys().cloned().collect::<Vec<_>>()
-    );
     Ok(())
 }
 
