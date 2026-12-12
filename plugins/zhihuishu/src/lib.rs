@@ -120,7 +120,12 @@ fn zhihuishu_cli(
         .sources
         .get_or_default::<crate::ZhihuishuSection>("zhihuishu")
         .resolved_sso();
-    Box::pin(async move {
+    // 必须过 bridge：插件 CLI 的 future 由插件自己的 Tokio 驱动，
+    // 直接 await 会在宿主线程里 panic（no reactor running）。
+    ru41::plugins::bridge(async move {
+        if !wants {
+            return Ok(None);
+        }
         let sso = parsed?;
         let outcome = crate::sso::ensure(&sso, force).await?;
         Ok(Some(serde_json::to_value(outcome)?))

@@ -55,10 +55,31 @@ pub struct ZhihuishuSection {
     pub service: Option<String>,
     /// sidecar 的 cookies.json；默认与 report_path 同目录（sidecar 数据根）。
     pub cookie_path: Option<String>,
+    /// 学校统一身份认证凭据文件（JSON: {"username","password"}，0600）；
+    /// 默认与 cookies.json 同目录的 cas_creds.json。容器里用它代替环境变量，
+    /// 密码就不会出现在 docker inspect / 配置里。
+    pub cas_creds_path: Option<String>,
     /// SSO 会话（CAS TGT）持久化路径；默认 .ru41/zhihuishu/session.json。
     pub sso_session_path: Option<String>,
     /// 登录态自检/续期间隔（秒），默认 1800（30 分钟）。
     pub login_interval_secs: Option<u64>,
+}
+
+/// 从 {"username","password"} 读学校统一身份认证凭据；缺字段或空值返回 None。
+fn creds_from_file(path: &Path) -> Option<(String, String)> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let username = value
+        .get("username")
+        .and_then(|v| v.as_str())?
+        .trim()
+        .to_owned();
+    let password = value
+        .get("password")
+        .and_then(|v| v.as_str())?
+        .trim()
+        .to_owned();
+    (!username.is_empty() && !password.is_empty()).then_some((username, password))
 }
 
 impl ZhihuishuSection {
@@ -102,16 +123,29 @@ impl ZhihuishuSection {
             let trimmed = value.trim().to_owned();
             (!trimmed.is_empty()).then_some(trimmed)
         };
-        let username = std::env::var("RU41_ZHS_SSO_USERNAME")
+        let mut username = std::env::var("RU41_ZHS_SSO_USERNAME")
             .ok()
             .and_then(non_empty)
             .or_else(|| std::env::var("RU41_JWXT_USERNAME").ok().and_then(non_empty))
             .or_else(|| self.sso_username.clone().and_then(non_empty));
-        let password = std::env::var("RU41_ZHS_SSO_PASSWORD")
+        let mut password = std::env::var("RU41_ZHS_SSO_PASSWORD")
             .ok()
             .and_then(non_empty)
             .or_else(|| std::env::var("RU41_JWXT_PASSWORD").ok().and_then(non_empty))
             .or_else(|| self.sso_password.clone().and_then(non_empty));
+        // 容器里凭据放数据目录的 cas_creds.json（0600，只有容器用户可读）：
+        // 不进环境变量、不进配置，docker inspect 里看不到密码。
+        if username.is_none() || password.is_none() {
+            let creds_path = self
+                .cas_creds_path
+                .clone()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| cookie_path.with_file_name("cas_creds.json"));
+            if let Some((file_user, file_pass)) = creds_from_file(&creds_path) {
+                username.get_or_insert(file_user);
+                password.get_or_insert(file_pass);
+            }
+        }
         Ok(SsoConfig {
             cas_base: self
                 .cas_base
@@ -184,5 +218,53 @@ impl ZhihuishuSection {
             stale_after_hours: self.stale_after_hours.unwrap_or(30),
             notify_target,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creds_from_file_reads_username_and_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cas_creds.json");
+        std::fs::write(&path, r#"{"username":"20241234","password":"secret"}"#).unwrap();
+        assert_eq!(
+            creds_from_file(&path),
+            Some(("20241234".to_owned(), "secret".to_owned()))
+        );
+    }
+
+    #[test]
+    fn creds_from_file_rejects_missing_or_empty_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cas_creds.json");
+        std::fs::write(&path, r#"{"username":"20241234","password":""}"#).unwrap();
+        assert_eq!(creds_from_file(&path), None);
+        std::fs::write(&path, "not json").unwrap();
+        assert_eq!(creds_from_file(&path), None);
+        assert_eq!(creds_from_file(&dir.path().join("absent.json")), None);
+    }
+
+    #[test]
+    fn resolved_sso_falls_back_to_cas_creds_file_next_to_cookies() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("cas_creds.json"),
+            r#"{"username":"20241234","password":"secret"}"#,
+        )
+        .unwrap();
+        let section = ZhihuishuSection {
+            report_path: Some(dir.path().join("report.json").to_string_lossy().into_owned()),
+            // 明确清掉可能存在的环境变量影响
+            sso_username: None,
+            sso_password: None,
+            ..Default::default()
+        };
+        let sso = section.resolved_sso().unwrap();
+        assert_eq!(sso.username.as_deref(), Some("20241234"));
+        assert_eq!(sso.password.as_deref(), Some("secret"));
+        assert_eq!(sso.cookie_path, dir.path().join("cookies.json"));
     }
 }

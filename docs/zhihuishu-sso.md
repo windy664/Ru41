@@ -87,3 +87,18 @@ rt:true 且 passport 302 到 ssoLogin。所以「它其实一直有效，只是�
     # 期望：status=refreshed、code=200、changed 里出现 ai-poly(new)
 
 冒烟入口：plugins/zhihuishu/examples/sso_smoke.rs（RU41_ZHS_TRACE=1 逐跳打印）。
+
+## 5. 生产接线（2026-12-12 上线）
+
+| 项 | 值 | 为什么 |
+|---|---|---|
+| 数据目录挂载 | 「~/Projects/zhihuishu-sidecar/data:/data/zhihuishu」**rw**（原 ro） | Rust 要写 cookies.json；这里是唯一改动 |
+| cookies.json 属主 | 「1000:1000 0600」（容器用户 node=1000=宿主 windy2） | 原来是 root:root，容器读不到；目录属主是 1000，rename 替换本来就能过 |
+| 凭据来源 | 「/data/zhihuishu/cas_creds.json」（插件自动读，配置项 cas_creds_path 可覆盖） | 不把学号密码塞进环境变量或配置，docker inspect 里看不到 |
+| TGT 落盘 | 插件配置 「sso_session_path = 磁盘路径」 | 默认值 .ru41/… 是相对路径，容器 cwd 在 / 写不进去 |
+| 调度 | 「zhihuishu-login」（poll_command: zhihuishu login，默认 1800s） | 每 30 分钟验活；TGT 有效时零验证码 |
+
+⚠️ 热更 .so 的前提：只改了 plugins/（ABI 硬门是 plugin-api 的版本 + 源码摘要，
+git commit 只打诊断日志）。改了 src/ 后 .so 仍能加载，但宿主二进制不会跟着变 ——
+宿主侧行为要一起改时必须走完整镜像部署。
+
