@@ -21,6 +21,11 @@ use ru41::adapters::cas_login::{
 /// CAS 验票 → zhsoc 回调 → polymas oauth ssoLogin → gologin，链上把 ai-poly 种下来。
 /// ⚠️ 不能拿 gologin 直接当 service（CAS 会回 NOREGISTER：该应用未给此用户开通）。
 pub const ZHS_SERVICE: &str = "https://zhsoc.zhihuishu.com/api/callback?source=gzus&platformType=1&targetUrl=https%3A%2F%2Fcloudapi.polymas.com%2Foauth%2Flogin%2FssoLogin%3Fredirect%3Dhttps%253A%252F%252Fonlineservice-api.zhihuishu.com%252Fgateway%252Ff%252Fv1%252Flogin%252Fgologin";
+/// 机构登录的真正起点（2026-12-12 抓包确认）：浏览器点「机构登录」先打这个接口，
+/// 由它种下本次授权所需的会话/状态，再 302 到 CAS。
+/// 直接拿 callback 当 service 时票据能被受理、但网页会话建立不起来（passport 停在登录页）。
+const AUTHORIZE: &str = "https://zhsoc.zhihuishu.com/api/authorize?source=gzus&targetUrl=";
+
 /// 验活接口：polymas 当前用户详情，code == 200 才算登录态有效。
 const POLYMAS_API: &str = "https://cloudapi.polymas.com/user/user/v2/get-current-user-detail";
 /// 写回 cookies.json 时保证存在的会话 cookie（沿用 sidecar 的清单）。
@@ -374,6 +379,19 @@ pub async fn ensure(cfg: &SsoConfig, force: bool) -> Result<Outcome> {
     cas.seed(&storage_state_entries(&cfg.cookie_path));
     let mut notes: Vec<String> = Vec::new();
 
+    // 0) 走机构登录的起点接口：授权状态与会话 cookie 由它种下
+    let target = format!(
+        "https://cloudapi.polymas.com/oauth/login/ssoLogin?redirect={}",
+        percent_encode(&format!(
+            "https://onlineservice-api.zhihuishu.com/gateway/f/v1/login/gologin"
+        ))
+    );
+    let authorize = format!("{AUTHORIZE}{}", percent_encode(&target));
+    match cas.get_text(&authorize).await {
+        Ok((landed, _)) => notes.push(format!("机构登录起点 → {}", truncate(&landed, 80))),
+        Err(error) => notes.push(format!("机构登录起点失败（继续）：{error:#}")),
+    }
+
     // 1) 复用 TGT（CAS 免验证码那条路）
     if let Some(tgt) = cas.load_session().cas_tgt {
         match cas.establish(&tgt, Some(REJECT_MARKER)).await {
@@ -446,6 +464,12 @@ async fn finish(
             "{}；但没拿到 ai-poly（login_ok 判失败）；jar 里只有 [{}]",
             notes.join("；"),
             names.join(", ")
+        )));
+    }
+    if notes.iter().any(|note| note.contains("passport.zhihuishu.com/login")) {
+        return Ok(Outcome::failed(format!(
+            "{}；落地停在 passport 登录页：网页会话没建立（采集器要的是 onlineweb 门户）",
+            notes.join("；")
         )));
     }
     let code = verify(&merged).await.unwrap_or(None);
