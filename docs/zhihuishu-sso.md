@@ -113,3 +113,19 @@ rt:true 且 passport 302 到 ssoLogin。所以「它其实一直有效，只是�
 git commit 只打诊断日志）。改了 src/ 后 .so 仍能加载，但宿主二进制不会跟着变 ——
 宿主侧行为要一起改时必须走完整镜像部署。
 
+## 6. ⚠️ 2026-12-12 晚：HTTP 链路在热态下也会落到 passport 登录页（未解决）
+
+事实（都要保留，避免下次重复推理）：
+
+1. **CAS 没有独立的「网页登录流程」**：登录页是 JS 单页（LY-IAP-CAS-UI），它自己调的就是
+   `GET /kaptcha`、`POST /v1/tickets`、`POST /v1/tickets/{CASTGC}` 三个 REST 接口；
+   页面里唯一的额外逻辑是「浏览器里有 CASTGC cookie 就自动换票并跳转」。
+   ⇒ 再写一套所谓的 webflow 只会是同一套请求的重复实现。
+2. 21:30 用**热态**会话（21:19 浏览器登录成功、21:25 采集 11 课程）再跑 HTTP 刷新，
+   仍然停在 `passport.zhihuishu.com/login`；同一时刻浏览器侧门户正常。
+   19:49–20:09 同样的代码却能落到 `onlineweb`，差异尚未定位。
+3. 因此**没有**删除浏览器兜底：冷启动与当前异常都还依赖它。
+   `ru41-zhihuishu-login` 定时容器已 `docker stop`，避免每 30 分钟对着 CAS 反复登录。
+
+下一步（待做）：同 cookie 对照实验——清掉网页会话 cookie 后，分别跑浏览器链与 HTTP 链，
+抓两边完整请求（方法/URL/请求头/Set-Cookie）做逐跳 diff，定位缺的那步。
