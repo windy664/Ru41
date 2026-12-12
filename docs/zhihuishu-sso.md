@@ -97,6 +97,17 @@ rt:true 且 passport 302 到 ssoLogin。所以「它其实一直有效，只是�
 | 凭据来源 | 「/data/zhihuishu/cas_creds.json」（插件自动读，配置项 cas_creds_path 可覆盖） | 不把学号密码塞进环境变量或配置，docker inspect 里看不到 |
 | TGT 落盘 | 插件配置 「sso_session_path = 磁盘路径」 | 默认值 .ru41/… 是相对路径，容器 cwd 在 / 写不进去 |
 | 调度 | 「zhihuishu-login」（poll_command: zhihuishu login，默认 1800s） | 每 30 分钟验活；TGT 有效时零验证码 |
+| 定时容器 | `ru41-zhihuishu-login`（cmd: `schedule run zhihuishu-login`） | 本仓库一个 job 一个容器（同 jwxt / course-brush），30 分钟一轮验活 |
+
+回滚材料（2026-12-12 上线时留的）：
+
+- 旧容器 `ru41-zhihuishu.old-20261212-200125`（已停），回滚 = `docker rm -f ru41-zhihuishu && docker rename ru41-zhihuishu.old-20261212-200125 ru41-zhihuishu && docker start ru41-zhihuishu`；
+- 旧 .so `/tmp/libru41_plugin_zhihuishu.so.bak-*`；
+- 旧 sidecar 登录脚本 `~/zhs-login-backup-*.tgz`；
+- 旧 inspect `~/roll-backup-ru41-zhihuishu-*.json`。
+
+上线后实测（2026-12-12 20:10）：sidecar 里跑 `collector.py --out /tmp/report-verify.json` 得到
+`login_ok=True`、11 门课、26 个任务、321 秒，与基线（11/26/341s）一致。
 
 ⚠️ 热更 .so 的前提：只改了 plugins/（ABI 硬门是 plugin-api 的版本 + 源码摘要，
 git commit 只打诊断日志）。改了 src/ 后 .so 仍能加载，但宿主二进制不会跟着变 ——
