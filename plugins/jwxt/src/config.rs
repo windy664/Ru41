@@ -130,12 +130,12 @@ impl JwxtSection {
     /// 单节课时长默认值（分钟）。
     pub const DEFAULT_CLASS_DURATION_MINS: u64 = 45;
     /// CAS 基址默认值。
-    pub const DEFAULT_CAS_BASE: &str = "https://cas.gzus.edu.cn/lyuapServer";
+    pub const DEFAULT_CAS_BASE: &str = ru41::adapters::cas::GZUS_CAS_BASE;
     /// 教务基址默认值。
     pub const DEFAULT_JWXT_BASE: &str = "https://jwxt.gzus.edu.cn";
     /// CAS 前端 RSA modulus 默认值（该校部署配置；改版时经本地配置覆盖）。
-    pub const DEFAULT_CAS_MODULUS: &str = "00b5eeb166e069920e80bebd1fea4829d3d1f3216f2aabe79b6c47a3c18dcee5fd22c2e7ac519cab59198ece036dcf289ea8201e2a0b9ded307f8fb704136eaeb670286f5ad44e691005ba9ea5af04ada5367cd724b5a26fdb5120cc95b6431604bd219c6b7d83a6f8f24b43918ea988a76f93c333aa5a20991493d4eb1117e7b1";
-    pub const DEFAULT_CAS_EXPONENT: &str = "010001";
+    pub const DEFAULT_CAS_MODULUS: &str = ru41::adapters::cas::GZUS_CAS_MODULUS;
+    pub const DEFAULT_CAS_EXPONENT: &str = ru41::adapters::cas::GZUS_CAS_EXPONENT;
     /// 会话文件默认路径。
     pub const DEFAULT_SESSION_PATH: &str = ".ru41/jwxt/session.json";
 

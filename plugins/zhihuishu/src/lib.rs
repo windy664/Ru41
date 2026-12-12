@@ -1,6 +1,9 @@
 pub mod config;
 pub mod service;
 pub mod source;
+pub mod sso;
+
+use std::sync::Arc;
 
 pub use config::ZhihuishuSection;
 pub use service::{ZhihuishuConfig, ZhihuishuPollReport, ZhihuishuTracker};
@@ -18,17 +21,58 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
         let zhihuishu = config
             .sources
             .get_or_default::<crate::ZhihuishuSection>("zhihuishu");
+        let sso_enabled = zhihuishu.sso.unwrap_or(true);
+        let sso_ready = zhihuishu.sso_ready();
         // sidecar 驱动模块：没有凭证类开关，恒为启用（报告缺失时轮询自然空转）。
-        vec![ru41::modules::JobSchedule::simple(
-            "zhihuishu",
-            zhihuishu
-                .interval_secs
-                .unwrap_or(config::ZhihuishuSection::DEFAULT_INTERVAL_SECS),
-            true,
-            None,
-        )]
+        // 第二个 job 是登录态自检：每 30 分钟验一次活，失效即走机构 SSO（纯 HTTP），
+        // 结果直接写回 sidecar 的 cookies.json —— 采集/刷课/签到三个单元读同一份登录态。
+        vec![
+            ru41::modules::JobSchedule::simple(
+                "zhihuishu",
+                zhihuishu
+                    .interval_secs
+                    .unwrap_or(config::ZhihuishuSection::DEFAULT_INTERVAL_SECS),
+                true,
+                None,
+            ),
+            ru41::modules::JobSchedule {
+                poll_command: Some("zhihuishu login"),
+                run_command: Some("schedule run zhihuishu-login"),
+                ..ru41::modules::JobSchedule::simple(
+                    "zhihuishu-login",
+                    zhihuishu
+                        .login_interval_secs
+                        .unwrap_or(config::ZhihuishuSection::DEFAULT_LOGIN_INTERVAL_SECS),
+                    sso_enabled && sso_ready,
+                    if !sso_enabled {
+                        Some("sso = false：登录态交手工维护".into())
+                    } else if !sso_ready {
+                        Some(
+                            "需学校统一身份认证账号密码（RU41_ZHS_SSO_USERNAME/PASSWORD 或 RU41_JWXT_*）"
+                                .into(),
+                        )
+                    } else {
+                        Some("登录态自检；失效即走机构 SSO 并写回 sidecar cookies.json".into())
+                    },
+                )
+            },
+        ]
     },
     tracker: |config, store, name| {
+        if name == "zhihuishu-login" {
+            let section = config.sources.get::<crate::ZhihuishuSection>("zhihuishu")?;
+            let sso = section.resolved_sso()?;
+            anyhow::ensure!(
+                sso.username.is_some() && sso.password.is_some(),
+                "zhihuishu-login 需要学校统一身份认证账号密码（RU41_ZHS_SSO_* 或 RU41_JWXT_*）"
+            );
+            return Ok(Some(Box::new(crate::sso::SsoJob {
+                config: sso,
+                interval_secs: section
+                    .login_interval_secs
+                    .unwrap_or(config::ZhihuishuSection::DEFAULT_LOGIN_INTERVAL_SECS),
+            })));
+        }
         if name != "zhihuishu" {
             return Ok(None);
         }
@@ -53,8 +97,35 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
     // 作业查询统一由 homework 插件聚合学习通与智慧树，这里只负责采集。
     qq_handlers: |_, _| Ok(Vec::new()),
     image_consumers: ru41::modules::no_image_consumers,
-    cli: ru41::modules::no_cli,
+    cli: zhihuishu_cli,
 };
+
+/// 专属 CLI：ru41 zhihuishu login [--force]（手动触发一次登录态续期）。
+fn zhihuishu_cli(
+    config: &ru41::bootstrap::config::Config,
+    _store: Arc<dyn ru41::ports::storage::TaskStore>,
+    args: &[String],
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = anyhow::Result<Option<serde_json::Value>>> + Send>,
+> {
+    let wants = matches!(
+        args.first().map(String::as_str),
+        Some("login" | "sso" | "status")
+    );
+    if !wants {
+        return Box::pin(async { Ok(None) });
+    }
+    let force = args.iter().any(|arg| arg == "--force");
+    let parsed = config
+        .sources
+        .get_or_default::<crate::ZhihuishuSection>("zhihuishu")
+        .resolved_sso();
+    Box::pin(async move {
+        let sso = parsed?;
+        let outcome = crate::sso::ensure(&sso, force).await?;
+        Ok(Some(serde_json::to_value(outcome)?))
+    })
+}
 
 /// 宿主加载入口（插件不用 linkme，走显式注册）。
 #[cfg(feature = "plugin-entry")]

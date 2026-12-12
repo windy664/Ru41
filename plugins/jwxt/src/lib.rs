@@ -185,7 +185,9 @@ fn jwxt_cli(
                 args.get(1).cloned().unwrap_or_else(|| "today".into()),
             )),
             Some("solve-captcha") => Ok(Job::SolveCaptcha(
-                args.get(1).cloned().context("solve-captcha 需要 PNG 路径")?,
+                args.get(1)
+                    .cloned()
+                    .context("solve-captcha 需要 PNG 路径")?,
             )),
             Some("login") => {
                 let mut captcha = None;

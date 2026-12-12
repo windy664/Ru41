@@ -65,8 +65,6 @@ pub async fn login_json(tracker: &JwxtTracker, captcha: Option<&str>) -> Result<
     }
 }
 
-
-
 /// 解 CAS 算术验证码（供 sidecar 浏览器复用 Ru41 的模板求解器）。
 pub fn solve_captcha_json(path: &str) -> Result<serde_json::Value> {
     let png = std::fs::read(path).with_context(|| format!("读不到验证码图片: {path}"))?;

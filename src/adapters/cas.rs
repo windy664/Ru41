@@ -12,6 +12,14 @@ use super::cas_templates::GLYPH_TEMPLATES;
 use num_bigint::BigUint;
 use num_traits::{Num, Zero};
 
+/// 学校统一身份认证（联奕 lyuapServer）基址。教务与智慧树共用同一台 CAS，
+/// 各附属不要再各抄一份。
+pub const GZUS_CAS_BASE: &str = "https://cas.gzus.edu.cn/lyuapServer";
+/// CAS 前端 RSA 公钥 exponent（hex）。
+pub const GZUS_CAS_EXPONENT: &str = "010001";
+/// CAS 前端 RSA 公钥 modulus（hex，校方部署配置；换密钥时只改这一处）。
+pub const GZUS_CAS_MODULUS: &str = "00b5eeb166e069920e80bebd1fea4829d3d1f3216f2aabe79b6c47a3c18dcee5fd22c2e7ac519cab59198ece036dcf289ea8201e2a0b9ded307f8fb704136eaeb670286f5ad44e691005ba9ea5af04ada5367cd724b5a26fdb5120cc95b6431604bd219c6b7d83a6f8f24b43918ea988a76f93c333aa5a20991493d4eb1117e7b1";
+
 /// 归一化网格尺寸。
 pub const GRID_W: usize = 12;
 pub const GRID_H: usize = 16;

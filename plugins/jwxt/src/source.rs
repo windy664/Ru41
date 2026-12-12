@@ -11,13 +11,12 @@
 //! 所以轮询路径 = 会话复用 → TGT 换 ST → 自动验证码登录，全程无需人工。
 //! 仅当密码错误/账号锁定等硬失败时才提醒人工介入。
 
-use anyhow::{Context, Result, bail};
-use base64::Engine;
-use reqwest::cookie::CookieStore;
+use anyhow::{Context, Result};
+use ru41::adapters::cas_login::{BROWSER_UA, CasClient, CasConfig, CasJar, Session};
 use ru41::domain::timetable::CourseMeeting;
 use serde::Deserialize;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 /// 从基址 URL 提取主机名（DoH 兜底按主机注入 resolve 表）。
 fn host_of(base: &str) -> String {
@@ -29,33 +28,16 @@ fn host_of(base: &str) -> String {
 
 /// 统一构建教务 HTTP 客户端：UA/超时/cookie jar + DNS 兜底覆盖
 /// （系统解析失败的 host 走公共 DoH 直连，见 [`ru41::util::dns_fallback_overrides`]）。
-fn build_http(
-    user_agent: &'static str,
-    jar: &Arc<CookieJar>,
-    hosts: &[(&str, u16)],
-) -> reqwest::Client {
+fn build_http(user_agent: &str, jar: &Arc<CasJar>, hosts: &[String]) -> reqwest::Client {
     let mut builder = ru41::util::http_client_builder()
         .user_agent(user_agent)
         .cookie_provider(jar.clone());
-    for o in ru41::util::dns_fallback_overrides(hosts) {
+    let pairs: Vec<(&str, u16)> = hosts.iter().map(|h| (h.as_str(), 443u16)).collect();
+    for o in ru41::util::dns_fallback_overrides(&pairs) {
         builder = builder.resolve(&o.host, o.addr);
     }
     builder.build().expect("reqwest client build")
 }
-
-/// 生成验证码 uid（CAS 接受任意客户端提供的字符串，用 32 位 hex）。
-fn random_uid() -> String {
-    use rand::Rng;
-    let mut rng = rand::rng();
-    (0..4)
-        .map(|_| format!("{:08x}", rng.random::<u32>()))
-        .collect()
-}
-
-/// CAS 登录端点路径。
-const TICKETS_PATH: &str = "/v1/tickets";
-/// 图形验证码端点路径。
-const KAPTCHA_PATH: &str = "/kaptcha";
 /// 教务侧验票入口（联奕签发的 service）。
 pub const SSO_PATH: &str = "/sso/lyiotlogin";
 
@@ -104,25 +86,6 @@ struct KbEntry {
     xqm: Option<serde_json::Value>,
 }
 
-/// 会话持久化文件结构：CAS TGT + 教务 cookie + 待验证的验证码 uid。
-#[derive(Debug, serde::Serialize, serde::Deserialize, Default)]
-struct PersistedSession {
-    #[serde(default)]
-    cas_tgt: Option<String>,
-    #[serde(default)]
-    cookies: Vec<PersistedCookie>,
-    /// 已下载但未提交答案的验证码 uid（`jwxt login` 两步之间传递）。
-    #[serde(default)]
-    captcha_uid: Option<String>,
-}
-
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-struct PersistedCookie {
-    domain: String,
-    name: String,
-    value: String,
-}
-
 /// CAS 登录失败的具体形态，调用方据此决定提示语。
 #[derive(Debug, thiserror::Error)]
 pub enum JwxtError {
@@ -140,80 +103,13 @@ pub enum JwxtError {
     Other(#[from] anyhow::Error),
 }
 
-/// 最小 cookie 存储（同 chaoxing：按 (域名, 名字) 存值，可持久化）。
-#[derive(Default)]
-struct CookieJar {
-    cookies: Mutex<HashMap<(String, String), String>>,
-}
-
-impl CookieJar {
-    fn host_matches(domain: &str, host: &str) -> bool {
-        host == domain || host.ends_with(&format!(".{domain}"))
-    }
-}
-
-impl CookieStore for CookieJar {
-    fn set_cookies(
-        &self,
-        cookie_headers: &mut dyn Iterator<Item = &reqwest::header::HeaderValue>,
-        url: &url::Url,
-    ) {
-        let host = url.host_str().unwrap_or_default().to_owned();
-        let mut jar = self.cookies.lock().unwrap();
-        for raw in cookie_headers {
-            let Ok(text) = raw.to_str() else { continue };
-            let mut parts = text.split(';');
-            let Some(kv) = parts.next() else { continue };
-            let Some((name, value)) = kv.split_once('=') else {
-                continue;
-            };
-            let name = name.trim();
-            if name.is_empty() {
-                continue;
-            }
-            let domain = parts
-                .filter_map(|attr| {
-                    let attr = attr.trim();
-                    attr.strip_prefix("domain=")
-                        .or_else(|| attr.strip_prefix("Domain="))
-                })
-                .map(|d| d.trim_start_matches('.').to_owned())
-                .next()
-                .unwrap_or(host.clone());
-            jar.insert((domain, name.to_owned()), value.trim().to_owned());
-        }
-    }
-
-    fn cookies(&self, url: &url::Url) -> Option<reqwest::header::HeaderValue> {
-        let host = url.host_str().unwrap_or_default();
-        let jar = self.cookies.lock().unwrap();
-        let pairs: Vec<String> = jar
-            .iter()
-            .filter(|((domain, _), value)| Self::host_matches(domain, host) && !value.is_empty())
-            .map(|((_, name), value)| format!("{name}={value}"))
-            .collect();
-        if pairs.is_empty() {
-            return None;
-        }
-        reqwest::header::HeaderValue::from_str(&pairs.join("; ")).ok()
-    }
-}
-
-/// 教务协议客户端。
+/// 教务协议客户端：CAS 登录复用核心 cas_login::CasClient（与智慧树同一份实现），
+/// 这里只保留教务自己的会话判定与课表接口。
 #[derive(Clone)]
 pub struct JwxtClient {
-    jar: Arc<CookieJar>,
+    cas: CasClient,
     http: reqwest::Client,
-    username: Option<String>,
-    password: Option<String>,
-    /// CAS 基址（联奕 lyuapServer）；默认值见 config.rs 的 DEFAULT_CAS_BASE（按部署覆盖）。
-    cas_base: String,
-    /// Ohdave RSA 公钥参数（校方 CAS 前端配置，只经本地配置覆盖）。
-    cas_modulus: String,
-    cas_exponent: String,
-    /// 教务基址；默认值见 config.rs 的 DEFAULT_JWXT_BASE（按部署覆盖）。
     jwxt_base: String,
-    session_path: std::path::PathBuf,
 }
 
 impl JwxtClient {
@@ -224,269 +120,78 @@ impl JwxtClient {
         cas_modulus: String,
         cas_exponent: String,
         jwxt_base: String,
-        session_path: std::path::PathBuf,
+        session_path: PathBuf,
     ) -> Self {
-        let jar = Arc::new(CookieJar::default());
-        let cas_host = host_of(&cas_base);
-        let jwxt_host = host_of(&jwxt_base);
-        let http = build_http(
-            concat!("ru41/", env!("CARGO_PKG_VERSION")),
-            &jar,
-            &[(&cas_host, 443), (&jwxt_host, 443)],
-        );
-        Self {
-            jar,
-            http,
+        let mut hosts = vec![host_of(&cas_base), host_of(&jwxt_base)];
+        hosts.retain(|h| !h.is_empty());
+        let jar = Arc::new(CasJar::default());
+        let http = build_http(concat!("ru41/", env!("CARGO_PKG_VERSION")), &jar, &hosts);
+        let cfg = CasConfig {
+            cas_base,
+            modulus: cas_modulus,
+            exponent: cas_exponent,
             username,
             password,
-            cas_base,
-            cas_modulus,
-            cas_exponent,
-            jwxt_base,
+            service: format!("{jwxt_base}{SSO_PATH}"),
             session_path,
+            extra_hosts: vec![host_of(&jwxt_base)],
+        };
+        let cas = CasClient::with_parts(cfg, jar, http.clone());
+        Self {
+            cas,
+            http,
+            jwxt_base,
         }
     }
 
     /// 测试用：浏览器 UA（部分校园中间件对非浏览器 UA 敏感）。
-    pub fn with_browser_ua(mut self) -> Self {
-        let cas_host = host_of(&self.cas_base);
-        let jwxt_host = host_of(&self.jwxt_base);
-        self.http = build_http(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
-             (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
-            &self.jar,
-            &[(&cas_host, 443), (&jwxt_host, 443)],
-        );
-        self
-    }
-
-    fn load_session(&self) -> PersistedSession {
-        let Ok(raw) = std::fs::read_to_string(&self.session_path) else {
-            return PersistedSession::default();
-        };
-        serde_json::from_str(&raw).unwrap_or_default()
-    }
-
-    fn save_session(&self, session: &PersistedSession) -> Result<()> {
-        if let Some(parent) = self.session_path.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("创建目录失败: {}", parent.display()))?;
+    pub fn with_browser_ua(self) -> Self {
+        let cfg = self.cas.config().clone();
+        let hosts = vec![host_of(&cfg.cas_base), host_of(&self.jwxt_base)];
+        let jar = self.cas.jar();
+        let http = build_http(BROWSER_UA, &jar, &hosts);
+        let cas = CasClient::with_parts(cfg, jar, http.clone());
+        Self {
+            cas,
+            http,
+            jwxt_base: self.jwxt_base,
         }
-        let tmp = self.session_path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string(session)?)?;
-        std::fs::rename(&tmp, &self.session_path)?;
-        Ok(())
     }
 
-    fn persist_tgt(&self, tgt: &str) -> Result<()> {
-        let mut session = self.load_session();
-        session.cas_tgt = Some(tgt.to_owned());
-        session.cookies = self
-            .jar
-            .cookies
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|((domain, name), value)| PersistedCookie {
-                domain: domain.clone(),
-                name: name.clone(),
-                value: value.clone(),
-            })
-            .collect();
-        self.save_session(&session)
+    fn load_session(&self) -> Session {
+        self.cas.load_session()
     }
 
-    /// 生成图形验证码并保存 PNG，返回 (uid, 图片路径)。
-    /// 验证码与 uid 绑定：uid 持久化到会话文件，`jwxt login --captcha` 用同一
-    /// uid 提交答案。答案大小写按原样提交。
-    pub async fn download_captcha(&self) -> Result<(String, std::path::PathBuf)> {
-        let requested = random_uid();
-        #[derive(Deserialize)]
-        struct Kaptcha {
-            #[serde(default)]
-            uid: Option<String>,
-            #[serde(default)]
-            content: Option<String>,
-        }
-        let kaptcha: Kaptcha = self
-            .http
-            .get(format!("{}{KAPTCHA_PATH}", self.cas_base))
-            .query(&[("uid", requested.as_str())])
-            .send()
-            .await
-            .context("获取 CAS 验证码失败")?
-            .json()
-            .await
-            .context("CAS 验证码响应不是合法 JSON")?;
-        let data_url = kaptcha.content.context("CAS 验证码响应缺少 content")?;
-        let png = data_url
-            .split_once(',')
-            .map(|(_, b64)| b64)
-            .unwrap_or(&data_url);
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(png)
-            .context("CAS 验证码 base64 解码失败")?;
-        let path = self.session_path.with_extension("captcha.png");
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("创建目录失败: {}", parent.display()))?;
-        }
-        std::fs::write(&path, &bytes)
-            .with_context(|| format!("写入验证码失败: {}", path.display()))?;
-        let uid = kaptcha.uid.unwrap_or(requested);
-        let mut session = self.load_session();
-        session.captcha_uid = Some(uid.clone());
-        self.save_session(&session)?;
-        Ok((uid, path))
+    /// 生成图形验证码并保存 PNG，返回 (uid, 图片路径)；两步式人工登录用。
+    pub async fn download_captcha(&self) -> Result<(String, PathBuf)> {
+        self.cas.download_captcha().await
     }
 
-    /// `jwxt login --captcha` 用：上次下载的验证码 uid。
+    /// 上次下载的验证码 uid（人工两步式登录用）。
     pub fn pending_captcha_uid(&self) -> Option<String> {
-        self.load_session().captcha_uid
+        self.cas.pending_captcha_uid()
     }
 
     /// CAS 账密登录（需验证码答案），成功后持久化 TGT。
     pub async fn cas_login(&self, captcha_uid: &str, captcha_code: &str) -> Result<()> {
-        #[derive(Deserialize, Default)]
-        struct TicketsResponse {
-            #[serde(default)]
-            tgt: Option<String>,
-            #[serde(default)]
-            data: Option<serde_json::Value>,
-        }
-        // 凭证在这里才校验：只读课表缓存的容器（worker）没有凭证也能用。
-        let username = self
-            .username
-            .as_deref()
-            .context("jwxt username required: RU41_JWXT_USERNAME or sources.jwxt.username")?;
-        let password = self
-            .password
-            .as_deref()
-            .context("jwxt password required: RU41_JWXT_PASSWORD or sources.jwxt.password")?;
-        let response: TicketsResponse = self
-            .http
-            .post(format!("{}{TICKETS_PATH}", self.cas_base))
-            .form(&[
-                ("username", username),
-                (
-                    "password",
-                    ohdave_encrypt(password, &self.cas_exponent, &self.cas_modulus).as_str(),
-                ),
-                ("service", format!("{}{SSO_PATH}", self.jwxt_base).as_str()),
-                ("loginType", ""),
-                ("id", captcha_uid),
-                ("code", captcha_code),
-            ])
-            .send()
-            .await
-            .context("CAS 登录请求失败")?
-            .json()
-            .await
-            .context("CAS 登录响应不是合法 JSON")?;
-        if let Some(tgt) = response.tgt.filter(|t| t.starts_with("TGT-")) {
-            self.persist_tgt(&tgt)?;
-            return Ok(());
-        }
-        let code = response
-            .data
-            .as_ref()
-            .and_then(|d| d.get("code"))
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("UNKNOWN");
-        bail!("CAS 登录被拒绝（{code}）：请检查密码或重新输入验证码")
+        self.cas.login(captcha_uid, captcha_code).await.map(|_| ())
     }
 
-    /// 用 TGT 换 ST 并建立教务会话；成功后持久化会话 cookie。
-    /// SSO 验票端点有防抖/限流（实测连续验票会 404 甚至超时），重试必须换
-    /// 新 ST（失败的那张可能已被烧掉），间隔 1s，最多 2 次。
+    /// 用 TGT 换 ST 并建立教务会话（落到登录页视为失败，换新 ST 重试一次）。
     async fn establish_session(&self, tgt: &str) -> Result<()> {
-        let mut last_err = anyhow::anyhow!("未尝试");
-        for attempt in 0..2 {
-            if attempt > 0 {
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            }
-            match self.establish_session_once(tgt).await {
-                Ok(()) => return Ok(()),
-                Err(err) => last_err = err,
-            }
-        }
-        Err(last_err)
+        self.cas
+            .establish(tgt, Some("login_slogin"))
+            .await
+            .map(|_| ())
     }
 
-    async fn establish_session_once(&self, tgt: &str) -> Result<()> {
-        let st = self
-            .http
-            .post(format!(
-                "{}{TICKETS_PATH}/{}",
-                self.cas_base,
-                tgt.trim_start_matches('/')
-            ))
-            .form(&[
-                ("service", format!("{}{SSO_PATH}", self.jwxt_base).as_str()),
-                ("loginToken", "loginToken"),
-            ])
-            .send()
-            .await
-            .context("CAS ST 换取失败")?
-            .text()
-            .await
-            .context("CAS ST 响应读取失败")?;
-        let st = st.trim();
-        anyhow::ensure!(
-            st.starts_with("ST-") || st.starts_with("http"),
-            "CAS ST 响应异常：{st}"
-        );
-        let st_url = if st.starts_with("http") {
-            st.to_owned()
-        } else {
-            format!("{}{SSO_PATH}?ticket={st}", self.jwxt_base)
-        };
-        // 跟随教务 302 链直到落回 index（会话 cookie 在链上各跳中写入）
-        let response = self
-            .http
-            .get(&st_url)
-            .send()
-            .await
-            .context("教务验票请求失败")?;
-        let final_url = response.url().clone();
-        let status = response.status();
-        let _ = response
-            .error_for_status()
-            .with_context(|| format!("教务验票跳转失败：{status} @ {final_url}"))?;
-        if !final_url.as_str().contains("login_slogin") {
-            self.persist_tgt(tgt)?;
-            return Ok(());
-        }
-        bail!("教务验票后仍停留在登录页，会话未建立")
+    /// 自动登录：下载验证码 → 本地求解 → 提交，最多 3 张。
+    pub async fn cas_login_auto(&self) -> Result<()> {
+        self.cas.auto_login(3).await.map(|_| ())
     }
 
     /// 确保教务会话可用：持久化 cookie 有效则复用，其次 TGT 换新 ST；
-    /// 都不行时返回 [`JwxtError::LoginRequired`]（需要人工验证码登录）。
-    /// 自动登录：下载验证码 → 本地求解（算术题模板匹配）→ 提交。
-    /// 验证码识别失败或答案被拒（CODEFALSE）时换新图重试，最多 3 张；
-    /// 密码错误/账号锁定等不可恢复错误立即返回（不重试，防触发风控）。
-    pub async fn cas_login_auto(&self) -> Result<()> {
-        let mut last_err: Option<anyhow::Error> = None;
-        for _ in 0..3 {
-            let (uid, path) = self.download_captcha().await?;
-            let png = std::fs::read(&path).context("读取验证码图片失败")?;
-            let Some(answer) = super::captcha::solve(&png) else {
-                continue; // 认不出这张图，换新的一张
-            };
-            match self.cas_login(&uid, &answer).await {
-                Ok(()) => return Ok(()),
-                Err(err) if err.to_string().contains("CODEFALSE") => {
-                    last_err = Some(err); // 识别错了，换图重试
-                }
-                Err(err) => return Err(err),
-            }
-        }
-        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("验证码识别连续失败，请检查模板库")))
-    }
-
-    /// 确保教务会话可用：持久化 cookie 有效则复用；否则 TGT 换新 ST；
-    /// TGT 缺失/失效时自动完成验证码登录（算术题本地求解，无需人工）。
-    /// 只有密码错误/账号锁定等硬失败才返回错误，由调用方提醒。
+    /// 都不行时走自动验证码登录。只有密码错误/账号锁定等硬失败才返回错误。
     pub async fn ensure_session(&self) -> std::result::Result<(), JwxtError> {
         if self.session_valid().await {
             return Ok(());
@@ -496,9 +201,7 @@ impl JwxtClient {
                 return Ok(());
             }
             // TGT 失效：清除本地记录，转自动登录
-            let mut session = self.load_session();
-            session.cas_tgt = None;
-            let _ = self.save_session(&session);
+            let _ = self.cas.clear_tgt();
         }
         self.cas_login_auto().await.map_err(|err| {
             let text = err.to_string();
@@ -761,5 +464,3 @@ mod tests {
         assert_eq!(infer_term(d(6, 30)), ("2025".to_owned(), "12".to_owned()));
     }
 }
-
-

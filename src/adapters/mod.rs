@@ -2,6 +2,7 @@
 pub mod agent;
 /// 跨模块通用的外部信息来源协议（当前为 RSS/Atom feed）。
 pub mod cas;
+pub mod cas_login;
 pub mod cas_templates;
 /// 数据库适配器：TaskStore 的各类后端实现。
 pub mod database;
