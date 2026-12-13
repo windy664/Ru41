@@ -13,7 +13,10 @@
 `plugins/zhihuishu/src/sso.rs` + `src/adapters/cas_login.rs`，由 Ru41 的 `zhihuishu-login`
 job（默认每 30 分钟）验活并**写回** `data/cookies.json`。
 
-sidecar 里**没有登录代码**了：`polymas_sso_login.py`、`refresh_polymas_session.py`、
+冷启动（网页会话整体过期）由 `sso-browser/`（纯 Rust + CDP）承担，`deploy/zhihuishu-login.sh`
+每 30 分钟先验活、失效才拉起浏览器；协议见 `docs/zhihuishu-sso.md` §7。
+
+sidecar 里**没有 Python 登录代码**了：`polymas_sso_login.py`、`refresh_polymas_session.py`、
 `polymas_keepalive.py`、`deploy/captcha_bridge.py` 及其 systemd 单元全部删除。
 采集/刷课/签到三个脚本只做「读 cookies → 验活 → 没效就如实报未登录」，
 失效时等 Ru41 下一轮续期（或手动 `ru41 zhihuishu login`）。
