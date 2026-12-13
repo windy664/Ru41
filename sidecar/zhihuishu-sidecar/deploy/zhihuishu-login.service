@@ -1,0 +1,10 @@
+[Unit]
+Description=智慧树登录态维护（先验活，失效才走学校 CAS 单点登录）
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/Projects/zhihuishu-sidecar/deploy/zhihuishu-login.sh
+# 浏览器冷启动含 CAS 登录 + 中转，给足 8 分钟
+TimeoutStartSec=480
+Nice=10

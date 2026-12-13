@@ -466,7 +466,10 @@ async fn finish(
             names.join(", ")
         )));
     }
-    if notes.iter().any(|note| note.contains("passport.zhihuishu.com/login")) {
+    if notes
+        .iter()
+        .any(|note| note.contains("passport.zhihuishu.com/login"))
+    {
         return Ok(Outcome::failed(format!(
             "{}；落地停在 passport 登录页：网页会话没建立（采集器要的是 onlineweb 门户）",
             notes.join("；")

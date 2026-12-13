@@ -1,0 +1,16 @@
+[package]
+name = "zhs-sso-browser"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "智慧树机构单点登录的浏览器兜底（Rust + CDP），冷启动时重建网页会话"
+
+[dependencies]
+cas-captcha = { path = "../../../crates/cas-captcha" }
+chromiumoxide = "0.9"
+futures = "0.3"
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "charset"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "fs"] }

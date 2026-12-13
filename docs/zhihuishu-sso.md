@@ -129,3 +129,53 @@ git commit 只打诊断日志）。改了 src/ 后 .so 仍能加载，但宿主�
 
 下一步（待做）：同 cookie 对照实验——清掉网页会话 cookie 后，分别跑浏览器链与 HTTP 链，
 抓两边完整请求（方法/URL/请求头/Set-Cookie）做逐跳 diff，定位缺的那步。
+
+## 7. 浏览器兜底：Rust 实现（2026-12-13 端到端验证通过）
+
+HTTP 链路能在会话还活着时续期，但**网页会话整体过期后必须让登录中心的 JS 跑一次**。
+这一层现在也是 Rust：`sidecar/zhihuishu-sidecar/sso-browser/`（chromiumoxide + CDP，
+驱动 sidecar 镜像里现成的 Chromium），musl 静态编译，不依赖容器 glibc。
+
+### 7.1 链路（每一步都实测过）
+
+    DoH 取 cas.gzus.edu.cn 的 A 记录 → --host-resolver-rules 钉住
+    → GET https://zhsoc.zhihuishu.com/api/authorize?source=gzus&targetUrl=<ssoLogin(redirect=gologin)>
+    → CAS 登录页（#userName/#password/#captcha）→ 算术验证码本地求解 → 提交
+    → 落到 polymas chooseOrgan（此时已拿到 ai-poly）
+    → 回 https://login.zhihuishu.com/?origin=zhs&service=<gologin>
+      登录中心的 JS 用 CASTGC 自动换票 → onlineweb.zhihuishu.com   ← 网页会话在这里才种下
+    → 走访 passport.zhihuishu.com/login（采集器的登录判定就是打开它）
+    → 累积导出 24 条 cookie 写回 data/cookies.json（0600，原子替换）
+
+验收：用这份 cookie 跑 `collector.py` → **11 课程 / 26 任务 / 371 秒**；
+装进生产再跑生产单元 → **11 课程 / 26 任务 / 321 秒**，report.json 刷新。
+
+### 7.2 必须记住的坑（都是实测踩出来的）
+
+| 坑 | 现象 | 正确做法 |
+|---|---|---|
+| **入口走 UI 点「通过机构登录」** | 今天页面上有 `ant-modal-wrap` 弹窗拦截点击；点文字还可能走到另一条 service，落成 chooseOrgan 半登录态 | 直连 `zhsoc/api/authorize?source=gzus&targetUrl=…`，绕开 UI |
+| **CAS 表单异步渲染** | 老 Python 脚本一到 CAS 就判「结构变了（没有 #userName）」；今天页面更慢，必然失败 | 轮询 `wait_selector("#userName")`，最多 60s |
+| **用 JS 设 value 填表** | 受控输入（Vue/React）收不到状态，提交的是空值 | 用 CDP 真实敲键：聚焦 → `type_str` |
+| **把「验证中，请稍等...」当失败** | 校验要十几秒，期间没有验证码图，立刻换图会「取不到验证码」 | 等待结局：离开 CAS = 成功；出现「验证码错误/密码错误」= 换图；否则继续等 |
+| **profile 目录用 PID 命名** | 容器里 PID 会重复，复用上一轮登录态 ⇒ 冷启动测试假成功 | 目录名带纳秒时间戳，退出时删除 |
+| **只在最后导出一次 cookie** | 中途种下的会话丢了（走到 www 后 ai-poly 没了） | 全程累积快照，同名取最新非空值，**绝不**用空值覆盖 |
+| **不走访 passport** | polymas 验活 200，但采集器仍判「停在登录域」 | 登录后走一遍 `passport.zhihuishu.com/login` |
+| **容器 DNS 不认校级域名** | `cas.gzus.edu.cn` 解析失败 | DoH（阿里/腾讯/Cloudflare）+ `--host-resolver-rules=MAP …` |
+| **root 跑 Chromium** | `Running as root without --no-sandbox is not supported` | 以 `pwuser` 跑，或显式 `--no-sandbox` |
+| **本地编译的二进制搬过去** | trixie glibc 2.41 vs sidecar jammy 2.35 | 用 `x86_64-unknown-linux-musl` 静态编 |
+
+### 7.3 调度
+
+`deploy/zhihuishu-login.sh` + `.timer`（每 30 分钟）：
+
+    zhs-sso-browser --verify-only    # 秒级：读 cookies.json 打 polymas 接口，code==200 就退出
+    zhs-sso-browser                  # 只有失效才启动浏览器，走完整 CAS 单点登录
+
+也就是说**平时零浏览器**，只有会话真的过期才拉起一次。
+
+### 7.4 与 Ru41 插件的关系
+
+- `ru41 zhihuishu login`（HTTP 版）仍可用于「会话还活着」的快速续期；
+- 真正的冷启动归 sidecar 侧的 `zhs-sso-browser`；
+- 两边写的是**同一个** `data/cookies.json`，互不干扰（都是 0600 + 原子替换）。

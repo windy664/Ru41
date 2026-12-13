@@ -644,8 +644,7 @@ mod tests {
         );
         // 新会话覆盖 jar 后，persist_tgt 不能把它换回 stale
         // 同一域名键（host-only）：fresh 覆盖 stale，才能验证「不被换回去」
-        let fresh =
-            reqwest::header::HeaderValue::from_static("JSESSIONID=fresh; Path=/");
+        let fresh = reqwest::header::HeaderValue::from_static("JSESSIONID=fresh; Path=/");
         let mut headers = std::iter::once(&fresh);
         jar.set_cookies(&mut headers, &url);
         cas.persist_tgt("TGT-new").unwrap();

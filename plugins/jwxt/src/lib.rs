@@ -1,5 +1,4 @@
 pub mod captcha;
-mod captcha_templates;
 pub mod cli;
 pub mod config;
 pub mod courses;

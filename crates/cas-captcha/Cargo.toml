@@ -1,0 +1,11 @@
+[package]
+name = "cas-captcha"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "联奕 CAS 算术验证码求解器与 Ohdave RSA 加密（宿主与 sidecar 浏览器共用）"
+
+[dependencies]
+num-bigint = "0.4"
+num-traits = "0.2"
+png = "0.17"

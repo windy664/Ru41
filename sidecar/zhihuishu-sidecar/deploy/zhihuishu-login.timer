@@ -1,0 +1,11 @@
+[Unit]
+Description=每 30 分钟检查一次智慧树登录态
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=30min
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
