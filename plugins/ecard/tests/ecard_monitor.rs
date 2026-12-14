@@ -2,10 +2,13 @@ use ru41::{
     adapters::database::sqlite::SqliteTaskStore, ports::channel::NotifyChannel,
     ports::storage::TaskStore,
 };
+use ru41_plugin_ecard::{EcardClient, EcardTracker};
+
+mod support;
+
 use std::{
     future::Future,
-    io::{BufRead, BufReader, Read, Write},
-    net::TcpListener,
+    path::Path,
     pin::Pin,
     sync::{Arc, Mutex},
 };
@@ -21,49 +24,6 @@ const HEALTHY_JSON: &str = r#"{"ret":true,"msg":"查询成功","obj":{
   "schoolAreaNo":"81","buildingNo":"1859","schoolArea":"测试校区",
   "building":"测试楼A栋","room":"A#101",
   "formatPowerBalanceStr":"33.50度","formatWaterBalanceStr":"3.40吨"}}"#;
-
-/// 本地 mock ecard：返回固定余额，记录请求体。
-fn mock_ecard(payload: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let bodies = Arc::new(Mutex::new(Vec::new()));
-    let bodies_clone = Arc::clone(&bodies);
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let mut stream = stream.unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut content_length = 0;
-            let mut line = String::new();
-            loop {
-                line.clear();
-                if reader.read_line(&mut line).unwrap() == 0 {
-                    break;
-                }
-                let lower = line.to_lowercase();
-                if let Some(value) = lower.strip_prefix("content-length:") {
-                    content_length = value.trim().parse().unwrap_or(0);
-                }
-                if line.trim().is_empty() {
-                    break;
-                }
-            }
-            let mut body = vec![0; content_length];
-            reader.read_exact(&mut body).unwrap();
-            bodies_clone
-                .lock()
-                .unwrap()
-                .push(String::from_utf8_lossy(&body).into_owned());
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                payload.len(),
-                payload
-            )
-            .unwrap();
-        }
-    });
-    (base, bodies)
-}
 
 #[derive(Default)]
 struct MockChannel {
@@ -90,37 +50,36 @@ impl NotifyChannel for MockChannel {
 fn make_tracker(
     store: &Arc<dyn TaskStore>,
     base_url: &str,
+    session_path: &Path,
     notifier: Option<Arc<dyn NotifyChannel>>,
     power_threshold: f64,
 ) -> EcardTracker {
+    let mut config = support::ecard_config(base_url, session_path);
+    config.power_threshold = power_threshold;
     EcardTracker::new(
         store.clone(),
-        EcardClient::with_base_url(base_url),
+        EcardClient::with_base_url(format!("{base_url}/portal")),
         notifier,
-        EcardConfig {
-            room: EcardRoom {
-                impl_type: "CGCOMMON1111".into(),
-                school_area_no: "81".into(),
-                building_no: "1859".into(),
-                room_num: "2158".into(),
-            },
-            token: Some("test-token".to_owned()),
-            power_threshold,
-            notify_target: "default".into(),
-            ..Default::default()
-        },
+        config,
     )
 }
 
 #[tokio::test]
 async fn poll_records_reading_and_alerts_below_threshold() {
-    let (base, bodies) = mock_ecard(BALANCE_JSON);
+    let mock = support::mock_portal(BALANCE_JSON).await;
+    let base = mock.base.clone();
     let dir = tempfile::tempdir().unwrap();
     let store: Arc<dyn TaskStore> =
         Arc::new(SqliteTaskStore::open(&dir.path().join("state.db")).unwrap());
     let channel = Arc::new(MockChannel::default());
     let notifier: Arc<dyn NotifyChannel> = channel.clone();
-    let tracker = make_tracker(&store, &base, Some(notifier), 10.0);
+    let tracker = make_tracker(
+        &store,
+        &base,
+        &dir.path().join("cas-session.json"),
+        Some(notifier),
+        10.0,
+    );
 
     let report = tracker.poll_once().await.unwrap();
     assert_eq!(report.power, Some(8.5));
@@ -129,9 +88,9 @@ async fn poll_records_reading_and_alerts_below_threshold() {
     assert!(report.alert_sent);
     assert!(report.alert_reason.unwrap().contains("8.50度"));
 
-    // 请求体带 token 与房间参数。
-    let body = bodies.lock().unwrap()[0].clone();
-    assert!(body.contains("token=test-token"));
+    // 请求体带门户 token 与房间参数。
+    let body = mock.hits.lock().unwrap().bodies[0].clone();
+    assert!(body.contains("token=portal-token"));
     assert!(body.contains("roomNum=2158"));
 
     // 读数与提醒都已落库。
@@ -151,13 +110,19 @@ async fn poll_records_reading_and_alerts_below_threshold() {
 
 #[tokio::test]
 async fn no_alert_above_threshold() {
-    let (base, _) = mock_ecard(BALANCE_JSON);
+    let mock = support::mock_portal(BALANCE_JSON).await;
     let dir = tempfile::tempdir().unwrap();
     let store: Arc<dyn TaskStore> =
         Arc::new(SqliteTaskStore::open(&dir.path().join("state.db")).unwrap());
     let channel = Arc::new(MockChannel::default());
     let notifier: Arc<dyn NotifyChannel> = channel.clone();
-    let tracker = make_tracker(&store, &base, Some(notifier), 5.0);
+    let tracker = make_tracker(
+        &store,
+        &mock.base,
+        &dir.path().join("cas-session.json"),
+        Some(notifier),
+        5.0,
+    );
 
     let report = tracker.poll_once().await.unwrap();
     assert!(!report.alert_sent);
@@ -167,22 +132,22 @@ async fn no_alert_above_threshold() {
 
 #[tokio::test]
 async fn daily_report_sends_once_per_day_when_enabled() {
-    let (base, _bodies) = mock_ecard(HEALTHY_JSON);
+    let mock = support::mock_portal(HEALTHY_JSON).await;
+    let base = mock.base.clone();
     let dir = tempfile::tempdir().unwrap();
+    let session_path = dir.path().join("cas-session.json");
     let store: Arc<dyn TaskStore> =
         Arc::new(SqliteTaskStore::open(&dir.path().join("state.db")).unwrap());
     let channel = Arc::new(MockChannel::default());
     let notifier: Arc<dyn NotifyChannel> = channel.clone();
+    let mut config = support::ecard_config(&base, &session_path);
+    config.notify_target = "default".into();
+    config.daily_report = true;
     let tracker = EcardTracker::new(
         store.clone(),
-        EcardClient::with_base_url(&base),
+        EcardClient::with_base_url(format!("{base}/portal")),
         Some(notifier),
-        EcardConfig {
-            notify_target: "default".into(),
-            daily_report: true,
-            token: Some("test-token".to_owned()),
-            ..Default::default()
-        },
+        config,
     );
 
     // 首轮：健康读数也推日报。
@@ -205,27 +170,30 @@ async fn daily_report_sends_once_per_day_when_enabled() {
     );
 
     // 未开启 daily_report 时不发送。
+    let mut quiet_config = support::ecard_config(&base, &session_path);
+    quiet_config.notify_target = "default".into();
     let quiet = EcardTracker::new(
         store,
-        EcardClient::with_base_url(&base),
+        EcardClient::with_base_url(format!("{base}/portal")),
         Some(Arc::new(MockChannel::default())),
-        EcardConfig {
-            notify_target: "default".into(),
-            token: Some("test-token".to_owned()),
-            ..Default::default()
-        },
+        quiet_config,
     );
     assert!(!quiet.poll_once().await.unwrap().report_sent);
 }
 
 #[tokio::test]
 async fn rejected_response_is_an_error() {
-    let (base, _) = mock_ecard(r#"{"ret":false,"msg":"token已失效","obj":null}"#);
+    let mock = support::mock_portal(r#"{"ret":false,"msg":"token已失效","obj":null}"#).await;
     let dir = tempfile::tempdir().unwrap();
     let store: Arc<dyn TaskStore> =
         Arc::new(SqliteTaskStore::open(&dir.path().join("state.db")).unwrap());
-    let tracker = make_tracker(&store, &base, None, 10.0);
+    let tracker = make_tracker(
+        &store,
+        &mock.base,
+        &dir.path().join("cas-session.json"),
+        None,
+        10.0,
+    );
     let error = tracker.poll_once().await.unwrap_err();
     assert!(format!("{error:#}").contains("token已失效"));
 }
-use ru41_plugin_ecard::{EcardClient, EcardConfig, EcardRoom, EcardTracker};

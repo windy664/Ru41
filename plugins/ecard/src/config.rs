@@ -12,8 +12,6 @@ use crate::source::EcardRoom;
 pub struct EcardSection {
     /// ecard 平台 API 基址（如 https://ecarduser.<school>.edu.cn），学校域名只存本地。
     pub base_url: Option<String>,
-    /// ecard 平台 token（建议用环境变量 RU41_ECARD_TOKEN 注入，勿提交）。
-    pub token: Option<String>,
     /// 虚拟校园卡门户 SSO：sso 跳板基址（如 https://sso.gzus.edu.cn）。
     /// 配了 sso_base + portal_base 且能拿到 CAS 账密时，优先走门户会话。
     pub sso_base: Option<String>,
@@ -116,14 +114,9 @@ impl EcardSection {
         })
     }
 
-    /// 由 [sources.ecard] 解析出运行时配置；默认值与 RU41_ECARD_TOKEN 兜底只定义在这里。
+    /// 由 [sources.ecard] 解析出运行时配置；默认值只定义在这里。
     pub fn resolved(&self, notify_target: String) -> Result<EcardConfig> {
-        // 凭证不在配置解析阶段强制：只有要查余额的容器才需要它；
-        // 只读快照的容器没有 token 也能加载插件。
-        let token = std::env::var("RU41_ECARD_TOKEN")
-            .ok()
-            .or_else(|| self.token.clone())
-            .filter(|t| !t.trim().is_empty());
+        // 凭证不在配置解析阶段强制：只读快照的容器不需要 CAS 账密。
         let room = EcardRoom {
             impl_type: self
                 .impl_type
@@ -144,7 +137,6 @@ impl EcardSection {
         };
         Ok(EcardConfig {
             room,
-            token,
             portal: self
                 .portal_config()
                 .filter(|p| p.username.is_some() && p.password.is_some()),
@@ -167,8 +159,6 @@ impl EcardSection {
             && self.school_area_no.is_some()
             && self.building_no.is_some()
             && self.room_num.is_some()
-            && (self.token.is_some()
-                || std::env::var("RU41_ECARD_TOKEN").is_ok()
-                || self.portal_ready())
+            && self.portal_ready()
     }
 }

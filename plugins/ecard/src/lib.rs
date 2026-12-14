@@ -27,10 +27,9 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
                 .interval_secs
                 .unwrap_or(config::EcardSection::DEFAULT_INTERVAL_SECS),
             ecard.is_ready(),
-            (!ecard.is_ready())
-                .then(|| {
-                    "需 sources.ecard 房间信息，以及 token（RU41_ECARD_TOKEN）或门户 SSO（sso_base/portal_base + CAS 账密）".into()
-                }),
+            (!ecard.is_ready()).then(|| {
+                "需 sources.ecard 房间信息，以及门户 SSO（sso_base/portal_base + CAS 账密）".into()
+            }),
         )]
     },
     tracker: |config, store, name| {

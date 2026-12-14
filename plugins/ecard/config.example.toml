@@ -1,5 +1,5 @@
 # 校园卡水电监控配置模板；复制到 plugins.d/ecard/config.toml 后修改。
-# Token 不写进文件，用环境变量 RU41_ECARD_TOKEN 注入。
+# 登录走虚拟校园卡门户 SSO（复用教务 CAS），不再需要微信小程序 token。
 
 [ecard]
 base_url = "https://ecarduser.<school>.edu.cn"
@@ -13,10 +13,9 @@ interval_secs = 86400
 notify = true
 daily_report = false
 
-# 虚拟校园卡门户 SSO（可选，推荐）：复用学校 CAS，token 过期不用再抓微信小程序。
-# 不配这两项则只用 RU41_ECARD_TOKEN。
-# sso_base = "https://sso.gzus.edu.cn"
-# portal_base = "https://ecarduser.gzus.edu.cn"
+# 虚拟校园卡门户 SSO（必填）：复用学校 CAS。
+sso_base = "https://sso.gzus.edu.cn"
+portal_base = "https://ecarduser.gzus.edu.cn"
 # CAS 账密默认复用 RU41_JWXT_USERNAME / RU41_JWXT_PASSWORD；
 # 也可以单独给 RU41_ECARD_USERNAME / RU41_ECARD_PASSWORD。
 # cas_base 默认 https://cas.gzus.edu.cn/lyuapServer，RSA 公钥默认内置。

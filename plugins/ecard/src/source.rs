@@ -69,32 +69,52 @@ impl EcardClient {
     }
 
     /// 查询房间水电余额。
+    ///
+    /// 平台 WAF 会掐“频繁新建连接”的突发（实测新连接连续请求会超时），
+    /// 但同一条 keep-alive 连接可以稳定高频。reqwest 默认复用连接，所以这里
+    /// 只在 **连接层失败** 时退避重试；`ret:false` 这类业务拒绝直接交给上层刷新会话。
     pub async fn get_balance(&self, room: &EcardRoom, token: &str) -> Result<EcardBalance> {
-        let response: EcardResponse = self
-            .http
-            .post(format!("{}/powerfee/getBalance", self.base_url))
-            .form(&[
-                ("implType", room.impl_type.as_str()),
-                ("schoolAreaNo", room.school_area_no.as_str()),
-                ("buildingNo", room.building_no.as_str()),
-                ("roomNum", room.room_num.as_str()),
-                ("from", "wxminiprogram"),
-                ("token", token),
-            ])
-            .send()
-            .await
-            .context("ecard getBalance request failed")?
-            .json()
-            .await
-            .context("ecard getBalance returned invalid json")?;
-        if !response.ret {
-            // token 过期也走这里，上层据此提示重新抓包。
-            bail!(
-                "ecard getBalance rejected: {}",
-                response.msg.as_deref().unwrap_or("unknown")
-            );
+        const ATTEMPTS: usize = 3;
+        for attempt in 0..ATTEMPTS {
+            let sent = self
+                .http
+                .post(format!("{}/powerfee/getBalance", self.base_url))
+                .form(&[
+                    ("implType", room.impl_type.as_str()),
+                    ("schoolAreaNo", room.school_area_no.as_str()),
+                    ("buildingNo", room.building_no.as_str()),
+                    ("roomNum", room.room_num.as_str()),
+                    ("from", ""),
+                    ("token", token),
+                ])
+                .send()
+                .await;
+            let response = match sent {
+                Ok(response) => response,
+                Err(error)
+                    if attempt + 1 < ATTEMPTS && (error.is_connect() || error.is_timeout()) =>
+                {
+                    let wait = 500u64 << attempt;
+                    eprintln!("[ecard] getBalance 连接失败，{}ms 后重试（{error}）", wait);
+                    tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                    continue;
+                }
+                Err(error) => return Err(error).context("ecard getBalance request failed"),
+            };
+            let response: EcardResponse = response
+                .json()
+                .await
+                .context("ecard getBalance returned invalid json")?;
+            if !response.ret {
+                // 会话过期/平台拒绝也走这里，上层据此刷新门户会话。
+                bail!(
+                    "ecard getBalance rejected: {}",
+                    response.msg.as_deref().unwrap_or("unknown")
+                );
+            }
+            return response.obj.context("ecard getBalance missing obj");
         }
-        response.obj.context("ecard getBalance missing obj")
+        bail!("ecard getBalance 连接连续失败（{ATTEMPTS} 次）")
     }
 }
 
