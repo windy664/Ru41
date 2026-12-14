@@ -41,3 +41,34 @@ QQ 提供两个入口：`/水电` 立即返回最近一次读数；自然语言�
 - token 有效期未实测（抓包当天有效）；过期表现为查询返回非 ret:true 或跳转登录，届时需重新抓包（mitmproxy + PC 微信手动代理，全流程约 5 分钟）。
 - 充值下单接口（`/user/account/chargePay` 等）已定位但未分析；首版只做只读监控，不做自动充值。
 - 抓包路径备忘：mitmdump（127.0.0.1:8080）+ PC 微信设置手动代理 + 打开小程序点水费页；CA 已装入用户 NSS DB（`~/.pki/nssdb`，certutil 免 root）。
+
+## 虚拟校园卡门户 SSO（2026-12-14 实测）
+
+除了小程序长效 token，还可以复用学校 CAS 直接建立「虚拟校园卡门户」会话：
+
+```text
+CAS TGT → ST(service = https://sso.gzus.edu.cn/login?redirectUrl=BASE64<ecarduser/index/>&t=12)
+  → GET service&ticket=ST
+  → 302 https://ecarduser.gzus.edu.cn/index/?token=node0...
+```
+
+- service 必须是**单斜杠** `/login`、不能带尾随 `&`；浏览器里看到的 `//login`
+  在纯 HTTP 下会超时（2026-12-14 实测），单斜杠反而能被 CAS 受理。
+- 门户 token 与小程序 token 等价：`/powerfee/getBalance` 用的是同一个接口；
+  门户页 `/powerfee/index` 还提供 `showDailyDetails` / `toDailyDetails`（水/电日用量）。
+- 门户会话只解决「token 过期要人工抓包」，**不解决 WAF 频率问题**：实测新连接
+  连续突发会超时，而同一 keep-alive 连接连发 6 次 6/6 成功（80-110ms）。
+  高频采集的关键是常驻进程 + 连接复用 + 连接超时重试，不是换登录方式。
+
+配置（`plugins.d/ecard/config.toml`）：
+
+```toml
+[ecard]
+sso_base = "https://sso.gzus.edu.cn"
+portal_base = "https://ecarduser.gzus.edu.cn"
+# CAS 账密默认复用 RU41_JWXT_USERNAME / RU41_JWXT_PASSWORD
+sso_session_path = "/data/.ru41/ecard/cas-session.json"
+```
+
+不配 `sso_base` / `portal_base` 时保持原来的 `RU41_ECARD_TOKEN` 模式；
+配了则优先走门户会话，失败会回落到 token。

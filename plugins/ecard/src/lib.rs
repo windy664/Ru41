@@ -1,9 +1,11 @@
 pub mod config;
+pub mod portal;
 pub mod qq_command;
 pub mod service;
 pub mod source;
 
 pub use config::EcardSection;
+pub use portal::{PortalConfig, PortalSession};
 pub use qq_command::EcardQqCommand;
 pub use service::{EcardConfig, EcardReport, EcardTracker};
 pub use source::{EcardBalance, EcardClient, EcardRoom};
@@ -26,7 +28,9 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
                 .unwrap_or(config::EcardSection::DEFAULT_INTERVAL_SECS),
             ecard.is_ready(),
             (!ecard.is_ready())
-                .then(|| "需 sources.ecard 房间信息及 token（或 RU41_ECARD_TOKEN）".into()),
+                .then(|| {
+                    "需 sources.ecard 房间信息，以及 token（RU41_ECARD_TOKEN）或门户 SSO（sso_base/portal_base + CAS 账密）".into()
+                }),
         )]
     },
     tracker: |config, store, name| {

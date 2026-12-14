@@ -1,9 +1,10 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use ru41::{ports::channel::NotifyChannel, ports::storage::TaskStore};
 use serde::Serialize;
 use std::sync::Arc;
 
-use crate::source::{EcardClient, EcardRoom};
+use crate::portal::{PortalConfig, PortalSession};
+use crate::source::{EcardBalance, EcardClient, EcardRoom};
 
 /// 水电监控配置（对应配置文件的 [sources.ecard]）。
 #[derive(Debug, Clone)]
@@ -11,6 +12,8 @@ pub struct EcardConfig {
     pub room: EcardRoom,
     /// 查询 token；None = 本容器不查余额（只读快照）。
     pub token: Option<String>,
+    /// 虚拟校园卡门户 SSO；有值时优先走会话 token。
+    pub portal: Option<PortalConfig>,
     /// 电量低余额阈值（度）。
     pub power_threshold: f64,
     /// 水量低余额阈值（吨）。
@@ -28,6 +31,7 @@ impl Default for EcardConfig {
         Self {
             room: crate::source::EcardRoom::default(),
             token: None,
+            portal: None,
             power_threshold: 10.0,
             water_threshold: 1.0,
             interval_secs: 86_400,
@@ -58,6 +62,7 @@ pub struct EcardTracker {
     client: EcardClient,
     notifier: Option<Arc<dyn NotifyChannel>>,
     config: EcardConfig,
+    portal: Option<PortalSession>,
 }
 
 impl EcardTracker {
@@ -67,21 +72,44 @@ impl EcardTracker {
         notifier: Option<Arc<dyn NotifyChannel>>,
         config: EcardConfig,
     ) -> Self {
+        let portal = config.portal.as_ref().map(PortalSession::new);
         Self {
             store,
             client,
             notifier,
             config,
+            portal,
         }
     }
 
+    /// 取余额：门户会话优先，失效时刷新一次；再不行回落到小程序 token。
+    async fn fetch_balance(&self) -> Result<EcardBalance> {
+        let mut portal_error: Option<anyhow::Error> = None;
+        if let Some(portal) = &self.portal {
+            // 先用已有会话 token；失败再走一次 SSO 刷新。
+            if let Ok(token) = portal.token().await
+                && let Ok(balance) = self.client.get_balance(&self.config.room, &token).await
+            {
+                return Ok(balance);
+            }
+            match portal.refresh().await {
+                Ok(token) => match self.client.get_balance(&self.config.room, &token).await {
+                    Ok(balance) => return Ok(balance),
+                    Err(error) => portal_error = Some(error),
+                },
+                Err(error) => portal_error = Some(error),
+            }
+        }
+        if let Some(token) = self.config.token.as_deref() {
+            return self.client.get_balance(&self.config.room, token).await;
+        }
+        Err(portal_error.unwrap_or_else(|| {
+            anyhow::anyhow!("ecard token/portal required: RU41_ECARD_TOKEN 或门户 SSO 配置")
+        }))
+    }
+
     pub async fn poll_once(&self) -> Result<EcardReport> {
-        let token = self
-            .config
-            .token
-            .as_deref()
-            .context("ecard token required: RU41_ECARD_TOKEN or sources.ecard.token")?;
-        let balance = self.client.get_balance(&self.config.room, token).await?;
+        let balance = self.fetch_balance().await?;
         let now = ru41::util::now();
         let today = ru41::util::today_utc(now);
         let power = balance.power_value();
