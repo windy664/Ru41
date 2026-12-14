@@ -325,11 +325,26 @@ async fn cas_login_then_session_reuse_and_timetable() {
     assert_eq!(meetings[0].weeks, (1..=16).collect::<Vec<_>>());
     assert_eq!(meetings[1].xqm, "3");
 
-    // 新客户端实例（新 cookie jar）复用持久化 TGT：不再触发账密登录 POST
-    let client2 = make_client(&format!("http://{addr}"), session_path);
+    // 新客户端实例（新 jar）会回灌持久化 cookie：会话仍有效 → 不再登录、也不用换 ST
+    let client2 = make_client(&format!("http://{addr}"), session_path.clone());
     client2.ensure_session().await.unwrap();
     assert_eq!(*state.login_hits.lock().unwrap(), 2);
-    assert_eq!(*state.st_hits.lock().unwrap(), 2);
+    assert_eq!(
+        *state.st_hits.lock().unwrap(),
+        1,
+        "cookie 会话有效，不必换 ST"
+    );
+
+    // 只剩 TGT（cookie 被清掉）时仍能免验证码换 ST
+    std::fs::write(
+        &session_path,
+        json!({"cas_tgt": "TGT-test", "cookies": []}).to_string(),
+    )
+    .unwrap();
+    let client3 = make_client(&format!("http://{addr}"), session_path);
+    client3.ensure_session().await.unwrap();
+    assert_eq!(*state.login_hits.lock().unwrap(), 2, "TGT 有效，不触发账密");
+    assert_eq!(*state.st_hits.lock().unwrap(), 2, "TGT 换了一次新 ST");
 }
 
 #[tokio::test]

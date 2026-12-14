@@ -245,13 +245,14 @@ fn build_http(
     jar: &Arc<CasJar>,
     hosts: &[(&str, u16)],
 ) -> reqwest::Client {
-    let mut builder = ru41::util::http_client_builder()
-        .user_agent(user_agent)
-        .cookie_provider(jar.clone());
-    for o in ru41::util::dns_fallback_overrides(hosts) {
-        builder = builder.resolve(&o.host, o.addr);
-    }
-    builder.build().expect("reqwest client build")
+    ru41::util::with_dns_fallback(
+        ru41::util::http_client_builder()
+            .user_agent(user_agent)
+            .cookie_provider(jar.clone()),
+        hosts,
+    )
+    .build()
+    .expect("reqwest client build")
 }
 
 /// 调试用：不跟随重定向的客户端（手动逐跳检查 SSO 响应）。
@@ -260,25 +261,27 @@ fn build_http_noredir(
     jar: &Arc<CasJar>,
     hosts: &[(&str, u16)],
 ) -> reqwest::Client {
-    let mut builder = ru41::util::http_client_builder()
-        .user_agent(user_agent)
-        .cookie_provider(jar.clone())
-        .redirect(reqwest::redirect::Policy::none());
-    for o in ru41::util::dns_fallback_overrides(hosts) {
-        builder = builder.resolve(&o.host, o.addr);
-    }
-    builder.build().expect("reqwest client build")
+    ru41::util::with_dns_fallback(
+        ru41::util::http_client_builder()
+            .user_agent(user_agent)
+            .cookie_provider(jar.clone())
+            .redirect(reqwest::redirect::Policy::none()),
+        hosts,
+    )
+    .build()
+    .expect("reqwest client build")
 }
 
 /// find 公开检索专用客户端：不带 cookie jar（带 oga SESSION 会被当登录态 → 401）。
 fn build_http_public(hosts: &[(&str, u16)]) -> reqwest::Client {
-    let mut builder = ru41::util::http_client_builder().user_agent(
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
-    );
-    for o in ru41::util::dns_fallback_overrides(hosts) {
-        builder = builder.resolve(&o.host, o.addr);
-    }
-    builder.build().expect("reqwest client build")
+    ru41::util::with_dns_fallback(
+        ru41::util::http_client_builder().user_agent(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+        ),
+        hosts,
+    )
+    .build()
+    .expect("reqwest client build")
 }
 
 /// 追书单条：馆藏到货跟踪（持久化在 session 目录下的 watch.json）。

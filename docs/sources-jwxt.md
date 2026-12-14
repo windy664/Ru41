@@ -89,7 +89,11 @@ semester_start = "2026-09-07"   # 学期第一周周一；周次推算与明日�
 ru41 jwxt login [--captcha <答案>]   # 人工兜底（正常不需要；poll/run 自动登录）
 ru41 jwxt poll                       # 拉一轮：变更检测 + 到点推明日课表（cron 友好）
 ru41 jwxt run                        # 常驻，按 interval_secs 轮询（schedule 可见）
+ru41 jwxt solve-captcha <png>        # 人工排障：离线解一张算术验证码
 ```
+
+> `solve-captcha` 只保留给人工排查；sidecar 的浏览器兜底已直接依赖
+> `crates/cas-captcha`，不再绕回 jwxt 命令。
 
 ## 消息格式
 
@@ -124,5 +128,5 @@ ru41 jwxt run                        # 常驻，按 interval_secs 轮询（sched
 
 `tests/jwxt_sources.rs`：本地 axum mock 全链路（CAS REST 登录表单校验、
 TGT 复用、课表解析、未登录 302 判定、变更 diff、每日去重、失效提醒去重、
-TOML 未知字段拒绝）；`src/modules/jwxt/source.rs` 单测含与校方前端 JS
+TOML 未知字段拒绝）；`plugins/jwxt/src/source.rs` 单测含与校方前端 JS
 逐字节对照的 RSA 加密向量。不访问真实教务。

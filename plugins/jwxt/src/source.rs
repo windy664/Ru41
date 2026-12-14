@@ -19,16 +19,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 /// 统一构建教务 HTTP 客户端：UA/超时/cookie jar + DNS 兜底覆盖
-/// （系统解析失败的 host 走公共 DoH 直连，见 [`ru41::util::dns_fallback_overrides`]）。
+/// （系统解析失败的 host 走公共 DoH 直连，见 [`ru41::util::with_dns_fallback`]）。
 fn build_http(user_agent: &str, jar: &Arc<CasJar>, hosts: &[String]) -> reqwest::Client {
-    let mut builder = ru41::util::http_client_builder()
-        .user_agent(user_agent)
-        .cookie_provider(jar.clone());
     let pairs: Vec<(&str, u16)> = hosts.iter().map(|h| (h.as_str(), 443u16)).collect();
-    for o in ru41::util::dns_fallback_overrides(&pairs) {
-        builder = builder.resolve(&o.host, o.addr);
-    }
-    builder.build().expect("reqwest client build")
+    ru41::util::with_dns_fallback(
+        ru41::util::http_client_builder()
+            .user_agent(user_agent)
+            .cookie_provider(jar.clone()),
+        &pairs,
+    )
+    .build()
+    .expect("reqwest client build")
 }
 /// 教务侧验票入口（联奕签发的 service）。
 pub const SSO_PATH: &str = "/sso/lyiotlogin";
@@ -219,7 +220,10 @@ impl JwxtClient {
     /// 教务会话是否有效（课表接口返回 JSON 而非跳登录页）。
     /// 探测用的学期参数不影响判定：任何会话下该接口都返回 JSON（可能空表）。
     async fn session_valid(&self) -> bool {
-        matches!(self.timetable_raw("2026", "3").await, Ok(Some(_)))
+        // 只看接口是否返回 JSON（空表也算登录），但学期参数必须合法；
+        // 用当前学期推断，别把探测钉死在某一年。
+        let (xnm, xqm) = ru41::domain::timetable::infer_term(chrono::Local::now().date_naive());
+        matches!(self.timetable_raw(&xnm, &xqm).await, Ok(Some(_)))
     }
 
     /// 课表原始响应；会话有效时返回 Some(JSON 文本)，被踢回登录页返回 None。
@@ -387,7 +391,8 @@ pub fn parse_weeks(text: &str) -> Vec<u32> {
 pub use ru41::adapters::cas::ohdave_encrypt;
 
 /// 校方 CAS 前端配置的 RSA 公钥（与浏览器内 JS 同源，密文可被服务端解密）。
-pub const CAS_TEST_MODULUS: &str = "00b5eeb166e069920e80bebd1fea4829d3d1f3216f2aabe79b6c47a3c18dcee5fd22c2e7ac519cab59198ece036dcf289ea8201e2a0b9ded307f8fb704136eaeb670286f5ad44e691005ba9ea5af04ada5367cd724b5a26fdb5120cc95b6431604bd219c6b7d83a6f8f24b43918ea988a76f93c333aa5a20991493d4eb1117e7b1";
+/// 测试向量沿用生产公钥；换密钥时只改核心 `GZUS_CAS_MODULUS`。
+pub const CAS_TEST_MODULUS: &str = ru41::adapters::cas::GZUS_CAS_MODULUS;
 
 #[cfg(test)]
 mod tests {

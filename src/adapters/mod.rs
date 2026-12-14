@@ -3,6 +3,8 @@ pub mod agent;
 /// 跨模块通用的外部信息来源协议（当前为 RSS/Atom feed）。
 pub mod cas;
 pub mod cas_login;
+/// 通用 cookie jar（联奕 CAS / 图书馆 / 学习通共用）。
+pub mod cookie_jar;
 /// 数据库适配器：TaskStore 的各类后端实现。
 pub mod database;
 /// Embedding 适配器：ports::embedding::Embedder 的实现（本地 fastembed）。

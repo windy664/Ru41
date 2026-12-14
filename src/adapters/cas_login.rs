@@ -15,13 +15,14 @@
 
 use anyhow::{Context, Result, bail};
 use base64::Engine as _;
-use reqwest::cookie::CookieStore;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 pub use super::cas::{ohdave_encrypt, solve};
+/// CAS 沿用的 cookie jar 就是通用实现；保留旧名，jwxt/智慧树的导入不用改。
+pub use super::cookie_jar::SimpleJar as CasJar;
 
 /// CAS 票据端点。
 pub const TICKETS_PATH: &str = "/v1/tickets";
@@ -29,95 +30,6 @@ pub const TICKETS_PATH: &str = "/v1/tickets";
 pub const KAPTCHA_PATH: &str = "/kaptcha";
 /// 浏览器 UA（校园中间件对非浏览器 UA 敏感）。
 pub const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
-
-/// 最小 cookie 存储：按 (域, 名) 存值，可快照 / 回灌。
-#[derive(Default)]
-pub struct CasJar {
-    cookies: Mutex<BTreeMap<(String, String), String>>,
-}
-
-impl CasJar {
-    fn host_matches(domain: &str, host: &str) -> bool {
-        host == domain || host.ends_with(&format!(".{domain}"))
-    }
-
-    /// 全部 cookie（域, 名, 值），按 (域, 名) 升序。
-    pub fn snapshot(&self) -> Vec<(String, String, String)> {
-        self.cookies
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|((domain, name), value)| (domain.clone(), name.clone(), value.clone()))
-            .collect()
-    }
-
-    /// 同名取第一个非空值（跨域同名以先种下的为准，与浏览器一致）。
-    pub fn merged(&self) -> BTreeMap<String, String> {
-        let mut out: BTreeMap<String, String> = BTreeMap::new();
-        for (_, name, value) in self.snapshot() {
-            if value.is_empty() {
-                continue;
-            }
-            out.entry(name).or_insert(value);
-        }
-        out
-    }
-
-    /// 把快照回灌进 jar（会话文件恢复）。
-    pub fn restore(&self, cookies: &[(String, String, String)]) {
-        let mut jar = self.cookies.lock().unwrap();
-        for (domain, name, value) in cookies {
-            jar.insert((domain.clone(), name.clone()), value.clone());
-        }
-    }
-}
-
-impl CookieStore for CasJar {
-    fn set_cookies(
-        &self,
-        cookie_headers: &mut dyn Iterator<Item = &reqwest::header::HeaderValue>,
-        url: &url::Url,
-    ) {
-        let host = url.host_str().unwrap_or_default().to_owned();
-        let mut jar = self.cookies.lock().unwrap();
-        for raw in cookie_headers {
-            let Ok(text) = raw.to_str() else { continue };
-            let mut parts = text.split(';');
-            let Some(kv) = parts.next() else { continue };
-            let Some((name, value)) = kv.split_once('=') else {
-                continue;
-            };
-            let name = name.trim();
-            if name.is_empty() {
-                continue;
-            }
-            let domain = parts
-                .filter_map(|attr| {
-                    let attr = attr.trim();
-                    attr.strip_prefix("domain=")
-                        .or_else(|| attr.strip_prefix("Domain="))
-                })
-                .map(|d| d.trim_start_matches('.').to_owned())
-                .next()
-                .unwrap_or(host.clone());
-            jar.insert((domain, name.to_owned()), value.trim().to_owned());
-        }
-    }
-
-    fn cookies(&self, url: &url::Url) -> Option<reqwest::header::HeaderValue> {
-        let host = url.host_str().unwrap_or_default();
-        let jar = self.cookies.lock().unwrap();
-        let pairs: Vec<String> = jar
-            .iter()
-            .filter(|((domain, _), value)| Self::host_matches(domain, host) && !value.is_empty())
-            .map(|((_, name), value)| format!("{name}={value}"))
-            .collect();
-        if pairs.is_empty() {
-            return None;
-        }
-        reqwest::header::HeaderValue::from_str(&pairs.join("; ")).ok()
-    }
-}
 
 /// 持久化会话：CAS TGT + cookie 快照 + 待提交答案的验证码 uid。
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -189,14 +101,14 @@ impl CasClient {
         hosts.retain(|h| !h.is_empty());
         hosts.sort();
         hosts.dedup();
-        let mut builder = crate::util::http_client_builder()
-            .user_agent(BROWSER_UA)
-            .cookie_provider(jar.clone())
-            .redirect(reqwest::redirect::Policy::limited(12));
         let pairs: Vec<(&str, u16)> = hosts.iter().map(|h| (h.as_str(), 443u16)).collect();
-        for over in crate::util::dns_fallback_overrides(&pairs) {
-            builder = builder.resolve(&over.host, over.addr);
-        }
+        let builder = crate::util::with_dns_fallback(
+            crate::util::http_client_builder()
+                .user_agent(BROWSER_UA)
+                .cookie_provider(jar.clone())
+                .redirect(reqwest::redirect::Policy::limited(12)),
+            &pairs,
+        );
         let http = builder.build().expect("reqwest client build");
         let client = Self { jar, http, cfg };
         client.restore_session();
@@ -586,6 +498,7 @@ pub fn storage_state_map(path: &Path) -> BTreeMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reqwest::cookie::CookieStore;
 
     #[test]
     fn jar_snapshot_restore_roundtrip() {

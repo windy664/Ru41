@@ -13,11 +13,14 @@
 //! 这个 crate 只有 png + num-bigint，musl 静态编也很轻。
 
 mod templates;
+pub mod zhihuishu;
 
 use num_bigint::BigUint;
 use num_traits::{Num, Zero};
 pub use templates::GLYPH_TEMPLATES;
 
+/// 学校统一身份认证主机名（浏览器兜底的 DoH / host-resolver-rules 要它）。
+pub const GZUS_CAS_HOST: &str = "cas.gzus.edu.cn";
 /// 学校统一身份认证（联奕 lyuapServer）基址。教务与智慧树共用同一台 CAS，
 /// 各附属不要再各抄一份。
 pub const GZUS_CAS_BASE: &str = "https://cas.gzus.edu.cn/lyuapServer";

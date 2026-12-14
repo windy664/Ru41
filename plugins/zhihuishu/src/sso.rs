@@ -13,18 +13,19 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use ru41::adapters::cas::zhihuishu::{GOLOGIN, SSO_LOGIN};
 use ru41::adapters::cas_login::{
     CasClient, CasConfig, storage_state_entries, storage_state_map, truncate,
 };
 
-/// 智慧树注册到学校 CAS 的 service（2026-12-12 用浏览器实测抓到的真实值）：
+/// 智慧树注册到学校 CAS 的 service（定义在共享 crate，浏览器兜底也用同一份）。
 /// CAS 验票 → zhsoc 回调 → polymas oauth ssoLogin → gologin，链上把 ai-poly 种下来。
 /// ⚠️ 不能拿 gologin 直接当 service（CAS 会回 NOREGISTER：该应用未给此用户开通）。
-pub const ZHS_SERVICE: &str = "https://zhsoc.zhihuishu.com/api/callback?source=gzus&platformType=1&targetUrl=https%3A%2F%2Fcloudapi.polymas.com%2Foauth%2Flogin%2FssoLogin%3Fredirect%3Dhttps%253A%252F%252Fonlineservice-api.zhihuishu.com%252Fgateway%252Ff%252Fv1%252Flogin%252Fgologin";
+pub const ZHS_SERVICE: &str = ru41::adapters::cas::zhihuishu::CALLBACK_SERVICE;
 /// 机构登录的真正起点（2026-12-12 抓包确认）：浏览器点「机构登录」先打这个接口，
 /// 由它种下本次授权所需的会话/状态，再 302 到 CAS。
 /// 直接拿 callback 当 service 时票据能被受理、但网页会话建立不起来（passport 停在登录页）。
-const AUTHORIZE: &str = "https://zhsoc.zhihuishu.com/api/authorize?source=gzus&targetUrl=";
+const AUTHORIZE: &str = ru41::adapters::cas::zhihuishu::AUTHORIZE_PREFIX;
 
 /// 验活接口：polymas 当前用户详情，code == 200 才算登录态有效。
 const POLYMAS_API: &str = "https://cloudapi.polymas.com/user/user/v2/get-current-user-detail";
@@ -380,12 +381,7 @@ pub async fn ensure(cfg: &SsoConfig, force: bool) -> Result<Outcome> {
     let mut notes: Vec<String> = Vec::new();
 
     // 0) 走机构登录的起点接口：授权状态与会话 cookie 由它种下
-    let target = format!(
-        "https://cloudapi.polymas.com/oauth/login/ssoLogin?redirect={}",
-        percent_encode(&format!(
-            "https://onlineservice-api.zhihuishu.com/gateway/f/v1/login/gologin"
-        ))
-    );
+    let target = format!("{SSO_LOGIN}?redirect={}", percent_encode(GOLOGIN));
     let authorize = format!("{AUTHORIZE}{}", percent_encode(&target));
     match cas.get_text(&authorize).await {
         Ok((landed, _)) => notes.push(format!("机构登录起点 → {}", truncate(&landed, 80))),

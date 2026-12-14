@@ -82,6 +82,20 @@ pub fn dns_fallback_overrides(hosts: &[(&str, u16)]) -> Vec<DnsOverride> {
         .collect()
 }
 
+/// 把 DoH 兜底注入 [`reqwest::ClientBuilder`]。
+///
+/// 调用方只关心 UA / cookie / redirect，不必每处再抄一遍 resolve 循环；
+/// 这样「哪些域要走兜底」只由各自的 host 列表决定，策略只有一份。
+pub fn with_dns_fallback(
+    mut builder: reqwest::ClientBuilder,
+    hosts: &[(&str, u16)],
+) -> reqwest::ClientBuilder {
+    for over in dns_fallback_overrides(hosts) {
+        builder = builder.resolve(&over.host, over.addr);
+    }
+    builder
+}
+
 fn system_lookup(host: &str, port: u16) -> Option<std::net::SocketAddr> {
     (host, port).to_socket_addrs().ok()?.next()
 }

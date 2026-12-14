@@ -10,10 +10,9 @@ use super::parse::{
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use cbc::cipher::{BlockEncryptMut, KeyIvInit};
+use ru41::adapters::cookie_jar::SimpleJar as CookieJar;
 use serde::Deserialize;
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
 
 const LOGIN_PATH: &str = "/fanyalogin";
 const ACCOUNT_PATH: &str = "/mooc/accountManage";
@@ -60,66 +59,6 @@ struct ActivityListResponse {
 struct ActivityData {
     #[serde(default)]
     active_list: Vec<ChaoxingActivity>,
-}
-
-/// 最小 cookie 存储：仅按 (域名后缀, 名字) 存值，够学习通这些接口用，
-/// 可序列化持久化，避免每轮轮询都走账密登录。
-#[derive(Default)]
-struct CookieJar {
-    cookies: Mutex<HashMap<(String, String), String>>,
-}
-
-impl CookieJar {
-    fn host_matches(domain: &str, host: &str) -> bool {
-        host == domain || host.ends_with(&format!(".{domain}"))
-    }
-}
-
-impl reqwest::cookie::CookieStore for CookieJar {
-    fn set_cookies(
-        &self,
-        cookie_headers: &mut dyn Iterator<Item = &reqwest::header::HeaderValue>,
-        url: &url::Url,
-    ) {
-        let host = url.host_str().unwrap_or_default().to_owned();
-        let mut jar = self.cookies.lock().unwrap();
-        for raw in cookie_headers {
-            let Ok(text) = raw.to_str() else { continue };
-            let mut parts = text.split(';');
-            let Some(kv) = parts.next() else { continue };
-            let Some((name, value)) = kv.split_once('=') else {
-                continue;
-            };
-            let name = name.trim();
-            if name.is_empty() {
-                continue;
-            }
-            let domain = parts
-                .filter_map(|attr| {
-                    let attr = attr.trim();
-                    attr.strip_prefix("domain=")
-                        .or_else(|| attr.strip_prefix("Domain="))
-                })
-                .map(|d| d.trim_start_matches('.').to_owned())
-                .next()
-                .unwrap_or(host.clone());
-            jar.insert((domain, name.to_owned()), value.trim().to_owned());
-        }
-    }
-
-    fn cookies(&self, url: &url::Url) -> Option<reqwest::header::HeaderValue> {
-        let host = url.host_str().unwrap_or_default();
-        let jar = self.cookies.lock().unwrap();
-        let pairs: Vec<String> = jar
-            .iter()
-            .filter(|((domain, _), value)| Self::host_matches(domain, host) && !value.is_empty())
-            .map(|((_, name), value)| format!("{name}={value}"))
-            .collect();
-        if pairs.is_empty() {
-            return None;
-        }
-        reqwest::header::HeaderValue::from_str(&pairs.join("; ")).ok()
-    }
 }
 
 /// cookie 的 JSON 持久化格式。
@@ -254,24 +193,25 @@ impl ChaoxingClient {
         let Ok(list) = serde_json::from_str::<Vec<PersistedCookie>>(&raw) else {
             return false;
         };
-        let mut jar = self.jar.cookies.lock().unwrap();
-        for c in list {
-            jar.insert((c.domain, c.name), c.value);
-        }
-        !jar.is_empty()
+        let entries: Vec<(String, String, String)> = list
+            .into_iter()
+            .map(|c| (c.domain, c.name, c.value))
+            .collect();
+        self.jar.restore(&entries);
+        !entries.is_empty()
     }
 
     fn save_cookies(&self) -> Result<()> {
-        let jar = self.jar.cookies.lock().unwrap();
-        let list: Vec<PersistedCookie> = jar
-            .iter()
-            .map(|((domain, name), value)| PersistedCookie {
-                domain: domain.clone(),
-                name: name.clone(),
-                value: value.clone(),
+        let list: Vec<PersistedCookie> = self
+            .jar
+            .snapshot()
+            .into_iter()
+            .map(|(domain, name, value)| PersistedCookie {
+                domain,
+                name,
+                value,
             })
             .collect();
-        drop(jar);
         if let Some(parent) = self.cookie_path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("创建目录失败: {}", parent.display()))?;
@@ -402,10 +342,7 @@ impl ChaoxingClient {
 
     /// 取 cookie 值（fid / _uid 之类）。
     fn cookie(&self, name: &str) -> Option<String> {
-        let jar = self.jar.cookies.lock().unwrap();
-        jar.iter()
-            .find(|((_, key), value)| key == name && !value.is_empty())
-            .map(|(_, value)| value.clone())
+        self.jar.get(name)
     }
 
     pub fn uid(&self) -> Result<String> {

@@ -73,6 +73,7 @@ rt:true 且 passport 302 到 ssoLogin。所以「它其实一直有效，只是�
 |---|---|---|
 | CAS 客户端（通用） | src/adapters/cas_login.rs | 验证码取图/求解、Ohdave RSA、/v1/tickets、换 ST、票据受理、TGT 持久化 |
 | CAS 常量 | src/adapters/cas.rs | GZUS_CAS_BASE / MODULUS / EXPONENT（教务与智慧树共用一份） |
+| 智慧树入口常量 | crates/cas-captcha/src/zhihuishu.rs | SSO_LOGIN / GOLOGIN / AUTHORIZE_PREFIX / CALLBACK_SERVICE（HTTP 与浏览器两条链共用） |
 | 智慧树 service + 验活 | plugins/zhihuishu/src/sso.rs | ZHS_SERVICE、wxTransit 规则、polymas 验活、写回 cookies.json |
 | 调度 / CLI | plugins/zhihuishu/src/lib.rs | zhihuishu-login job（默认 30 分钟）、ru41 zhihuishu login [--force] |
 

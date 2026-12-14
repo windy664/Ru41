@@ -160,8 +160,8 @@ fn jwxt_cli(
 > {
     use anyhow::Context as _;
     enum Job {
-        Classes(crate::JwxtSection, String),
-        Login(crate::JwxtTracker, Option<String>),
+        Classes(Box<crate::JwxtSection>, String),
+        Login(Box<crate::JwxtTracker>, Option<String>),
         SolveCaptcha(String),
         Courses(crate::courses::CourseSyncService),
     }
@@ -180,7 +180,7 @@ fn jwxt_cli(
                 )))
             }
             Some("classes") => Ok(Job::Classes(
-                config.sources.get::<crate::JwxtSection>("jwxt")?,
+                Box::new(config.sources.get::<crate::JwxtSection>("jwxt")?),
                 args.get(1).cloned().unwrap_or_else(|| "today".into()),
             )),
             Some("solve-captcha") => Ok(Job::SolveCaptcha(
@@ -203,7 +203,10 @@ fn jwxt_cli(
                         other => anyhow::bail!("未知参数 {other}（支持 --captcha）"),
                     }
                 }
-                Ok(Job::Login(build_tracker(config, store.clone())?, captcha))
+                Ok(Job::Login(
+                    Box::new(build_tracker(config, store.clone())?),
+                    captcha,
+                ))
             }
             _ => anyhow::bail!(
                 "用法: ru41 jwxt classes [today|tomorrow|week|YYYY-MM-DD] | login [--captcha x] | solve-captcha <png> | courses"

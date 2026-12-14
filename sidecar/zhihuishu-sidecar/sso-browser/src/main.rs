@@ -12,6 +12,8 @@
 //! ⚠️ 容器 DNS 不认 cas.gzus.edu.cn ⇒ DoH 取 IP + --host-resolver-rules 钉住。
 
 use anyhow::{Context, Result};
+use cas_captcha::zhihuishu::{AUTHORIZE_PREFIX, GOLOGIN as ENTRY_SERVICE, SSO_LOGIN};
+use cas_captcha::GZUS_CAS_HOST as CAS_HOST;
 use chromiumoxide::browser::Browser;
 use chromiumoxide::cdp::browser_protocol::network::CookieParam;
 use chromiumoxide::Page;
@@ -21,8 +23,6 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SCHOOL_DEFAULT: &str = "广州软件学院";
-const ENTRY_SERVICE: &str = "https://onlineservice-api.zhihuishu.com/gateway/f/v1/login/gologin";
-const CAS_HOST: &str = "cas.gzus.edu.cn";
 const CAPTCHA_TRIES: usize = 6;
 
 fn env_or(key: &str, default: &str) -> String {
@@ -533,14 +533,8 @@ async fn main() -> Result<()> {
     // 入口直连「机构登录」的真正起点：点 UI 时命中的元素不稳（2026-12-13 实测
     // 点文字会走到另一条 service，落成 polymas chooseOrgan 半登录态），
     // 这里直接用浏览器那次点击产生的 authorize URL，链条才与它一致。
-    let target = format!(
-        "https://cloudapi.polymas.com/oauth/login/ssoLogin?redirect={}",
-        percent_encode(ENTRY_SERVICE)
-    );
-    let authorize = format!(
-        "https://zhsoc.zhihuishu.com/api/authorize?source=gzus&targetUrl={}",
-        percent_encode(&target)
-    );
+    let target = format!("{SSO_LOGIN}?redirect={}", percent_encode(ENTRY_SERVICE));
+    let authorize = format!("{AUTHORIZE_PREFIX}{}", percent_encode(&target));
     page.goto(&authorize).await?;
     tokio::time::sleep(Duration::from_secs(3)).await;
 
@@ -746,7 +740,7 @@ async fn main() -> Result<()> {
         // 所以这里也要走一遍，让 passport 域的 cookie 被种下。
         "https://passport.zhihuishu.com/login",
     ] {
-        if let Ok(_) = page.goto(target).await {
+        if page.goto(target).await.is_ok() {
             tokio::time::sleep(Duration::from_secs(5)).await;
             absorb(&mut seen, &page.get_cookies().await?);
             eprintln!(
@@ -812,7 +806,7 @@ async fn export_and_exit(
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
     }
-    std::fs::rename(&tmp, &cookies_path)?;
+    std::fs::rename(&tmp, cookies_path)?;
 
     println!(
         "{}",
