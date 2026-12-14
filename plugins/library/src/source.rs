@@ -10,18 +10,15 @@
 //! 4. `GET {find}/find/sso/login/gzus/1?data&time&enc` → 302 落地 URL 携带
 //!    `jwt=<JWT>&jwtHeader=<头名>`（头名动态读，JWT 有效期 24h）。
 //!
-//! 会话（TGT + cookie + JWT）持久化到本地文件；JWT 过期前直接复用，
-//! 过期后自动重走全链。CAS 密码错（PASSERROR）/锁号（USERLOCK）立即停止
-//! 重试——满 5 次锁号，不能每 poll 烧一次。
+//! 会话持久化分两份：CAS 的 TGT + cookie 交给核心 `cas_login::CasClient`
+//! （`cas-session.json`），libsp 的 JWT 留在本插件的 `session.json`。
+//! JWT 过期前直接复用，过期后自动重走全链。CAS 密码错（PASSERROR）/锁号
+//! （USERLOCK）由核心客户端识别后立即停止重试——满 5 次锁号，不能每 poll 烧一次。
 
 use anyhow::{Context, Result, bail};
-use base64::Engine;
-use rand::Rng;
 use regex::Regex;
-use reqwest::cookie::CookieStore;
-use serde::Deserialize;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use ru41::adapters::cas_login::{CasClient, CasConfig, CasJar, host_of};
+use std::sync::Arc;
 
 /// 业务 API 相对路径：当前借阅。
 pub const LOAN_LIST_PATH: &str = "/find/loanInfo/loanList";
@@ -243,76 +240,9 @@ struct PersistedCookie {
     value: String,
 }
 
-/// 最小 cookie 存储（同 jwxt：按 (域名, 名字) 存值，可持久化）。
-#[derive(Default)]
-struct CookieJar {
-    cookies: Mutex<HashMap<(String, String), String>>,
-}
-
-impl CookieJar {
-    fn host_matches(domain: &str, host: &str) -> bool {
-        host == domain || host.ends_with(&format!(".{domain}"))
-    }
-}
-
-impl CookieStore for CookieJar {
-    fn set_cookies(
-        &self,
-        cookie_headers: &mut dyn Iterator<Item = &reqwest::header::HeaderValue>,
-        url: &url::Url,
-    ) {
-        let host = url.host_str().unwrap_or_default().to_owned();
-        let mut jar = self.cookies.lock().unwrap();
-        for raw in cookie_headers {
-            let Ok(text) = raw.to_str() else { continue };
-            let mut parts = text.split(';');
-            let Some(kv) = parts.next() else { continue };
-            let Some((name, value)) = kv.split_once('=') else {
-                continue;
-            };
-            let name = name.trim();
-            if name.is_empty() {
-                continue;
-            }
-            let domain = parts
-                .filter_map(|attr| {
-                    let attr = attr.trim();
-                    attr.strip_prefix("domain=")
-                        .or_else(|| attr.strip_prefix("Domain="))
-                })
-                .map(|d| d.trim_start_matches('.').to_owned())
-                .next()
-                .unwrap_or(host.clone());
-            jar.insert((domain, name.to_owned()), value.trim().to_owned());
-        }
-    }
-
-    fn cookies(&self, url: &url::Url) -> Option<reqwest::header::HeaderValue> {
-        let host = url.host_str().unwrap_or_default();
-        let jar = self.cookies.lock().unwrap();
-        let pairs: Vec<String> = jar
-            .iter()
-            .filter(|((domain, _), value)| Self::host_matches(domain, host) && !value.is_empty())
-            .map(|((_, name), value)| format!("{name}={value}"))
-            .collect();
-        if pairs.is_empty() {
-            return None;
-        }
-        reqwest::header::HeaderValue::from_str(&pairs.join("; ")).ok()
-    }
-}
-
-/// 从基址 URL 提取主机名（DoH 兜底按主机注入 resolve 表）。
-fn host_of(base: &str) -> String {
-    url::Url::parse(base)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_owned))
-        .unwrap_or_default()
-}
-
 fn build_http(
     user_agent: &'static str,
-    jar: &Arc<CookieJar>,
+    jar: &Arc<CasJar>,
     hosts: &[(&str, u16)],
 ) -> reqwest::Client {
     let mut builder = ru41::util::http_client_builder()
@@ -327,7 +257,7 @@ fn build_http(
 /// 调试用：不跟随重定向的客户端（手动逐跳检查 SSO 响应）。
 fn build_http_noredir(
     user_agent: &'static str,
-    jar: &Arc<CookieJar>,
+    jar: &Arc<CasJar>,
     hosts: &[(&str, u16)],
 ) -> reqwest::Client {
     let mut builder = ru41::util::http_client_builder()
@@ -380,13 +310,6 @@ fn default_true() -> bool {
     true
 }
 
-fn random_uid() -> String {
-    let mut rng = rand::rng();
-    (0..4)
-        .map(|_| format!("{:08x}", rng.random::<u32>()))
-        .collect()
-}
-
 /// 从验票页 HTML 提取内嵌 AJAX 参数（var data/time/enc）。
 fn extract_sso_params(html: &str) -> Option<(String, String, String)> {
     let grab = |name: &str| -> Option<String> {
@@ -415,6 +338,7 @@ fn extract_jwt(final_url: &str) -> Option<(String, String)> {
 
 /// JWT 剩余有效期（秒）；解析失败返回 None（视为不可信）。
 pub fn jwt_ttl(jwt: &str) -> Option<i64> {
+    use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let payload = jwt.split('.').nth(1)?;
     let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
@@ -423,19 +347,21 @@ pub fn jwt_ttl(jwt: &str) -> Option<i64> {
     Some(exp - ru41::util::now())
 }
 
+/// CAS 会话文件：与 libsp 的 `session.json` 分开，避免核心客户端写 TGT/cookie
+/// 时把本插件的 JWT 覆盖掉。
+fn cas_session_path(session_path: &std::path::Path) -> std::path::PathBuf {
+    session_path.with_file_name("cas-session.json")
+}
+
 /// 图书馆协议客户端。base 地址全部可配置（生产用默认值，测试指到本地 mock）。
 #[derive(Clone)]
 pub struct LibraryClient {
-    jar: Arc<CookieJar>,
+    /// CAS 登录/TGT/cookie 全走核心实现（与教务、智慧树同一套）。
+    cas: CasClient,
     http: reqwest::Client,
     http_noredir: reqwest::Client,
     /// find 公开检索专用：不带 cookie（带 oga SESSION 会被当登录态 → 401）。
     http_public: reqwest::Client,
-    username: String,
-    password: String,
-    cas_base: String,
-    cas_modulus: String,
-    cas_exponent: String,
     unified_base: String,
     find_base: String,
     mobile_base: String,
@@ -459,7 +385,7 @@ impl LibraryClient {
         group_code: String,
         session_path: std::path::PathBuf,
     ) -> Self {
-        let jar = Arc::new(CookieJar::default());
+        let jar = Arc::new(CasJar::default());
         let cas_host = host_of(&cas_base);
         let unified_host = host_of(&unified_base);
         let find_host = host_of(&find_base);
@@ -488,22 +414,60 @@ impl LibraryClient {
             .filter(|s| !s.is_empty())
             .unwrap_or("gzus")
             .to_owned();
-        Self {
+        let cas = CasClient::with_parts(
+            CasConfig {
+                cas_base,
+                modulus: cas_modulus,
+                exponent: cas_exponent,
+                username: Some(username.into()),
+                password: Some(password.into()),
+                // 超星统一认证的 CAS service：换 ST 与验票必须用同一个 URL。
+                service: format!("{unified_base}/login_auth/v2/cas/gzus/index"),
+                session_path: cas_session_path(&session_path),
+                extra_hosts: vec![unified_host.clone(), find_host.clone(), mobile_host.clone()],
+            },
             jar,
+            http.clone(),
+        );
+        // CAS 的 TGT/cookie 走核心会话文件；首次升级时把旧 session.json 里的
+        // cas_tgt/cookies 迁移过来，避免升级后白跑一次验证码登录。
+        cas.restore_session();
+        let client = Self {
+            cas,
             http,
             http_noredir,
             http_public,
-            username: username.into(),
-            password: password.into(),
-            cas_base,
-            cas_modulus,
-            cas_exponent,
             unified_base,
             find_base,
             mobile_base,
             find_mapping_path,
             group_code,
             session_path,
+        };
+        client.migrate_legacy_cas_session();
+        client
+    }
+
+    /// 旧版把 CAS TGT/cookie 和 JWT 一起写在 `session.json`；升级后第一次启动
+    /// 把它们搬进核心的 `cas-session.json`，之后两边各管各的。
+    fn migrate_legacy_cas_session(&self) {
+        if self.cas.config().session_path.exists() {
+            return;
+        }
+        let legacy = self.load_session();
+        if legacy.cas_tgt.is_none() && legacy.cookies.is_empty() {
+            return;
+        }
+        let entries: Vec<(String, String, String)> = legacy
+            .cookies
+            .iter()
+            .map(|c| (c.domain.clone(), c.name.clone(), c.value.clone()))
+            .collect();
+        if !entries.is_empty() {
+            self.cas.seed(&entries);
+        }
+        if let Some(tgt) = legacy.cas_tgt.as_deref() {
+            let _ = self.cas.persist_tgt(tgt);
         }
     }
 
@@ -526,39 +490,13 @@ impl LibraryClient {
     }
 
     fn persist_jwt(&self, jwt: &str, jwt_header: &str) -> Result<()> {
-        let mut session = self.load_session();
-        session.jwt = Some(jwt.to_owned());
-        session.jwt_header = Some(jwt_header.to_owned());
-        session.cookies = self
-            .jar
-            .cookies
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|((domain, name), value)| PersistedCookie {
-                domain: domain.clone(),
-                name: name.clone(),
-                value: value.clone(),
-            })
-            .collect();
-        self.save_session(&session)
-    }
-
-    fn persist_tgt(&self, tgt: &str) -> Result<()> {
-        let mut session = self.load_session();
-        session.cas_tgt = Some(tgt.to_owned());
-        session.cookies = self
-            .jar
-            .cookies
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|((domain, name), value)| PersistedCookie {
-                domain: domain.clone(),
-                name: name.clone(),
-                value: value.clone(),
-            })
-            .collect();
+        // 只写 JWT；CAS 的 TGT/cookie 归 CasClient 的 cas-session.json。
+        // 用全新结构写回，顺手清掉旧版留在本文件里的 cas_tgt/cookies。
+        let session = PersistedSession {
+            jwt: Some(jwt.to_owned()),
+            jwt_header: Some(jwt_header.to_owned()),
+            ..PersistedSession::default()
+        };
         self.save_session(&session)
     }
 
@@ -583,37 +521,19 @@ impl LibraryClient {
             .send()
             .await;
 
-        // 2) CAS 账密登录（自动验证码）→ TGT。
-        let tgt = self.cas_login_auto().await?;
+        // 2) CAS 账密登录（自动验证码）→ TGT。取图/求解/持久化全在核心客户端。
+        let tgt = self.cas.auto_login(3).await?;
 
         // 3) TGT → ST（service 必须与第 4 步验票 URL 一致）。
         let service = format!("{}/login_auth/v2/cas/gzus/index", self.unified_base);
-        let st = self
-            .http
-            .post(format!(
-                "{}/v1/tickets/{}",
-                self.cas_base,
-                tgt.trim_start_matches('/')
-            ))
-            .form(&[("service", service.as_str()), ("loginToken", "loginToken")])
-            .send()
-            .await
-            .context("CAS ST 换取失败")?
-            .text()
-            .await
-            .context("CAS ST 响应读取失败")?;
-        let st = st.trim();
-        anyhow::ensure!(
-            st.starts_with("ST-"),
-            "CAS ST 响应异常：{}",
-            &st[..st.len().min(120)]
-        );
+        let st = self.cas.service_ticket(&tgt).await?;
 
         // 4) 超星统一认证验票 → 页面内嵌 data/time/enc → 建立超星会话。
+        // 保留自己的 GET 而不是核心 apply_ticket：验票页要带 Referer，且要正文。
         let html = self
             .http
             .get(&service)
-            .query(&[("ticket", st)])
+            .query(&[("ticket", st.as_str())])
             .header("Referer", format!("{}/", self.find_base))
             .send()
             .await
@@ -691,101 +611,6 @@ impl LibraryClient {
             bail!("超星会话建立被拒：{login_status}");
         }
         Ok(())
-    }
-
-    /// CAS 自动登录：下载算术验证码 → 本地模板求解 → 提交；识别失败换图重试
-    /// 最多 3 张。PASSERROR/USERLOCK 立即返回（不烧密码计数）。
-    async fn cas_login_auto(&self) -> Result<String> {
-        let mut last_err: Option<anyhow::Error> = None;
-        for _ in 0..3 {
-            let requested = random_uid();
-            #[derive(Deserialize)]
-            struct Kaptcha {
-                #[serde(default)]
-                uid: Option<String>,
-                #[serde(default)]
-                content: Option<String>,
-            }
-            let kaptcha: Kaptcha = self
-                .http
-                .get(format!("{}/kaptcha", self.cas_base))
-                .query(&[("uid", requested.as_str())])
-                .send()
-                .await
-                .context("获取 CAS 验证码失败")?
-                .json()
-                .await
-                .context("CAS 验证码响应不是合法 JSON")?;
-            let data_url = kaptcha.content.context("CAS 验证码响应缺少 content")?;
-            let png = base64::engine::general_purpose::STANDARD
-                .decode(
-                    data_url
-                        .split_once(',')
-                        .map(|(_, b64)| b64)
-                        .unwrap_or(&data_url),
-                )
-                .context("CAS 验证码 base64 解码失败")?;
-            let Some(answer) = ru41::adapters::cas::solve(&png) else {
-                continue; // 认不出这张图，换新的一张
-            };
-            let uid = kaptcha.uid.unwrap_or(requested);
-            match self.cas_login(&uid, &answer).await {
-                Ok(tgt) => return Ok(tgt),
-                Err(err) if err.to_string().contains("CODEFALSE") => {
-                    last_err = Some(err); // 识别错了，换图重试
-                }
-                Err(err) => return Err(err),
-            }
-        }
-        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("验证码识别连续失败，请检查模板库")))
-    }
-
-    /// CAS 账密 + 验证码提交，成功返回 TGT 并持久化。
-    async fn cas_login(&self, captcha_uid: &str, captcha_code: &str) -> Result<String> {
-        #[derive(Deserialize, Default)]
-        struct TicketsResponse {
-            #[serde(default)]
-            tgt: Option<String>,
-            #[serde(default)]
-            data: Option<serde_json::Value>,
-        }
-        let service = format!("{}/login_auth/v2/cas/gzus/index", self.unified_base);
-        let response: TicketsResponse = self
-            .http
-            .post(format!("{}/v1/tickets", self.cas_base))
-            .form(&[
-                ("username", self.username.as_str()),
-                (
-                    "password",
-                    ru41::adapters::cas::ohdave_encrypt(
-                        &self.password,
-                        &self.cas_exponent,
-                        &self.cas_modulus,
-                    )
-                    .as_str(),
-                ),
-                ("service", service.as_str()),
-                ("loginType", ""),
-                ("id", captcha_uid),
-                ("code", captcha_code),
-            ])
-            .send()
-            .await
-            .context("CAS 登录请求失败")?
-            .json()
-            .await
-            .context("CAS 登录响应不是合法 JSON")?;
-        if let Some(tgt) = response.tgt.filter(|t| t.starts_with("TGT-")) {
-            self.persist_tgt(&tgt)?;
-            return Ok(tgt);
-        }
-        let code = response
-            .data
-            .as_ref()
-            .and_then(|d| d.get("code"))
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("UNKNOWN");
-        bail!("CAS 登录被拒绝（{code}）：请检查密码或账号状态")
     }
 
     /// 业务 API 调用（三头：鉴权 JWT / groupCode / mappingPath 空）。

@@ -42,11 +42,11 @@ impl LibrarySection {
     pub const DEFAULT_INTERVAL_SECS: u64 = 21_600;
     /// 应还前 N 天开始提醒的默认值。
     pub const DEFAULT_REMIND_DAYS: i64 = 3;
-    /// CAS 基址默认值（与教务同套）。
-    pub const DEFAULT_CAS_BASE: &str = "https://cas.gzus.edu.cn/lyuapServer";
+    /// CAS 基址默认值（与教务 / 智慧树共用核心常量）。
+    pub const DEFAULT_CAS_BASE: &str = ru41::adapters::cas::GZUS_CAS_BASE;
     /// CAS 前端 RSA modulus 默认值（与教务共用；改版时经本地配置覆盖）。
-    pub const DEFAULT_CAS_MODULUS: &str = "00b5eeb166e069920e80bebd1fea4829d3d1f3216f2aabe79b6c47a3c18dcee5fd22c2e7ac519cab59198ece036dcf289ea8201e2a0b9ded307f8fb704136eaeb670286f5ad44e691005ba9ea5af04ada5367cd724b5a26fdb5120cc95b6431604bd219c6b7d83a6f8f24b43918ea988a76f93c333aa5a20991493d4eb1117e7b1";
-    pub const DEFAULT_CAS_EXPONENT: &str = "010001";
+    pub const DEFAULT_CAS_MODULUS: &str = ru41::adapters::cas::GZUS_CAS_MODULUS;
+    pub const DEFAULT_CAS_EXPONENT: &str = ru41::adapters::cas::GZUS_CAS_EXPONENT;
     /// 超星统一认证基址默认值。
     pub const DEFAULT_UNIFIED_BASE: &str = "https://unified-auth.chaoxing.com";
     /// libsp PC 端基址默认值。
