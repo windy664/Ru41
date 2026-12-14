@@ -72,7 +72,7 @@ RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g; s|security.debian.org|mirrors
     || sed -i 's|deb.debian.org|mirrors.aliyun.com|g; s|security.debian.org|mirrors.aliyun.com|g' \
         /etc/apt/sources.list
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates sqlite3 git \
+    && apt-get install -y --no-install-recommends ca-certificates sqlite3 git openssh-client \
         python3 python3-pip curl jq \
         ripgrep zip unzip ffmpeg pandoc \
         libreoffice-impress fonts-noto-cjk \
