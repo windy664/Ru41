@@ -50,9 +50,19 @@ jobs:
         run: bash deploy/check-plugin-locks.sh
       - name: Secret scan（防手滑提交 token/手机号/openid）
         run: |
-          ! grep -rInE "node[0-9a-z]{30,}|(^|[^0-9])1[3-9][0-9]{9}([^0-9]|$)|opXvX5|o6gXt5" \
-            --include="*.rs" --include="*.toml" --include="*.md" \
-            --exclude-dir=target --exclude-dir=.github --exclude=sanitize.rs .
+          # 只输出文件名（-l），不把命中内容打进公开日志。
+          # 全仓文本文件扫描；排除构建产物、锁定文件和测试夹具。
+          hits="$(grep -rIlE \
+            "node[0-9a-z]{30,}|(^|[^0-9])1[3-9][0-9]{9}([^0-9]|$)|sk-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----" \
+            --exclude-dir=target --exclude-dir=target-plugins \
+            --exclude-dir=.target-docker-shared --exclude-dir=.git \
+            --exclude-dir=.github --exclude='*.lock' . 2>/dev/null \
+            | grep -vE '^\./(tests/sanitize\.rs|src/privacy/(scan|migrate)\.rs)$' || true)"
+          if [ -n "$hits" ]; then
+            echo "::error::发现疑似秘密，文件："
+            echo "$hits"
+            exit 1
+          fi
       - run: cargo +1.99 clippy --locked --all-targets -- -D warnings
       - run: cargo +1.99 test --locked
 
