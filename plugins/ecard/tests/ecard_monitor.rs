@@ -85,6 +85,7 @@ async fn poll_records_reading_and_alerts_below_threshold() {
     assert_eq!(report.power, Some(8.5));
     assert_eq!(report.water, Some(2.8));
     assert_eq!(report.room_label, "测试楼A栋 A#101");
+    assert!(report.recorded, "当天首条必须落库");
     assert!(report.alert_sent);
     assert!(report.alert_reason.unwrap().contains("8.50度"));
 
@@ -97,15 +98,51 @@ async fn poll_records_reading_and_alerts_below_threshold() {
     let today = ru41::util::today_utc(ru41::util::now());
     let reading = store.document("ecard_reading", &today).unwrap().unwrap();
     assert_eq!(reading.value["power"], 8.5);
+    let revision = reading.revision;
     assert!(store.document("ecard_alert", &today).unwrap().is_some());
 
-    // 第二轮：同日不重复提醒，但读数照常更新。
+    // 第二轮数值没变：不重复提醒，也不重写记录。
     let second = tracker.poll_once().await.unwrap();
+    assert!(!second.recorded, "数值未变不应写库");
+    assert_eq!(
+        store
+            .document("ecard_reading", &today)
+            .unwrap()
+            .unwrap()
+            .revision,
+        revision,
+        "未变化时记录 revision 不应变"
+    );
     assert!(!second.alert_sent);
     assert_eq!(channel.sent.lock().unwrap().len(), 1);
     let text = channel.sent.lock().unwrap()[0].clone();
     assert!(text.starts_with("default|## ⚡ 水电提醒"));
     assert!(text.contains("8.50度"));
+
+    // 模拟上一次存的是旧值：数值变化时必须覆盖写。
+    let revision = store
+        .document("ecard_reading", &today)
+        .unwrap()
+        .unwrap()
+        .revision;
+    store
+        .put_document(
+            "ecard_reading",
+            &today,
+            Some(revision),
+            &serde_json::json!({"power": 1.0, "water": 0.1, "room": "旧房间", "ts": 0}),
+        )
+        .unwrap();
+    let third = tracker.poll_once().await.unwrap();
+    assert!(third.recorded, "数值变化时必须写库");
+    assert_eq!(
+        store
+            .document("ecard_reading", &today)
+            .unwrap()
+            .unwrap()
+            .value["power"],
+        8.5
+    );
 }
 
 #[tokio::test]

@@ -46,6 +46,8 @@ pub struct EcardReport {
     pub power_label: Option<String>,
     pub water_label: Option<String>,
     pub room_label: String,
+    /// 本次是否写入了读数（当天首条或数值变化才写）。
+    pub recorded: bool,
     pub alert_sent: bool,
     pub alert_reason: Option<String>,
     pub report_sent: bool,
@@ -110,20 +112,32 @@ impl EcardTracker {
         .trim()
         .to_owned();
         // 读数落库：同日覆盖（保留最新），跨日形成历史；余额回升即为充值。
+        // 只有「当天第一条」或「数值真的变了」才写 —— 高频轮询时没变化就跳过，
+        // 否则 30 秒一轮会白白写 2880 次同一条记录。
         // 注意 put_document(None) 是 insert-or-ignore，覆盖必须带现有 revision。
         let existing = self.store.document("ecard_reading", &today)?;
-        let written = self.store.put_document(
-            "ecard_reading",
-            &today,
-            existing.map(|d| d.revision),
-            &serde_json::json!({
-                "power": power,
-                "water": water,
-                "room": room_label,
-                "ts": now,
-            }),
-        )?;
-        anyhow::ensure!(written, "ecard_reading 被并发修改，读数未保存");
+        let unchanged = existing.as_ref().is_some_and(|doc| {
+            doc.value["power"].as_f64() == power
+                && doc.value["water"].as_f64() == water
+                && doc.value["room"].as_str() == Some(room_label.as_str())
+        });
+        let recorded = if unchanged {
+            false
+        } else {
+            let written = self.store.put_document(
+                "ecard_reading",
+                &today,
+                existing.as_ref().map(|d| d.revision),
+                &serde_json::json!({
+                    "power": power,
+                    "water": water,
+                    "room": room_label,
+                    "ts": now,
+                }),
+            )?;
+            anyhow::ensure!(written, "ecard_reading 被并发修改，读数未保存");
+            true
+        };
 
         let mut low = Vec::new();
         if let Some(p) = power
@@ -210,6 +224,7 @@ impl EcardTracker {
             power_label: balance.power_label,
             water_label: balance.water_label,
             room_label,
+            recorded,
             alert_sent,
             alert_reason,
             report_sent,
