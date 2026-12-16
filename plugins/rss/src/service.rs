@@ -54,21 +54,106 @@ pub const DEFAULT_OPPORTUNITY_ID_PREFIXES: &[&str] = &[
 
 /// 这一条是不是「机会类」（有截止日期的比赛/黑客松/实习/奖学金）。
 pub fn is_opportunity(item: &FeedItem, prefixes: &[String]) -> bool {
-    prefixes.iter().any(|prefix| item.id.starts_with(prefix.as_str()))
+    prefixes
+        .iter()
+        .any(|prefix| item.id.starts_with(prefix.as_str()))
 }
 
 /// 进材料时的排序：**机会类优先**，其余**新的在前**。
 ///
 /// 池子是插入顺序（老→新），所以「新的在前」= 反向遍历。
-pub fn order_for_prompt<'a>(
-    items: &'a [FeedItem],
-    prefixes: &[String],
-) -> Vec<&'a FeedItem> {
-    let (opportunity, rest): (Vec<&FeedItem>, Vec<&FeedItem>) =
-        items.iter().partition(|item| is_opportunity(item, prefixes));
+pub fn order_for_prompt<'a>(items: &'a [FeedItem], prefixes: &[String]) -> Vec<&'a FeedItem> {
+    let (opportunity, rest): (Vec<&FeedItem>, Vec<&FeedItem>) = items
+        .iter()
+        .partition(|item| is_opportunity(item, prefixes));
     let mut ordered = opportunity;
     ordered.extend(rest.into_iter().rev());
     ordered
+}
+
+/// 默认机会类前缀的拥有版（配置缺省值 / 无配置调用方用）。
+fn default_opportunity_prefixes() -> Vec<String> {
+    DEFAULT_OPPORTUNITY_ID_PREFIXES
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect()
+}
+
+/// 往池子里追加条目：按 id 去重，保持插入顺序。
+fn append_pool(pool: &mut Vec<FeedItem>, items: impl IntoIterator<Item = FeedItem>) {
+    let mut ids: std::collections::HashSet<String> = pool.iter().map(|i| i.id.clone()).collect();
+    for item in items {
+        if ids.insert(item.id.clone()) {
+            pool.push(item);
+        }
+    }
+}
+
+/// 普通池封顶：**机会类（有截止日期的比赛/黑客松/实习）不因封顶被淘汰**。
+///
+/// ⚠️ 2026-11-27 实测：原来这里是「保最新 80 条」（丢最旧的），而机会类条目
+/// 发布一次、留到截止日 ⇒ 天然排在池子前部 ⇒ 被逐出池子 ⇒ 连续 6 期日报
+/// 一条机会类都没报（11-27 那期候选 76 条只进了 24 条）。
+///
+/// 现在：**先丢最旧的非机会类**，机会类留着；名额不够时才动机会类。
+fn cap_pool(pool: &mut Vec<FeedItem>, prefixes: &[String]) {
+    if pool.len() <= POOL_CAP {
+        return;
+    }
+    let opportunity: Vec<bool> = pool
+        .iter()
+        .map(|item| is_opportunity(item, prefixes))
+        .collect();
+    let opportunity_count = opportunity.iter().filter(|flag| **flag).count();
+    let mut room = POOL_CAP.saturating_sub(opportunity_count);
+    let mut keep = opportunity.clone();
+    for index in (0..pool.len()).rev() {
+        if room == 0 {
+            break;
+        }
+        if !keep[index] {
+            keep[index] = true;
+            room -= 1;
+        }
+    }
+    let all = std::mem::take(pool);
+    *pool = all
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(item, keep)| if keep { Some(item) } else { None })
+        .collect();
+}
+
+/// 关键词粗筛的匹配文本（标题 + 摘要）。
+fn keyword_text(item: &FeedItem) -> String {
+    format!("{} {}", item.title, item.summary)
+}
+
+/// 去重记录（`rss_seen` 文档值）：首见时间 + 标题/链接，便于排查。
+fn seen_record(item: &FeedItem) -> serde_json::Value {
+    serde_json::json!({
+        "title": item.title,
+        "link": item.link,
+        "first_seen": ru41::util::now(),
+    })
+}
+
+/// 资讯条目在材料里的固定格式（标题/链接/发布/内容）。
+fn news_entry(item: &FeedItem, summary: &str) -> String {
+    format!(
+        "\n---\n{}\n链接：{}\n发布：{}\n内容：{}\n",
+        item.title, item.link, item.published, summary
+    )
+}
+
+/// 必报条目在材料里的固定格式（多一行「必报理由」）。
+fn must_entry(item: &FeedItem, summary: &str) -> String {
+    let verdict = crate::security::verdict(&item.title, &item.summary);
+    let reasons = crate::security::reason_line(&verdict);
+    format!(
+        "\n---\n{}\n链接：{}\n发布：{}\n必报理由：{}\n内容：{}\n",
+        item.title, item.link, item.published, reasons, summary
+    )
 }
 
 /// RSS 信息流追踪配置（对应配置文件的 [sources.rss]）。
@@ -254,18 +339,9 @@ impl RssTracker {
             ru41::app::digest::DigestHooks {
                 // 键带源前缀，避免不同源的 guid 互相碰撞。
                 id: &|(url, item): &(String, FeedItem)| format!("{url}#{}", item.id),
-                seen_value: &|(_, item): &(String, FeedItem)| {
-                    serde_json::json!({
-                        "title": item.title,
-                        "link": item.link,
-                        "first_seen": ru41::util::now(),
-                    })
-                },
+                seen_value: &|(_, item): &(String, FeedItem)| seen_record(item),
                 keep: &|(_, item): &(String, FeedItem)| {
-                    ru41::app::digest::keyword_match(
-                        &keywords,
-                        &format!("{} {}", item.title, item.summary),
-                    )
+                    ru41::app::digest::keyword_match(&keywords, &keyword_text(item))
                 },
                 key: &|candidates: &[(String, FeedItem)]| {
                     format!(
@@ -311,16 +387,8 @@ impl RssTracker {
             if self.store.document("rss_seen", &seen_key)?.is_some() {
                 continue;
             }
-            self.store.put_document(
-                "rss_seen",
-                &seen_key,
-                None,
-                &serde_json::json!({
-                    "title": item.title,
-                    "link": item.link,
-                    "first_seen": ru41::util::now(),
-                }),
-            )?;
+            self.store
+                .put_document("rss_seen", &seen_key, None, &seen_record(&item))?;
             fresh.push(item);
         }
         let new_items = fresh.len();
@@ -329,12 +397,7 @@ impl RssTracker {
         let candidates: Vec<FeedItem> = if self.config.pool_keyword_filter {
             fresh
                 .into_iter()
-                .filter(|item| {
-                    ru41::app::digest::keyword_match(
-                        keywords,
-                        &format!("{} {}", item.title, item.summary),
-                    )
-                })
+                .filter(|item| ru41::app::digest::keyword_match(keywords, &keyword_text(item)))
                 .collect()
         } else {
             fresh
@@ -354,51 +417,9 @@ impl RssTracker {
             .partition(|item| self.is_must_report(item));
         let mut pool = self.load_pool(&pool_id)?;
         let mut must_pool = self.load_pool(&must_pool_id)?;
-        let mut pool_ids: std::collections::HashSet<String> =
-            pool.iter().map(|i| i.id.clone()).collect();
-        for item in normal_candidates {
-            if pool_ids.insert(item.id.clone()) {
-                pool.push(item);
-            }
-        }
-        if pool.len() > POOL_CAP {
-            // 封顶：**机会类（有截止日期的比赛/黑客松/实习）不因封顶被淘汰**。
-            //
-            // ⚠️ 2026-11-27 实测：原来这里是「保最新 80 条」（丢最旧的），
-            // 而机会类条目发布一次、留到截止日 ⇒ 天然排在池子前部 ⇒ 被逐出池子
-            // ⇒ 连续 6 期日报一条机会类都没报（11-27 那期候选 76 条只进了 24 条）。
-            //
-            // 现在：**先丢最旧的非机会类**，机会类留着；名额不够时才动机会类。
-            let opportunity: Vec<bool> = pool
-                .iter()
-                .map(|item| is_opportunity(item, &self.config.opportunity_id_prefixes))
-                .collect();
-            let opportunity_count = opportunity.iter().filter(|flag| **flag).count();
-            let mut room = POOL_CAP.saturating_sub(opportunity_count);
-            let mut keep = opportunity.clone();
-            for index in (0..pool.len()).rev() {
-                if room == 0 {
-                    break;
-                }
-                if !keep[index] {
-                    keep[index] = true;
-                    room -= 1;
-                }
-            }
-            let all = std::mem::take(&mut pool);
-            pool = all
-                .into_iter()
-                .zip(keep)
-                .filter_map(|(item, keep)| if keep { Some(item) } else { None })
-                .collect();
-        }
-        let mut must_ids: std::collections::HashSet<String> =
-            must_pool.iter().map(|i| i.id.clone()).collect();
-        for item in must_candidates {
-            if must_ids.insert(item.id.clone()) {
-                must_pool.push(item);
-            }
-        }
+        append_pool(&mut pool, normal_candidates);
+        cap_pool(&mut pool, &self.config.opportunity_id_prefixes);
+        append_pool(&mut must_pool, must_candidates);
         // 必报池裁剪：同批次扎堆 + 总量封顶。落选的条目**不进正文**
         // (换到正文发还是 15 条, 用户照样嫌多), 但数量会在日报里留一行说明。
         let dropped = trim_must_pool(&mut must_pool);
@@ -441,56 +462,30 @@ impl RssTracker {
             if self.config.merge_must_report {
                 if !must.is_empty() || !rest.is_empty() {
                     let key = format!("rss:digest:{slot}:{date}");
-                    let existing = self
-                        .store
-                        .list(500)?
-                        .into_iter()
-                        .find(|task| task.request_key == key);
-                    if let Some(task) = existing {
-                        digest_task_id = Some(task.id);
-                    } else {
-                        let prompt = merged_report_prompt(
+                    let (id, created) = self.emit_digest(&mut service, &key, || {
+                        merged_report_prompt(
                             &must,
                             &rest,
-                            &interests,
+                            interests,
                             &overflow_note,
                             &self.config.opportunity_id_prefixes,
-                        );
-                        let result = match &self.config.notify {
-                            Some(route) => service.enqueue_with_notify(
-                                &key,
-                                &prompt,
-                                &self.config.backend,
-                                route,
-                            )?,
-                            None => service.enqueue_for(&key, &prompt, &self.config.backend)?,
-                        };
-                        if result.created {
-                            emitted = true;
-                        }
-                        digest_task_id = Some(result.task.id);
+                        )
+                    })?;
+                    if created {
+                        emitted = true;
                     }
+                    digest_task_id = Some(id);
                 }
             } else {
                 // 3.2 分开发模式：必报段独立成任务，先入队 → 告警先到；
                 //     普通日报里不再包含必报条目（不重复报）。
                 if !must.is_empty() {
                     let key = format!("rss:digest:must:{slot}:{date}");
-                    if !self.task_exists(&key)? {
-                        let prompt = must_report_prompt(&must);
-                        let result = match &self.config.notify {
-                            Some(route) => service.enqueue_with_notify(
-                                &key,
-                                &prompt,
-                                &self.config.backend,
-                                route,
-                            )?,
-                            None => service.enqueue_for(&key, &prompt, &self.config.backend)?,
-                        };
-                        if result.created {
-                            emitted = true;
-                        }
-                        digest_task_id = Some(result.task.id);
+                    let (id, created) =
+                        self.emit_digest(&mut service, &key, || must_report_prompt(&must))?;
+                    if created {
+                        emitted = true;
+                        digest_task_id = Some(id);
                     }
                 }
 
@@ -499,34 +494,18 @@ impl RssTracker {
                     let key = format!("rss:digest:{slot}:{date}");
                     // 今天的这份报可能已出过（同 key）：prompt 后续迭代会让幂等检查
                     // 报「key 冲突」，所以先按 key 查存在性——存在即视为已出报，跳过。
-                    let existing = self
-                        .store
-                        .list(500)?
-                        .into_iter()
-                        .find(|task| task.request_key == key);
-                    if let Some(task) = existing {
-                        digest_task_id = Some(task.id);
-                    } else {
-                        let prompt = digest_prompt_with_note(
+                    let (id, created) = self.emit_digest(&mut service, &key, || {
+                        digest_prompt_with_note(
                             interests,
                             &rest,
                             &overflow_note,
                             &self.config.opportunity_id_prefixes,
-                        );
-                        let result = match &self.config.notify {
-                            Some(route) => service.enqueue_with_notify(
-                                &key,
-                                &prompt,
-                                &self.config.backend,
-                                route,
-                            )?,
-                            None => service.enqueue_for(&key, &prompt, &self.config.backend)?,
-                        };
-                        if result.created {
-                            emitted = true;
-                        }
-                        digest_task_id = Some(result.task.id);
+                        )
+                    })?;
+                    if created {
+                        emitted = true;
                     }
+                    digest_task_id = Some(id);
                 }
             }
 
@@ -560,13 +539,35 @@ impl RssTracker {
         crate::security::is_must_report(&item.title, &item.summary, origin)
     }
 
-    /// 这个 request_key 的任务是不是已经建过了（幂等：一天一份，不重复建）。
-    fn task_exists(&self, key: &str) -> Result<bool> {
+    /// 出报：同一 request_key 已存在就复用（不重复建），否则带通知入队。
+    /// 返回 `(任务 id, 是否新建)`；prompt 只在确实需要新建时才生成。
+    fn emit_digest(
+        &self,
+        service: &mut ru41::app::task::TaskService,
+        key: &str,
+        prompt: impl FnOnce() -> String,
+    ) -> Result<(i64, bool)> {
+        if let Some(id) = self.task_id_for_key(key)? {
+            return Ok((id, false));
+        }
+        let prompt = prompt();
+        let result = match &self.config.notify {
+            Some(route) => {
+                service.enqueue_with_notify(key, &prompt, &self.config.backend, route)?
+            }
+            None => service.enqueue_for(key, &prompt, &self.config.backend)?,
+        };
+        Ok((result.task.id, result.created))
+    }
+
+    /// 按 request_key 查已建任务的 id（幂等：一天一份，不重复建）。
+    fn task_id_for_key(&self, key: &str) -> Result<Option<i64>> {
         Ok(self
             .store
             .list(500)?
             .into_iter()
-            .any(|task| task.request_key == key))
+            .find(|task| task.request_key == key)
+            .map(|task| task.id))
     }
 
     /// 读池文档。
@@ -828,15 +829,9 @@ fn must_report_prompt(candidates: &[FeedItem]) -> String {
     );
     let ordered: Vec<&FeedItem> = candidates.iter().rev().collect();
     for (i, item) in ordered.iter().enumerate() {
-        let verdict = crate::security::verdict(&item.title, &item.summary);
-        let reasons = crate::security::reason_line(&verdict);
-        let entry = format!(
-            "\n---\n{}\n链接：{}\n发布：{}\n必报理由：{}\n内容：{}\n",
-            item.title,
-            item.link,
-            item.published,
-            reasons,
-            ru41::util::truncate_chars(&item.summary, SUMMARY_MAX)
+        let entry = must_entry(
+            item,
+            &ru41::util::truncate_chars(&item.summary, SUMMARY_MAX),
         );
         if prompt.len() + entry.len() > PROMPT_BUDGET {
             prompt.push_str(&format!(
@@ -882,32 +877,16 @@ fn merged_report_prompt(
 
     // ① 先算材料（机会类优先、其余新的在前），头部要写**实际带进去的条数**。
     let must_ordered: Vec<&FeedItem> = must.iter().rev().collect();
-    let (must_entries, must_kept, _) = build_material(
-        &must_ordered,
-        MUST_BUDGET,
-        SUMMARY_MAX,
-        |item, summary| {
-            let verdict = crate::security::verdict(&item.title, &item.summary);
-            let reasons = crate::security::reason_line(&verdict);
-            format!(
-                "\n---\n{}\n链接：{}\n发布：{}\n必报理由：{}\n内容：{}\n",
-                item.title, item.link, item.published, reasons, summary
-            )
-        },
-    );
+    let (must_entries, must_kept, _) =
+        build_material(&must_ordered, MUST_BUDGET, SUMMARY_MAX, |item, summary| {
+            must_entry(item, summary)
+        });
 
     let rest_ordered = order_for_prompt(rest, opportunity_prefixes);
-    let (rest_entries, rest_kept, rest_dropped) = build_material(
-        &rest_ordered,
-        REST_BUDGET,
-        SUMMARY_MAX,
-        |item, summary| {
-            format!(
-                "\n---\n{}\n链接：{}\n发布：{}\n内容：{}\n",
-                item.title, item.link, item.published, summary
-            )
-        },
-    );
+    let (rest_entries, rest_kept, rest_dropped) =
+        build_material(&rest_ordered, REST_BUDGET, SUMMARY_MAX, |item, summary| {
+            news_entry(item, summary)
+        });
 
     // ② 再拼提示词。
     let mut prompt = String::new();
@@ -1044,15 +1023,7 @@ fn build_material(
 
 /// 资讯精选 prompt：输出口径按设计文档 3.4 的四段式，区分事实与推断。
 fn digest_prompt(interests: &str, candidates: &[FeedItem]) -> String {
-    digest_prompt_with_note(
-        interests,
-        candidates,
-        "",
-        &DEFAULT_OPPORTUNITY_ID_PREFIXES
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect::<Vec<_>>(),
-    )
+    digest_prompt_with_note(interests, candidates, "", &default_opportunity_prefixes())
 }
 
 /// 带「落选必报条目」说明行的日报 prompt。
@@ -1082,17 +1053,10 @@ fn digest_prompt_with_note(
     // —— 它们发布一次、留到截止日，按采集时间淘汰等于天天杀掉（连续 6 期日报
     // 一条机会类都没报，见 `DEFAULT_OPPORTUNITY_ID_PREFIXES`）。
     let ordered = order_for_prompt(candidates, opportunity_prefixes);
-    let (entries, kept, dropped) = build_material(
-        &ordered,
-        PROMPT_BUDGET,
-        SUMMARY_MAX,
-        |item, summary| {
-            format!(
-                "\n---\n{}\n链接：{}\n发布：{}\n内容：{}\n",
-                item.title, item.link, item.published, summary
-            )
-        },
-    );
+    let (entries, kept, dropped) =
+        build_material(&ordered, PROMPT_BUDGET, SUMMARY_MAX, |item, summary| {
+            news_entry(item, summary)
+        });
 
     let mut prompt = format!(
         "你是信息筛选助手，正在为用户出一份日报。以下是最新采集到的资讯条目（含标题与摘要级内容）。\n\
@@ -1204,13 +1168,19 @@ mod tests {
         )
     }
 
-    #[test]
-    fn daily_pool_fires_digest_at_hour_and_dedups() {
+    /// 独立的临时 SQLite 存储；返回 TempDir 以便测试结束时清理。
+    fn setup() -> (tempfile::TempDir, Arc<dyn TaskStore>) {
         let dir = tempfile::tempdir().unwrap();
         let store: Arc<dyn TaskStore> = Arc::new(
             ru41::adapters::database::sqlite::SqliteTaskStore::open(&dir.path().join("s.db"))
                 .unwrap(),
         );
+        (dir, store)
+    }
+
+    #[test]
+    fn daily_pool_fires_digest_at_hour_and_dedups() {
+        let (_dir, store) = setup();
         // evening_hour = 0 → 任何时刻都到点：入池即出报并清池。
         let tracker = daily_tracker(store.clone(), 0);
         let (outcome, pool) = tracker
@@ -1235,11 +1205,7 @@ mod tests {
 
     #[test]
     fn daily_before_evening_hour_only_pools() {
-        let dir = tempfile::tempdir().unwrap();
-        let store: Arc<dyn TaskStore> = Arc::new(
-            ru41::adapters::database::sqlite::SqliteTaskStore::open(&dir.path().join("s.db"))
-                .unwrap(),
-        );
+        let (_dir, store) = setup();
         let (_, hour) = local_date_hour(ru41::util::now());
         if hour == 23 {
             return; // 23 点后无更晚时刻可测，跳过
@@ -1417,10 +1383,7 @@ mod tests {
             &rest,
             "关注黑客松与实习",
             "",
-            &super::DEFAULT_OPPORTUNITY_ID_PREFIXES
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect::<Vec<_>>(),
+            &super::default_opportunity_prefixes(),
         );
         assert!(
             prompt.len() < 65_536,
@@ -1445,11 +1408,7 @@ mod tests {
     /// 而机会类正是最早采集、留到截止日的那批）。
     #[test]
     fn pool_cap_does_not_evict_opportunity_items() {
-        let dir = tempfile::tempdir().unwrap();
-        let store: Arc<dyn TaskStore> = Arc::new(
-            ru41::adapters::database::sqlite::SqliteTaskStore::open(&dir.path().join("s.db"))
-                .unwrap(),
-        );
+        let (_dir, store) = setup();
         let mut tracker = daily_tracker(store.clone(), 0);
         // 造一个「前部有机会类、后面全是新闻」的池子，然后触发封顶。
         let mut pool: Vec<super::FeedItem> = Vec::new();
@@ -1462,43 +1421,22 @@ mod tests {
             pool.push(it);
         }
         tracker.config.pool_keyword_filter = false;
-        // 直接调用封顶逻辑（与 poll 里同一段）。
-        let opportunity: Vec<bool> = pool
+        // 直接调用封顶逻辑（与 poll 里同一个函数）。
+        super::cap_pool(&mut pool, &tracker.config.opportunity_id_prefixes);
+        let kept_opportunity = pool
             .iter()
-            .map(|item| {
-                super::is_opportunity(item, &tracker.config.opportunity_id_prefixes)
-            })
-            .collect();
-        let opportunity_count = opportunity.iter().filter(|flag| **flag).count();
-        let mut room = super::POOL_CAP.saturating_sub(opportunity_count);
-        let mut keep = opportunity.clone();
-        for index in (0..pool.len()).rev() {
-            if room == 0 {
-                break;
-            }
-            if !keep[index] {
-                keep[index] = true;
-                room -= 1;
-            }
-        }
-        let kept_opportunity = keep
-            .iter()
-            .zip(pool.iter())
-            .filter(|(keep, item)| **keep && item.id.starts_with("hack123-"))
+            .filter(|item| item.id.starts_with("hack123-"))
             .count();
         assert_eq!(
             kept_opportunity, 5,
             "机会类被池子封顶淘汰了 —— 它们会永远进不了日报"
         );
+        assert_eq!(pool.len(), super::POOL_CAP, "封顶后不应超过上限");
     }
 
     #[test]
     fn daily_pool_keyword_filter_off_pools_everything() {
-        let dir = tempfile::tempdir().unwrap();
-        let store: Arc<dyn TaskStore> = Arc::new(
-            ru41::adapters::database::sqlite::SqliteTaskStore::open(&dir.path().join("s.db"))
-                .unwrap(),
-        );
+        let (_dir, store) = setup();
         let mut tracker = daily_tracker(store.clone(), 0);
         tracker.config.pool_keyword_filter = false;
         // 标题不含关键词 "AI" 的条目也应入池。
@@ -1517,11 +1455,7 @@ mod tests {
         // 回归：put_document(None) 是仅新建（ON CONFLICT DO NOTHING），池文档
         // 已存在时写入会被静默丢弃，池子冻在当天首轮状态。修复后第二轮
         // poll 的条目必须真正落进库存的池文档。
-        let dir = tempfile::tempdir().unwrap();
-        let store: Arc<dyn TaskStore> = Arc::new(
-            ru41::adapters::database::sqlite::SqliteTaskStore::open(&dir.path().join("s.db"))
-                .unwrap(),
-        );
+        let (_dir, store) = setup();
         let (_, hour) = local_date_hour(ru41::util::now());
         if hour == 23 {
             return;
@@ -1551,11 +1485,7 @@ mod tests {
     /// `merged_digest_puts_must_and_news_in_one_task`。
     #[test]
     fn must_report_items_get_their_own_digest_task() {
-        let dir = tempfile::tempdir().unwrap();
-        let store: Arc<dyn TaskStore> = Arc::new(
-            ru41::adapters::database::sqlite::SqliteTaskStore::open(&dir.path().join("s.db"))
-                .unwrap(),
-        );
+        let (_dir, store) = setup();
         let mut tracker = daily_tracker(store.clone(), 0);
         tracker.config.merge_must_report = false;
         // 关键词粗筛默认开着，标题里没 "AI" 的漏洞条目会在入池前被筛掉 —— 关掉。
@@ -1605,11 +1535,7 @@ mod tests {
     /// 📭 开头会被静默吞掉）。
     #[test]
     fn merged_digest_puts_must_and_news_in_one_task() {
-        let dir = tempfile::tempdir().unwrap();
-        let store: Arc<dyn TaskStore> = Arc::new(
-            ru41::adapters::database::sqlite::SqliteTaskStore::open(&dir.path().join("s.db"))
-                .unwrap(),
-        );
+        let (_dir, store) = setup();
         let mut tracker = daily_tracker(store.clone(), 0);
         tracker.config.pool_keyword_filter = false;
         let (url, mut vuln) = item("vuln");
@@ -1666,11 +1592,7 @@ mod tests {
     /// 合并模式下**只有必报、没有资讯**时，也要出一条（且必报段在前）。
     #[test]
     fn merged_digest_still_reports_when_only_must_items() {
-        let dir = tempfile::tempdir().unwrap();
-        let store: Arc<dyn TaskStore> = Arc::new(
-            ru41::adapters::database::sqlite::SqliteTaskStore::open(&dir.path().join("s.db"))
-                .unwrap(),
-        );
+        let (_dir, store) = setup();
         let mut tracker = daily_tracker(store.clone(), 0);
         tracker.config.pool_keyword_filter = false;
         let (url, mut vuln) = item("vuln");
@@ -1693,11 +1615,7 @@ mod tests {
     /// 空洞公告不成条：只有「发布安全公告」字样的条目不进必报。
     #[test]
     fn hollow_security_announcement_is_not_must_report() {
-        let dir = tempfile::tempdir().unwrap();
-        let store: Arc<dyn TaskStore> = Arc::new(
-            ru41::adapters::database::sqlite::SqliteTaskStore::open(&dir.path().join("s.db"))
-                .unwrap(),
-        );
+        let (_dir, store) = setup();
         let mut tracker = daily_tracker(store.clone(), 0);
         tracker.config.pool_keyword_filter = false;
         let (url, mut hollow) = item("hollow");
@@ -1836,10 +1754,7 @@ mod tests {
             &rest,
             "测试关注方向",
             "",
-            &super::DEFAULT_OPPORTUNITY_ID_PREFIXES
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect::<Vec<_>>(),
+            &super::default_opportunity_prefixes(),
         );
         // 必报段在前、资讯段在后。
         let must_at = prompt.find("第一部分 · 必报").expect("必报段");
@@ -1869,11 +1784,7 @@ mod tests {
     /// 权威漏洞源里「只带 CVE 编号」的条目也要必报（那是漏洞公告本身）。
     #[test]
     fn authoritative_source_cve_only_item_is_must_report() {
-        let dir = tempfile::tempdir().unwrap();
-        let store: Arc<dyn TaskStore> = Arc::new(
-            ru41::adapters::database::sqlite::SqliteTaskStore::open(&dir.path().join("s.db"))
-                .unwrap(),
-        );
+        let (_dir, store) = setup();
         let mut tracker = daily_tracker(store.clone(), 0);
         tracker.config.pool_keyword_filter = false;
         let (url, mut adv) = item("adv");
@@ -1908,11 +1819,7 @@ mod tests {
     /// 会把新闻挤掉（池子封顶 80，丢最旧的）。
     #[test]
     fn must_report_items_go_to_their_own_pool() {
-        let dir = tempfile::tempdir().unwrap();
-        let store: Arc<dyn TaskStore> = Arc::new(
-            ru41::adapters::database::sqlite::SqliteTaskStore::open(&dir.path().join("s.db"))
-                .unwrap(),
-        );
+        let (_dir, store) = setup();
         let (_, hour) = local_date_hour(ru41::util::now());
         if hour == 23 {
             return;
