@@ -9,10 +9,16 @@
 //! 别名表归一，避免动用户已经写好的笔记。
 
 use anyhow::Result;
-use ru41::domain::timetable::{StoredMeeting, TIMETABLE_DOC_KIND};
+use chrono::NaiveDate;
+use ru41::domain::timetable::{
+    SectionClock, StoredMeeting, TIMETABLE_DOC_KIND, TimetableSnapshot, WEEKDAY_NAMES, week_of,
+};
 use ru41::ports::{storage::TaskStore, vault::Vault};
 use serde::Serialize;
 use std::{collections::BTreeMap, collections::BTreeSet, sync::Arc};
+
+use crate::service::EXAM_DOC_KIND;
+use crate::source::ExamEntry;
 
 /// 一门课（按课表课程号聚合）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -64,7 +70,14 @@ pub struct CourseSyncConfig {
     pub vault_dir: String,
     /// 课表课程名 → Vault 目录名。
     pub aliases: BTreeMap<String, String>,
+    /// 学期第一周周一；缺省时回落到缓存元数据（`jwxt_meta`）。
+    pub semester_start: Option<NaiveDate>,
+    /// 节次作息表；缺省时回落到缓存元数据。
+    pub clock: Option<SectionClock>,
 }
+
+/// 学期根课程信息文件名（课表 + 考试安排）。
+pub const COURSE_INFO_FILE: &str = "课程信息.md";
 
 impl CourseSyncConfig {
     /// 归一课程名：别名表优先，否则用课表原名。
@@ -172,7 +185,79 @@ impl CourseSyncService {
             Ok(()) => {}
             Err(error) => report.failed.push(format!("{overview}: {error:#}")),
         }
+        let info = format!("{base}/{COURSE_INFO_FILE}");
+        match self.render_info().await {
+            Ok(body) => {
+                if let Err(error) = self.vault.write_file(&info, &body) {
+                    report.failed.push(format!("{info}: {error:#}"));
+                }
+            }
+            Err(error) => report.failed.push(format!("{info}: {error:#}")),
+        }
         Ok(report)
+    }
+
+    /// 课程信息正文：课表只留本周与未来周次，末尾附考试安排。
+    async fn render_info(&self) -> Result<String> {
+        let today = chrono::Local::now().date_naive();
+        let semester_start = self
+            .config
+            .semester_start
+            .or_else(|| crate::config::meta_semester_start(&*self.store));
+        let clock = self
+            .config
+            .clock
+            .clone()
+            .or_else(|| crate::config::meta_section_clock(&*self.store));
+        let snapshot = self.latest_snapshot()?;
+        let meetings = snapshot
+            .as_ref()
+            .map(|(_, snapshot)| snapshot.meetings.clone())
+            .unwrap_or_default();
+        let exams = self.exams_for(snapshot.as_ref().map(|(key, _)| key.as_str()))?;
+        Ok(render_course_info(
+            &meetings,
+            &exams,
+            semester_start,
+            clock.as_ref(),
+            today,
+        ))
+    }
+
+    /// 最近一次写入的课表快照（按 updated_at 取最新，避免学期推断在跨年窗口选错）。
+    fn latest_snapshot(&self) -> Result<Option<(String, TimetableSnapshot)>> {
+        let docs = self.store.documents(TIMETABLE_DOC_KIND, 20)?;
+        let mut best: Option<(String, TimetableSnapshot)> = None;
+        for doc in docs {
+            let Ok(snapshot) = serde_json::from_value::<TimetableSnapshot>(doc.value) else {
+                continue;
+            };
+            if best
+                .as_ref()
+                .map(|(_, current)| snapshot.updated_at > current.updated_at)
+                .unwrap_or(true)
+            {
+                best = Some((doc.id, snapshot));
+            }
+        }
+        Ok(best)
+    }
+
+    /// 考试安排：优先取与课表同学期的快照，否则取最近一次写入的那份。
+    fn exams_for(&self, term_key: Option<&str>) -> Result<Vec<ExamEntry>> {
+        if let Some(key) = term_key
+            && let Some(doc) = self.store.document(EXAM_DOC_KIND, key)?
+        {
+            return Ok(exam_items(&doc.value));
+        }
+        let docs = self.store.documents(EXAM_DOC_KIND, 20)?;
+        let newest = docs.into_iter().max_by_key(|doc| {
+            doc.value
+                .get("updated_at")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0)
+        });
+        Ok(newest.map(|doc| exam_items(&doc.value)).unwrap_or_default())
     }
 
     /// 学期目录下已有的课程目录名。
@@ -272,6 +357,199 @@ pub fn render_overview(entries: &[CourseEntry]) -> String {
             entry.course,
             entry.schedule_summary()
         ));
+    }
+    lines.join("\n")
+}
+
+/// 考试快照文档 → 条目（字段缺失/坏行跳过）。
+fn exam_items(value: &serde_json::Value) -> Vec<ExamEntry> {
+    value
+        .get("items")
+        .and_then(|items| items.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| serde_json::from_value::<ExamEntry>(item.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 周次紧凑写法：`[4,5,6,8,10,11]` → `4-6、8、10-11`。
+pub fn compact_weeks(weeks: &[u32]) -> String {
+    let mut sorted = weeks.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut parts: Vec<String> = Vec::new();
+    let mut start: Option<u32> = None;
+    let mut prev: Option<u32> = None;
+    for week in sorted {
+        match prev {
+            Some(last) if week == last + 1 => prev = Some(week),
+            Some(last) => {
+                let begin = start.unwrap_or(last);
+                parts.push(range_label(begin, last));
+                start = Some(week);
+                prev = Some(week);
+            }
+            None => {
+                start = Some(week);
+                prev = Some(week);
+            }
+        }
+    }
+    if let Some(last) = prev {
+        parts.push(range_label(start.unwrap_or(last), last));
+    }
+    parts.join("、")
+}
+
+fn range_label(start: u32, end: u32) -> String {
+    if start == end {
+        start.to_string()
+    } else {
+        format!("{start}-{end}")
+    }
+}
+
+/// 表格单元格转义（竖线会截断 Markdown 表格）。
+fn cell(text: &str) -> String {
+    let text = text.trim().replace('|', "\\|").replace('\n', " ");
+    if text.is_empty() {
+        "—".to_owned()
+    } else {
+        text
+    }
+}
+
+/// `2027-01-12(15:00-16:30)` → (`2027-01-12`, `15:00-16:30`)。
+fn exam_parts(raw: &str) -> (String, String) {
+    match raw.split_once('(') {
+        Some((date, rest)) => (
+            date.trim().to_owned(),
+            rest.trim_end_matches(')').trim().to_owned(),
+        ),
+        None => (raw.trim().to_owned(), String::new()),
+    }
+}
+
+fn exam_date(raw: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(exam_parts(raw).0.split_whitespace().next()?, "%Y-%m-%d").ok()
+}
+
+/// 学期根的课程信息正文：课表（只留本周与未来周次）+ 考试安排。
+pub fn render_course_info(
+    meetings: &[StoredMeeting],
+    exams: &[ExamEntry],
+    semester_start: Option<NaiveDate>,
+    clock: Option<&SectionClock>,
+    today: NaiveDate,
+) -> String {
+    let current_week = semester_start.map(|start| week_of(start, today));
+    let mut lines = vec!["# 学期课程信息".to_owned(), String::new()];
+    lines.push("> 由 jwxt（教务课表）自动生成；手动改动会被下次同步覆盖。".to_owned());
+    lines.push("> 课表只保留本周与未来周次，过去一周会在每周同步时自动移除。".to_owned());
+    lines.push(String::new());
+
+    let mut rows: Vec<&StoredMeeting> = meetings
+        .iter()
+        .filter(|meeting| match current_week {
+            Some(week) if week >= 1 => {
+                meeting.weeks.is_empty() || meeting.weeks.iter().any(|value| *value as i64 >= week)
+            }
+            _ => true,
+        })
+        .collect();
+    rows.sort_by_key(|meeting| {
+        (
+            meeting.weekday,
+            meeting.start_section.unwrap_or(u8::MAX),
+            meeting.course.clone(),
+        )
+    });
+
+    lines.push("## 课程表".to_owned());
+    lines.push(String::new());
+    match (semester_start, current_week) {
+        (Some(start), Some(week)) if week >= 1 => {
+            lines.push(format!("当前第 {week} 周（学期起点 {start}）。"));
+        }
+        (Some(start), _) => {
+            lines.push(format!("学期尚未开始（起点 {start}），以下为全部周次。"));
+        }
+        _ => {
+            lines.push("未配置学期起点，以下为全部周次。".to_owned());
+        }
+    }
+    lines.push(String::new());
+    if rows.is_empty() {
+        lines.push("- 暂无课表快照或本学期课程已全部结束。".to_owned());
+    } else {
+        lines.push("| 星期 | 节次 | 时间 | 课程 | 教师 | 教室 | 周次 |".to_owned());
+        lines.push("| --- | --- | --- | --- | --- | --- | --- |".to_owned());
+        for meeting in rows {
+            let weekday = WEEKDAY_NAMES
+                .get((meeting.weekday as usize).saturating_sub(1))
+                .copied()
+                .unwrap_or("—");
+            let time = clock
+                .and_then(|clock| clock.range_label(meeting.start_section, meeting.end_section))
+                .unwrap_or_default();
+            let weeks = if meeting.weeks.is_empty() {
+                meeting.weeks_raw.clone()
+            } else {
+                let remaining: Vec<u32> = match current_week {
+                    Some(week) if week >= 1 => meeting
+                        .weeks
+                        .iter()
+                        .copied()
+                        .filter(|value| *value as i64 >= week)
+                        .collect(),
+                    _ => meeting.weeks.clone(),
+                };
+                compact_weeks(&remaining)
+            };
+            lines.push(format!(
+                "| {} | {} | {} | {} | {} | {} | {} |",
+                weekday,
+                cell(&meeting.sections_raw),
+                cell(&time),
+                cell(&meeting.course),
+                cell(&meeting.teacher),
+                cell(&meeting.classroom),
+                cell(&weeks),
+            ));
+        }
+    }
+    lines.push(String::new());
+
+    let mut upcoming: Vec<&ExamEntry> = exams
+        .iter()
+        .filter(|exam| exam_date(&exam.time).is_none_or(|date| date >= today))
+        .collect();
+    upcoming.sort_by_key(|exam| {
+        let (date, time) = exam_parts(&exam.time);
+        (date, time, exam.course.clone())
+    });
+    lines.push("## 考试安排".to_owned());
+    lines.push(String::new());
+    if upcoming.is_empty() {
+        lines.push("- 暂无考试安排（教务尚未发布，或本学期考试已结束）。".to_owned());
+    } else {
+        lines.push("| 日期 | 时间 | 课程 | 考场 | 座位 | 方式 |".to_owned());
+        lines.push("| --- | --- | --- | --- | --- | --- |".to_owned());
+        for exam in upcoming {
+            let (date, time) = exam_parts(&exam.time);
+            lines.push(format!(
+                "| {} | {} | {} | {} | {} | {} |",
+                cell(&date),
+                cell(&time),
+                cell(&exam.course),
+                cell(&exam.room),
+                cell(&exam.seat),
+                cell(&exam.method),
+            ));
+        }
     }
     lines.join("\n")
 }

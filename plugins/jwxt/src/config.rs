@@ -207,6 +207,11 @@ impl JwxtSection {
                 .clone()
                 .unwrap_or_else(|| "01-Courses-课程/2026-Fall-大一上".to_owned()),
             aliases: self.course_aliases.clone().unwrap_or_default(),
+            semester_start: self
+                .semester_start
+                .as_deref()
+                .and_then(|raw| NaiveDate::parse_from_str(raw.trim(), "%Y-%m-%d").ok()),
+            clock: self.section_clock().ok().flatten(),
         })
     }
 

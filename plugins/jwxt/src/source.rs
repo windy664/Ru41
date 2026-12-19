@@ -14,7 +14,7 @@
 use anyhow::{Context, Result};
 use ru41::adapters::cas_login::{BROWSER_UA, CasClient, CasConfig, CasJar, Session, host_of};
 use ru41::domain::timetable::CourseMeeting;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -38,6 +38,34 @@ pub const SSO_PATH: &str = "/sso/lyiotlogin";
 const TIMETABLE_PATH: &str = "/jwglxt/kbcx/xskbcx_cxXsgrkb.html";
 /// 课表功能码（正方固定值）。
 const GNMKDM_KB: &str = "N2151";
+
+/// 学生考试安排查询（正方 jwglxt，考试管理→学生考试信息）。
+const EXAM_PATH: &str = "/jwglxt/kwgl/kscx_cxXsksxxIndex.html";
+/// 考试查询功能码（正方固定值）。
+const GNMKDM_EXAM: &str = "N358105";
+
+/// 一条考试安排（kbList 之外的第二类教务数据，随学期快照落库）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExamEntry {
+    /// 课程名（kcmc）。
+    pub course: String,
+    /// 课程号（kch）。
+    pub course_id: String,
+    /// 考试名称（ksmc），如「2026-2027学年第一学期期末考试」。
+    pub exam_name: String,
+    /// 考试时间原文（kssj），如 `2027-01-12(15:00-16:30)`。
+    pub time: String,
+    /// 考场（cdmc）。
+    pub room: String,
+    /// 座位号（zwh）。
+    pub seat: String,
+    /// 考试方式（ksfs），如「笔试」。
+    pub method: String,
+    /// 校区（xqmc）。
+    pub campus: String,
+    /// 学分（xf）。
+    pub credits: String,
+}
 
 /// 学期码：正方 xqm 编码。3=第一学期、12=第二学期、16=第三学期。
 pub const TERM_CODES: [(&str, &str); 3] = [("3", "1"), ("12", "2"), ("16", "3")];
@@ -77,6 +105,35 @@ struct KbEntry {
     xnm: Option<serde_json::Value>,
     #[serde(default)]
     xqm: Option<serde_json::Value>,
+}
+
+/// 考试查询响应（正方 doType=query 的分页包装，只取 items）。
+#[derive(Debug, Deserialize)]
+struct ExamResponse {
+    #[serde(default)]
+    items: Vec<ExamItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExamItem {
+    #[serde(default)]
+    kcmc: String,
+    #[serde(default)]
+    kch: String,
+    #[serde(default)]
+    ksmc: String,
+    #[serde(default)]
+    kssj: String,
+    #[serde(default)]
+    cdmc: String,
+    #[serde(default)]
+    zwh: String,
+    #[serde(default)]
+    ksfs: String,
+    #[serde(default)]
+    xqmc: String,
+    #[serde(default)]
+    xf: String,
 }
 
 /// CAS 登录失败的具体形态，调用方据此决定提示语。
@@ -251,6 +308,60 @@ impl JwxtClient {
         }
     }
 
+    /// 考试安排原始响应；会话有效时返回 Some(JSON 文本)，被踢回登录页返回 None。
+    async fn exam_raw(&self, xnm: &str, xqm: &str) -> Result<Option<String>> {
+        let response = self
+            .http
+            .post(format!(
+                "{}{EXAM_PATH}?doType=query&gnmkdm={GNMKDM_EXAM}",
+                self.jwxt_base
+            ))
+            .form(&[
+                ("xnm", xnm),
+                ("xqm", xqm),
+                ("_search", "false"),
+                ("queryModel.showCount", "500"),
+                ("queryModel.currentPage", "1"),
+                ("queryModel.sortName", ""),
+                ("queryModel.sortOrder", "asc"),
+            ])
+            .send()
+            .await
+            .context("考试安排请求失败")?;
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let text = response.text().await.context("考试安排响应读取失败")?;
+        if content_type.contains("json") {
+            Ok(Some(text))
+        } else {
+            // 302 跟随后落到登录页 HTML：会话失效
+            Ok(None)
+        }
+    }
+
+    /// 拉取并解析整学期考试安排。会话失效时返回 [`JwxtError::LoginRequired`]。
+    pub async fn exams(
+        &self,
+        xnm: &str,
+        xqm: &str,
+    ) -> std::result::Result<Vec<ExamEntry>, JwxtError> {
+        let Some(raw) = self.exam_raw(xnm, xqm).await.map_err(JwxtError::Other)? else {
+            self.ensure_session().await?;
+            let raw = self
+                .exam_raw(xnm, xqm)
+                .await
+                .map_err(JwxtError::Other)?
+                .context("重试后仍未取到考试安排（登录态失效）")
+                .map_err(JwxtError::Other)?;
+            return decode_exams(&raw);
+        };
+        decode_exams(&raw)
+    }
+
     /// 拉取并解析整学期课表。会话失效时返回 [`JwxtError::LoginRequired`]。
     pub async fn timetable(
         &self,
@@ -313,6 +424,28 @@ pub fn decode_timetable(raw: &str) -> std::result::Result<Vec<CourseMeeting>, Jw
         });
     }
     Ok(meetings)
+}
+
+/// 解析考试查询 JSON（items → ExamEntry；未知字段宽容忽略）。
+pub fn decode_exams(raw: &str) -> std::result::Result<Vec<ExamEntry>, JwxtError> {
+    let response: ExamResponse =
+        serde_json::from_str(raw).map_err(|err| JwxtError::Other(anyhow::anyhow!(err)))?;
+    Ok(response
+        .items
+        .into_iter()
+        .filter(|item| !item.kcmc.trim().is_empty() || !item.kssj.trim().is_empty())
+        .map(|item| ExamEntry {
+            course: item.kcmc,
+            course_id: item.kch,
+            exam_name: item.ksmc,
+            time: item.kssj,
+            room: item.cdmc,
+            seat: item.zwh,
+            method: item.ksfs,
+            campus: item.xqmc,
+            credits: item.xf,
+        })
+        .collect())
 }
 
 fn value_as_u8(value: &serde_json::Value) -> Option<u8> {
@@ -449,6 +582,22 @@ mod tests {
         assert_eq!(meetings[1].weeks.len(), 16);
         // 签名稳定：同字段不同顺序的字段集应产出同一签名
         assert_eq!(meetings[0].signature(), "ABC123|1|9-10节|第3周|T301|鲁鲜亮");
+    }
+
+    #[test]
+    fn decode_exams_parses_items_and_skips_empty_rows() {
+        let raw = r#"{"currentPage":1,"items":[
+            {"kcmc":"思想道德与法治","kch":"GE1050","ksmc":"期末考试","kssj":"2027-01-12(15:00-16:30)","cdmc":"T101","zwh":"1","ksfs":"笔试","xqmc":"广州校区","xf":"3.0","unknown":"忽略"},
+            {"kcmc":"","kssj":""}
+        ],"totalCount":1}"#;
+        let exams = decode_exams(raw).expect("decode");
+        assert_eq!(exams.len(), 1);
+        assert_eq!(exams[0].course, "思想道德与法治");
+        assert_eq!(exams[0].course_id, "GE1050");
+        assert_eq!(exams[0].time, "2027-01-12(15:00-16:30)");
+        assert_eq!(exams[0].room, "T101");
+        assert_eq!(exams[0].seat, "1");
+        assert_eq!(exams[0].method, "笔试");
     }
 
     #[test]

@@ -76,6 +76,7 @@ CAS SPA 内嵌 Ohdave RSA（BigInt.js，`setMaxDigits(131)`），配置里取 he
 | 接口 | 参数 | 说明 |
 |---|---|---|
 | `POST /jwglxt/kbcx/xskbcx_cxXsgrkb.html?gnmkdm=N2151` | form `xnm=<学年>`、`xqm=<学期码>`、`gnmkdm=N2151` | 学生个人课表，**一次返回整学期** |
+| `POST /jwglxt/kwgl/kscx_cxXsksxxIndex.html?doType=query&gnmkdm=N358105` | form `xnm`、`xqm`、`queryModel.showCount`、`queryModel.currentPage` 等 | 学生考试安排（`items`：`kcmc` 课程、`kssj` 时间 `2027-01-12(15:00-16:30)`、`cdmc` 考场、`zwh` 座位、`ksfs` 方式） |
 | `GET /jwglxt/kbcx/xskbcx_cxXskbcxIndex.html?gnmkdm=N2151` | — | 课表页面（前端仅渲染，无按周参数） |
 
 - 学期码 `xqm`：`3`=第一学期、`12`=第二学期、`16`=第三学期；`xnm` 为学年起始

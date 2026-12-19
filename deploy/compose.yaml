@@ -98,6 +98,19 @@ services:
     volumes: *ru41-volumes
     command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "jwxt", "run"]
 
+  # 课程信息.md（课表 + 考试安排）同步：只读 state.db 里的课表/考试快照，
+  # 不需要教务凭证；必须挂 Vault 才能写学期根目录。
+  jwxt-courses:
+    <<: *ru41-common
+    profiles: [jwxt]
+    volumes:
+      - ../ru41.toml:/etc/ru41/ru41.toml:ro
+      - ../.ru41:/data
+      - ../.ru41/plugins:/etc/ru41/plugins:ro
+      - ../plugins.d:/etc/ru41/plugins.d:ro
+      - ${RU41_VAULT_PATH:?set RU41_VAULT_PATH to the vault clone dir}:/vault
+    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "schedule", "run", "jwxt-courses"]
+
   chaoxing-work:
     <<: *ru41-common
     profiles: [chaoxing]

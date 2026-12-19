@@ -8,6 +8,9 @@ use std::sync::Arc;
 
 use crate::source::{JwxtClient, JwxtError};
 
+/// 考试安排快照的文档 kind（jwxt poll 写、课程信息同步读）。
+pub const EXAM_DOC_KIND: &str = "jwxt_exams";
+
 /// 教务课表监控配置（对应配置文件的 [sources.jwxt]）。
 #[derive(Debug, Clone)]
 pub struct JwxtConfig {
@@ -615,6 +618,39 @@ impl JwxtTracker {
         Ok((created, cancelled))
     }
 
+    /// 拉取考试安排并落快照（`jwxt_exams`，key `{xnm}#{xqm}`）。
+    /// 失败只记日志：考试信息是课表的附属数据，不能拖垮整轮课表同步。
+    async fn sync_exams(&self, xnm: &str, xqm: &str) -> Result<usize> {
+        let exams = match self.client.exams(xnm, xqm).await {
+            Ok(exams) => exams,
+            Err(err) => {
+                eprintln!("[jwxt] 考试安排拉取失败（不影响课表）：{err}");
+                return Ok(0);
+            }
+        };
+        let key = format!("{xnm}#{xqm}");
+        let doc = self.store.document(EXAM_DOC_KIND, &key)?;
+        let items = serde_json::to_value(&exams)?;
+        if doc
+            .as_ref()
+            .is_some_and(|doc| doc.value.get("items") == Some(&items))
+        {
+            return Ok(exams.len());
+        }
+        self.store.put_document(
+            EXAM_DOC_KIND,
+            &key,
+            doc.as_ref().map(|doc| doc.revision),
+            &serde_json::json!({
+                "xnm": xnm,
+                "xqm": xqm,
+                "updated_at": ru41::util::now(),
+                "items": items,
+            }),
+        )?;
+        Ok(exams.len())
+    }
+
     pub async fn poll_once(&self) -> Result<JwxtPollReport> {
         let today = chrono::Local::now().date_naive();
         let (xnm, xqm) = resolve_term(
@@ -671,6 +707,7 @@ impl JwxtTracker {
 
         let changes = self.diff_and_store(&xnm, &xqm, &meetings).await?;
         self.write_reader_meta(&term_key)?;
+        self.sync_exams(&xnm, &xqm).await?;
         self.mark_login_state(false).await?;
         if !changes.is_empty()
             && let Some(notifier) = &self.notifier
