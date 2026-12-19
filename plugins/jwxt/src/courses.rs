@@ -11,7 +11,7 @@
 use anyhow::Result;
 use chrono::NaiveDate;
 use ru41::domain::timetable::{
-    SectionClock, StoredMeeting, TIMETABLE_DOC_KIND, TimetableSnapshot, WEEKDAY_NAMES, week_of,
+    SectionClock, StoredMeeting, TIMETABLE_DOC_KIND, TimetableSnapshot, week_of,
 };
 use ru41::ports::{storage::TaskStore, vault::Vault};
 use serde::Serialize;
@@ -412,6 +412,31 @@ fn range_label(start: u32, end: u32) -> String {
     }
 }
 
+/// 行课条目的剩余周次标签（`16-18周`）；已无未来周次返回空串。
+fn meeting_weeks_label(meeting: &StoredMeeting, current_week: Option<i64>) -> String {
+    if meeting.weeks.is_empty() {
+        return if meeting.weeks_raw.trim().is_empty() {
+            String::new()
+        } else {
+            meeting.weeks_raw.clone()
+        };
+    }
+    let remaining: Vec<u32> = match current_week {
+        Some(week) if week >= 1 => meeting
+            .weeks
+            .iter()
+            .copied()
+            .filter(|value| *value as i64 >= week)
+            .collect(),
+        _ => meeting.weeks.clone(),
+    };
+    if remaining.is_empty() {
+        String::new()
+    } else {
+        format!("{}周", compact_weeks(&remaining))
+    }
+}
+
 /// 表格单元格转义（竖线会截断 Markdown 表格）。
 fn cell(text: &str) -> String {
     let text = text.trim().replace('|', "\\|").replace('\n', " ");
@@ -485,40 +510,71 @@ pub fn render_course_info(
     if rows.is_empty() {
         lines.push("- 暂无课表快照或本学期课程已全部结束。".to_owned());
     } else {
-        lines.push("| 星期 | 节次 | 时间 | 课程 | 教师 | 教室 | 周次 |".to_owned());
-        lines.push("| --- | --- | --- | --- | --- | --- | --- |".to_owned());
-        for meeting in rows {
-            let weekday = WEEKDAY_NAMES
-                .get((meeting.weekday as usize).saturating_sub(1))
-                .copied()
-                .unwrap_or("—");
+        // 横排课表：行 = 节次块，列 = 周一…周日。
+        let mut blocks: Vec<(u8, u8, String)> = Vec::new();
+        for meeting in &rows {
+            let key = (
+                meeting.start_section.unwrap_or(u8::MAX),
+                meeting.end_section.unwrap_or(u8::MAX),
+                meeting.sections_raw.clone(),
+            );
+            if !blocks.contains(&key) {
+                blocks.push(key);
+            }
+        }
+        blocks.sort_by_key(|(start, end, _)| (*start, *end));
+
+        lines.push("| 节次 | 周一 | 周二 | 周三 | 周四 | 周五 | 周六 | 周日 |".to_owned());
+        lines.push("| --- | --- | --- | --- | --- | --- | --- | --- |".to_owned());
+        for (start, end, label) in blocks {
             let time = clock
-                .and_then(|clock| clock.range_label(meeting.start_section, meeting.end_section))
+                .and_then(|clock| {
+                    clock.range_label(
+                        (start != u8::MAX).then_some(start),
+                        (end != u8::MAX).then_some(end),
+                    )
+                })
                 .unwrap_or_default();
-            let weeks = if meeting.weeks.is_empty() {
-                meeting.weeks_raw.clone()
-            } else {
-                let remaining: Vec<u32> = match current_week {
-                    Some(week) if week >= 1 => meeting
-                        .weeks
-                        .iter()
-                        .copied()
-                        .filter(|value| *value as i64 >= week)
-                        .collect(),
-                    _ => meeting.weeks.clone(),
-                };
-                compact_weeks(&remaining)
-            };
-            lines.push(format!(
-                "| {} | {} | {} | {} | {} | {} | {} |",
-                weekday,
-                cell(&meeting.sections_raw),
-                cell(&time),
-                cell(&meeting.course),
-                cell(&meeting.teacher),
-                cell(&meeting.classroom),
-                cell(&weeks),
-            ));
+            let mut line = format!("| {}", cell(&label));
+            if !time.is_empty() {
+                line.push_str(&format!("<br>{}", cell(&time)));
+            }
+            for day in 1..=7u8 {
+                let mut items: Vec<&StoredMeeting> = rows
+                    .iter()
+                    .copied()
+                    .filter(|meeting| {
+                        meeting.weekday == day
+                            && meeting.start_section.unwrap_or(u8::MAX) == start
+                            && meeting.end_section.unwrap_or(u8::MAX) == end
+                    })
+                    .collect();
+                items.sort_by(|left, right| left.course.cmp(&right.course));
+                let rendered: Vec<String> = items
+                    .into_iter()
+                    .map(|meeting| {
+                        let mut parts = vec![format!("**{}**", cell(&meeting.course))];
+                        let mut detail: Vec<String> = Vec::new();
+                        if !meeting.classroom.trim().is_empty() {
+                            detail.push(cell(&meeting.classroom));
+                        }
+                        if !meeting.teacher.trim().is_empty() {
+                            detail.push(cell(&meeting.teacher));
+                        }
+                        if !detail.is_empty() {
+                            parts.push(detail.join(" · "));
+                        }
+                        let weeks = meeting_weeks_label(meeting, current_week);
+                        if !weeks.is_empty() {
+                            parts.push(cell(&weeks));
+                        }
+                        parts.join("<br>")
+                    })
+                    .collect();
+                line.push_str(&format!(" | {}", rendered.join("<br><br>")));
+            }
+            line.push_str(" |");
+            lines.push(line);
         }
     }
     lines.push(String::new());
