@@ -1,6 +1,7 @@
 use crate::ports::vault::{InboxMove, SyncOutcome, Vault};
 use anyhow::{Context, Result, bail};
 use std::fs::File;
+#[cfg(unix)]
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -99,10 +100,16 @@ impl GitVault {
         let lock_path = self.path.join(".git/ru41.lock");
         let file = File::create(&lock_path)
             .with_context(|| format!("cannot create {}", lock_path.display()))?;
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-        if rc != 0 {
-            bail!("cannot lock {}", lock_path.display());
+        // 非 Unix 平台没有 flock：句柄仍持有到作用域结束，语义降级为进程内串行。
+        #[cfg(unix)]
+        {
+            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+            if rc != 0 {
+                bail!("cannot lock {}", lock_path.display());
+            }
         }
+        #[cfg(not(unix))]
+        let _ = &file;
         op(self)
     }
 

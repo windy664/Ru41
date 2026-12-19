@@ -5,6 +5,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
     paths-ignore:
       - 'docs/**'
       - '**.md'
@@ -71,7 +72,8 @@ jobs:
   # 代价是 check 红了镜像照推——但镜像推了也不会自动部署，部署仍以 CI 全绿为准。
   # PR 不推镜像。
   image:
-    if: github.event_name != 'pull_request'
+    # tag 推送只出 CLI 产物，不覆盖生产镜像的 :latest（镜像仍由 main 的 CI 负责）。
+    if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -94,3 +96,107 @@ jobs:
           push: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # 跨平台 CLI 产物（只出 ru41 本体；生产 Docker 镜像链完全不受影响）。
+  # Linux x86_64 / macOS 通用（arm64+x86_64 用 lipo 合体）/ Windows x86_64。
+  # 打 tag 或手动触发必然出；main 每次 push 也出，方便直接下载。
+  cli:
+    if: github.event_name != 'pull_request'
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            asset: linux-x86_64
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            asset: macos-universal
+            target: universal
+          - os: windows-latest
+            asset: windows-x86_64
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cli-${{ matrix.asset }}
+
+      - name: Install Rust
+        run: rustup toolchain install 1.99 --profile minimal
+
+      - name: 计算产物版本号
+        id: ref
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.target }}" == "universal" ]]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+            cargo +1.99 build --locked --release --bin ru41 --target aarch64-apple-darwin
+            cargo +1.99 build --locked --release --bin ru41 --target x86_64-apple-darwin
+            mkdir -p target/universal/release
+            lipo -create \
+              -output target/universal/release/ru41 \
+              target/aarch64-apple-darwin/release/ru41 \
+              target/x86_64-apple-darwin/release/ru41
+          else
+            cargo +1.99 build --locked --release --bin ru41 --target "${{ matrix.target }}"
+          fi
+
+      - name: 选出二进制并冒烟
+        id: bin
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.target }}" == "universal" ]]; then
+            bin="target/universal/release/ru41"
+          else
+            bin="target/${{ matrix.target }}/release/ru41"
+          fi
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then
+            bin="${bin}.exe"
+          fi
+          "$bin" --help > /dev/null
+          echo "path=$bin" >> "$GITHUB_OUTPUT"
+
+      - name: 打包（tar.gz）
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="ru41-${{ steps.ref.outputs.name }}-${{ matrix.asset }}"
+          mkdir -p dist
+          cp "${{ steps.bin.outputs.path }}" dist/ru41
+          chmod +x dist/ru41
+          cp ru41.example.toml dist/
+          tar -C dist -czf "${name}.tar.gz" ru41 ru41.example.toml
+
+      - name: 打包（zip）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $name = "ru41-${{ steps.ref.outputs.name }}-${{ matrix.asset }}"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "${{ steps.bin.outputs.path }}" dist/ru41.exe
+          Copy-Item ru41.example.toml dist/
+          Compress-Archive -Path dist/* -DestinationPath "$name.zip" -Force
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: ru41-${{ steps.ref.outputs.name }}-${{ matrix.asset }}
+          path: ru41-${{ steps.ref.outputs.name }}-${{ matrix.asset }}.*
+          if-no-files-found: error
+          retention-days: 30

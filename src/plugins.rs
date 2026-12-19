@@ -76,7 +76,10 @@ pub fn load_all(dir: &Path) -> Result<usize> {
     if dir.is_dir() {
         for entry in std::fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
             let path = entry?.path();
-            if path.extension().is_some_and(|e| e == "so") {
+            if path
+                .extension()
+                .is_some_and(|e| e == std::env::consts::DLL_EXTENSION)
+            {
                 so_files.push(path);
             }
         }
@@ -94,7 +97,10 @@ pub fn load_all(dir: &Path) -> Result<usize> {
     for path in so_files {
         if let Some(names) = &allowlist {
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            let name = stem.strip_prefix("libru41_plugin_").unwrap_or(stem);
+            let name = stem
+                .strip_prefix(std::env::consts::DLL_PREFIX)
+                .unwrap_or(stem);
+            let name = name.strip_prefix("ru41_plugin_").unwrap_or(name);
             if !names.contains(name) {
                 continue;
             }

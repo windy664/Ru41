@@ -76,6 +76,13 @@ cargo run --locked -- backends
 
 `init` 幂等创建最小配置、数据目录和数据库，不覆盖已有配置，也不接收密钥。`doctor` 默认只做离线检查；`doctor --deep` 才会连接数据库并真实调用模型。`backends` 查看已注册底座。
 
+### 不用 Docker：预编译 CLI
+
+CI 的 `cli` job 产出 **Linux x86_64 / macOS 通用（arm64 + x86_64）/ Windows x86_64** 的
+`ru41-<版本>-<平台>.tar.gz`（Windows 为 `.zip`），可在 Actions 运行记录或打 tag 后下载。
+解压后直接 `./ru41 init --non-interactive` 就能用，不需要 Docker；迁移脚本已内嵌在二进制里。
+注意产物只含宿主本体：`.so` 插件仍需按目标平台单独编译（握手要求同一工具链与 plugin-api 版本）。
+
 常用运维命令：
 
 ```bash

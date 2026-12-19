@@ -644,10 +644,15 @@ fn plugin_binaries(dir: &Path) -> Result<Vec<String>> {
     if dir.is_dir() {
         for entry in std::fs::read_dir(dir)? {
             let path = entry?.path();
-            if path.extension().is_some_and(|extension| extension == "so")
+            if path
+                .extension()
+                .is_some_and(|extension| extension == std::env::consts::DLL_EXTENSION)
                 && let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
             {
-                names.insert(stem.strip_prefix("libru41_plugin_").unwrap_or(stem).into());
+                let stem = stem
+                    .strip_prefix(std::env::consts::DLL_PREFIX)
+                    .unwrap_or(stem);
+                names.insert(stem.strip_prefix("ru41_plugin_").unwrap_or(stem).into());
             }
         }
     }
@@ -758,6 +763,8 @@ fn set_private_permissions(path: &Path) -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     }
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
 }
 

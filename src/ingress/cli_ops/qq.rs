@@ -375,8 +375,6 @@ mod tests {
 
     #[test]
     fn credentials_are_written_atomically_without_reformatting_other_config() {
-        use std::os::unix::fs::PermissionsExt;
-
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("ru41.toml");
         std::fs::write(
@@ -396,8 +394,12 @@ mod tests {
             config.channel.qq.app_secret.as_deref(),
             Some("new-client-secret")
         );
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o077, 0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0);
+        }
         assert!(!path.with_extension("toml.tmp").exists());
     }
 }
