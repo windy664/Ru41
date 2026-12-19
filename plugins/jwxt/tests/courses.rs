@@ -142,19 +142,20 @@ fn course_info_drops_past_weeks_and_appends_upcoming_exams() {
     let text = render_course_info(&meetings, &exams, Some(start), Some(&clock), today);
     assert!(text.contains("当前第 15 周"), "{text}");
     assert!(
-        text.contains("| 节次 | 时间 | 周一 | 周二 | 周三 | 周四 | 周五 | 周六 | 周日 |"),
-        "星期必须横排、节次与时间分列：{text}"
-    );
-    assert!(
-        text.contains("| 1-2节 | 09:00-10:20 | **高等数学I(理)**<br>T101 · 蔡承峰<br>15-19周"),
+        text.contains("### 第 15 周（12-14 ~ 12-20） · 本周"),
         "{text}"
+    );
+    assert!(text.contains("### 第 19 周"), "未来周次也要显示：{text}");
+    assert!(!text.contains("### 第 14 周"), "过去周次必须移除：{text}");
+    assert_eq!(text.matches("### 第 ").count(), 5, "{text}");
+    assert!(
+        text.contains("| 1-2节 | 09:00-10:20 | **高等数学I(理)**<br>T101 · 蔡承峰 |"),
+        "每周仍保持横排网格：{text}"
     );
     assert!(
         !text.contains("↳"),
         "全部是连续大节时不应拆分或出现延续标记：{text}"
     );
-    assert!(text.contains("15-19"), "过去周次必须被移除：{text}");
-    assert!(!text.contains("4-14"), "过去周次仍在：{text}");
     assert!(!text.contains("已结束的课"), "整门课都过期时应移除：{text}");
     assert!(text.contains("## 考试安排"), "{text}");
     assert!(text.contains("思想道德与法治"), "{text}");
@@ -162,8 +163,26 @@ fn course_info_drops_past_weeks_and_appends_upcoming_exams() {
 }
 
 #[test]
+fn course_info_skips_weeks_without_classes() {
+    let start = chrono::NaiveDate::from_ymd_opt(2026, 9, 7).unwrap();
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap(); // 第 15 周
+    let meetings = vec![
+        meeting("高数", 1, vec![15, 17]),
+        meeting("只在第十五周", 2, vec![15]),
+    ];
+    let text = render_course_info(&meetings, &[], Some(start), None, today);
+    assert!(text.contains("### 第 15 周"), "{text}");
+    assert!(text.contains("### 第 17 周"), "{text}");
+    assert!(!text.contains("### 第 16 周"), "没课的周次不要显示：{text}");
+    let week17 = text.split("### 第 17 周").nth(1).expect("第 17 周");
+    assert!(week17.contains("高数"), "{week17}");
+    assert!(!week17.contains("只在第十五周"), "{week17}");
+}
+
+#[test]
 fn course_info_splits_sections_only_when_ranges_need_it() {
-    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+    let start = chrono::NaiveDate::from_ymd_opt(2026, 9, 7).unwrap();
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap(); // 第 15 周
     let clock = SectionClock {
         times: ["09:00", "09:40", "10:40", "11:20"]
             .iter()
@@ -173,10 +192,10 @@ fn course_info_splits_sections_only_when_ranges_need_it() {
     };
     // 1-4 与 2-3 重叠：必须拆出 1 / 2-3 / 4 三行才能放得下。
     let meetings = vec![
-        meeting_with_sections("高等数学I(理)", 1, 1, 4, (4..=19).collect()),
-        meeting_with_sections("线性代数", 1, 2, 3, (4..=19).collect()),
+        meeting_with_sections("高等数学I(理)", 1, 1, 4, vec![15]),
+        meeting_with_sections("线性代数", 1, 2, 3, vec![15]),
     ];
-    let text = render_course_info(&meetings, &[], None, Some(&clock), today);
+    let text = render_course_info(&meetings, &[], Some(start), Some(&clock), today);
     assert!(text.contains("| 1节 |"), "{text}");
     assert!(text.contains("| 2-3节 |"), "{text}");
     assert!(text.contains("| 4节 |"), "{text}");
@@ -199,6 +218,7 @@ fn course_info_without_term_shows_all_weeks_and_notes() {
         today,
     );
     assert!(text.contains("未配置学期起点"), "{text}");
-    assert!(text.contains("4-19"), "{text}");
+    assert!(text.contains("### 第 4 周"), "{text}");
+    assert!(text.contains("### 第 19 周"), "{text}");
     assert!(text.contains("暂无考试安排"), "{text}");
 }

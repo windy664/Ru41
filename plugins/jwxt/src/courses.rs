@@ -9,7 +9,7 @@
 //! 别名表归一，避免动用户已经写好的笔记。
 
 use anyhow::Result;
-use chrono::NaiveDate;
+use chrono::{Duration, NaiveDate};
 use ru41::domain::timetable::{
     SectionClock, StoredMeeting, TIMETABLE_DOC_KIND, TimetableSnapshot, week_of,
 };
@@ -412,40 +412,14 @@ fn range_label(start: u32, end: u32) -> String {
     }
 }
 
-/// 行课条目的剩余周次标签（`16-18周`）；已无未来周次返回空串。
-fn meeting_weeks_label(meeting: &StoredMeeting, current_week: Option<i64>) -> String {
-    if meeting.weeks.is_empty() {
-        return if meeting.weeks_raw.trim().is_empty() {
-            String::new()
-        } else {
-            meeting.weeks_raw.clone()
-        };
-    }
-    let remaining: Vec<u32> = match current_week {
-        Some(week) if week >= 1 => meeting
-            .weeks
-            .iter()
-            .copied()
-            .filter(|value| *value as i64 >= week)
-            .collect(),
-        _ => meeting.weeks.clone(),
-    };
-    if remaining.is_empty() {
-        String::new()
-    } else {
-        format!("{}周", compact_weeks(&remaining))
-    }
-}
-
 /// 行课条目的节次范围（start..=end）；节次缺失返回 None。
 fn meeting_span(meeting: &StoredMeeting) -> Option<(u8, u8)> {
     let start = meeting.start_section?;
     Some((start, meeting.end_section.unwrap_or(start).max(start)))
 }
 
-/// 课表单元格正文：**课程** / 教室 · 教师 / 剩余周次。
-fn meeting_cell(meeting: &StoredMeeting, current_week: Option<i64>) -> String {
-    let mut parts = vec![format!("**{}**", cell(&meeting.course))];
+/// 课表单元格正文：**课程** / 教室 · 教师。
+fn meeting_cell(meeting: &StoredMeeting) -> String {
     let mut detail: Vec<String> = Vec::new();
     if !meeting.classroom.trim().is_empty() {
         detail.push(cell(&meeting.classroom));
@@ -453,14 +427,11 @@ fn meeting_cell(meeting: &StoredMeeting, current_week: Option<i64>) -> String {
     if !meeting.teacher.trim().is_empty() {
         detail.push(cell(&meeting.teacher));
     }
-    if !detail.is_empty() {
-        parts.push(detail.join(" · "));
+    if detail.is_empty() {
+        format!("**{}**", cell(&meeting.course))
+    } else {
+        format!("**{}**<br>{}", cell(&meeting.course), detail.join(" · "))
     }
-    let weeks = meeting_weeks_label(meeting, current_week);
-    if !weeks.is_empty() {
-        parts.push(cell(&weeks));
-    }
-    parts.join("<br>")
 }
 
 /// 表格单元格转义（竖线会截断 Markdown 表格）。
@@ -499,7 +470,9 @@ pub fn render_course_info(
     let current_week = semester_start.map(|start| week_of(start, today));
     let mut lines = vec!["# 学期课程信息".to_owned(), String::new()];
     lines.push("> 由 jwxt（教务课表）自动生成；手动改动会被下次同步覆盖。".to_owned());
-    lines.push("> 课表只保留本周与未来周次，过去一周会在每周同步时自动移除。".to_owned());
+    lines.push(
+        "> 课表按周列出本周与未来周次的课；没课的周次不显示，过去一周会自动移除。".to_owned(),
+    );
     lines.push(String::new());
 
     let mut rows: Vec<&StoredMeeting> = meetings
@@ -536,112 +509,71 @@ pub fn render_course_info(
     if rows.is_empty() {
         lines.push("- 暂无课表快照或本学期课程已全部结束。".to_owned());
     } else {
-        // 横排课表：行 = 节次区间，列 = 周一…周日。
-        //
-        // 行边界由所有课程的实际节次范围智能推导：全是 1-2、3-4 这种
-        // 对齐的连续大节时，就保持 7 行大节不拆；只有出现单节、跨大节
-        // （如 1-3、5-7）或互相重叠的范围时，才在必要处拆成更细的
-        // 区间。跨区间课程在起始行写完整信息，后续行用 ↳ 表示延续。
-        let mut boundaries: Vec<u16> = Vec::new();
+        // 按周延续：每个有课的周一张横排网格（节次 × 星期），
+        // 只列该周实际要上的课；没课的周次不显示，过去周次自动消失。
+        let mut weeks: Vec<u32> = Vec::new();
         for meeting in &rows {
-            let Some(start) = meeting.start_section else {
-                continue;
-            };
-            let end = meeting.end_section.unwrap_or(start).max(start);
-            boundaries.push(start as u16);
-            boundaries.push(end as u16 + 1);
+            weeks.extend(meeting.weeks.iter().copied());
         }
-        boundaries.sort_unstable();
-        boundaries.dedup();
-        let intervals: Vec<(u8, u8)> = boundaries
-            .windows(2)
-            .filter_map(|pair| {
-                let start: u8 = pair[0].try_into().ok()?;
-                let end: u8 = (pair[1] - 1).try_into().ok()?;
-                Some((start, end))
-            })
-            .collect();
-
-        lines.push("| 节次 | 时间 | 周一 | 周二 | 周三 | 周四 | 周五 | 周六 | 周日 |".to_owned());
-        lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- |".to_owned());
-        let mut has_continuation = false;
-        for (start, end) in intervals {
-            let time = clock
-                .and_then(|clock| clock.range_label(Some(start), Some(end)))
-                .unwrap_or_default();
-            let label = if start == end {
-                format!("{start}节")
-            } else {
-                format!("{start}-{end}节")
-            };
-            let mut line = format!("| {} | {}", label, cell(&time));
-            for day in 1..=7u8 {
-                let mut items: Vec<(bool, &StoredMeeting)> = rows
-                    .iter()
-                    .copied()
-                    .filter(|meeting| {
-                        meeting.weekday == day
-                            && meeting_span(meeting)
-                                .map(|(s, e)| s <= end && e >= start)
-                                .unwrap_or(false)
-                    })
-                    .map(|meeting| (meeting.start_section == Some(start), meeting))
-                    .collect();
-                items.sort_by(|(left_start, left), (right_start, right)| {
-                    right_start
-                        .cmp(left_start)
-                        .then(left.course.cmp(&right.course))
-                });
-                let rendered: Vec<String> = items
-                    .into_iter()
-                    .map(|(is_start, meeting)| {
-                        if is_start {
-                            meeting_cell(meeting, current_week)
-                        } else {
-                            has_continuation = true;
-                            "↳".to_owned()
-                        }
-                    })
-                    .collect();
-                line.push_str(&format!(" | {}", rendered.join("<br><br>")));
-            }
-            line.push_str(" |");
-            lines.push(line);
+        if let Some(current) = current_week {
+            weeks.retain(|week| *week as i64 >= current);
         }
-
-        // 无法解析出节次的条目：按原始节次文本分块。
-        let mut labels: Vec<String> = rows
+        weeks.sort_unstable();
+        weeks.dedup();
+        let mut unknown: Vec<&StoredMeeting> = rows
             .iter()
-            .filter(|meeting| meeting.start_section.is_none())
-            .map(|meeting| meeting.sections_raw.clone())
+            .copied()
+            .filter(|meeting| meeting.weeks.is_empty())
             .collect();
-        labels.sort();
-        labels.dedup();
-        for label in labels {
-            let mut line = format!("| {} | —", cell(&label));
-            for day in 1..=7u8 {
-                let mut items: Vec<&StoredMeeting> = rows
-                    .iter()
-                    .copied()
-                    .filter(|meeting| {
-                        meeting.weekday == day
-                            && meeting.start_section.is_none()
-                            && meeting.sections_raw == label
-                    })
-                    .collect();
-                items.sort_by(|left, right| left.course.cmp(&right.course));
-                let rendered: Vec<String> = items
-                    .into_iter()
-                    .map(|meeting| meeting_cell(meeting, current_week))
-                    .collect();
-                line.push_str(&format!(" | {}", rendered.join("<br><br>")));
-            }
-            line.push_str(" |");
-            lines.push(line);
+        unknown.sort_by_key(|meeting| {
+            (
+                meeting.weekday,
+                meeting.start_section.unwrap_or(u8::MAX),
+                meeting.course.clone(),
+            )
+        });
+
+        if weeks.is_empty() && unknown.is_empty() {
+            lines.push("- 暂无课表快照或本学期课程已全部结束。".to_owned());
         }
-        if has_continuation {
+        for week in weeks {
+            let items: Vec<&StoredMeeting> = rows
+                .iter()
+                .copied()
+                .filter(|meeting| meeting.weeks.contains(&week))
+                .collect();
+            if items.is_empty() {
+                continue;
+            }
+            let mut heading = format!("### 第 {week} 周");
+            if let Some(start) = semester_start {
+                let monday = start + Duration::days((week as i64 - 1) * 7);
+                let sunday = monday + Duration::days(6);
+                heading.push_str(&format!(
+                    "（{} ~ {}）",
+                    monday.format("%m-%d"),
+                    sunday.format("%m-%d")
+                ));
+            }
+            if current_week == Some(week as i64) {
+                heading.push_str(" · 本周");
+            }
+            lines.push(heading);
             lines.push(String::new());
-            lines.push("> ↳ 表示该节是上一节课程的延续。".to_owned());
+            if render_week_grid(&items, clock, &mut lines) {
+                lines.push(String::new());
+                lines.push("> ↳ 表示该节是上一节课程的延续。".to_owned());
+            }
+            lines.push(String::new());
+        }
+        if !unknown.is_empty() {
+            lines.push("### 周次未注明".to_owned());
+            lines.push(String::new());
+            if render_week_grid(&unknown, clock, &mut lines) {
+                lines.push(String::new());
+                lines.push("> ↳ 表示该节是上一节课程的延续。".to_owned());
+            }
+            lines.push(String::new());
         }
     }
     lines.push(String::new());
@@ -675,6 +607,112 @@ pub fn render_course_info(
         }
     }
     lines.join("\n")
+}
+
+/// 一周的横排网格（节次 × 周一到周日）；返回是否出现 ↳ 延续标记。
+///
+/// 行边界由该周课程的实际节次范围智能推导：全是 1-2、3-4 这种对齐的
+/// 连续大节时保持大节不拆；只有单节、跨大节或互相重叠时才细分。
+fn render_week_grid(
+    meetings: &[&StoredMeeting],
+    clock: Option<&SectionClock>,
+    lines: &mut Vec<String>,
+) -> bool {
+    let mut boundaries: Vec<u16> = Vec::new();
+    for meeting in meetings {
+        let Some(start) = meeting.start_section else {
+            continue;
+        };
+        let end = meeting.end_section.unwrap_or(start).max(start);
+        boundaries.push(start as u16);
+        boundaries.push(end as u16 + 1);
+    }
+    boundaries.sort_unstable();
+    boundaries.dedup();
+    let intervals: Vec<(u8, u8)> = boundaries
+        .windows(2)
+        .filter_map(|pair| {
+            let start: u8 = pair[0].try_into().ok()?;
+            let end: u8 = (pair[1] - 1).try_into().ok()?;
+            Some((start, end))
+        })
+        .collect();
+
+    lines.push("| 节次 | 时间 | 周一 | 周二 | 周三 | 周四 | 周五 | 周六 | 周日 |".to_owned());
+    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- |".to_owned());
+    let mut has_continuation = false;
+    for (start, end) in intervals {
+        let time = clock
+            .and_then(|clock| clock.range_label(Some(start), Some(end)))
+            .unwrap_or_default();
+        let label = if start == end {
+            format!("{start}节")
+        } else {
+            format!("{start}-{end}节")
+        };
+        let mut line = format!("| {} | {}", label, cell(&time));
+        for day in 1..=7u8 {
+            let mut items: Vec<(bool, &StoredMeeting)> = meetings
+                .iter()
+                .copied()
+                .filter(|meeting| {
+                    meeting.weekday == day
+                        && meeting_span(meeting)
+                            .map(|(s, e)| s <= end && e >= start)
+                            .unwrap_or(false)
+                })
+                .map(|meeting| (meeting.start_section == Some(start), meeting))
+                .collect();
+            items.sort_by(|(left_start, left), (right_start, right)| {
+                right_start
+                    .cmp(left_start)
+                    .then(left.course.cmp(&right.course))
+            });
+            let rendered: Vec<String> = items
+                .into_iter()
+                .map(|(is_start, meeting)| {
+                    if is_start {
+                        meeting_cell(meeting)
+                    } else {
+                        has_continuation = true;
+                        "↳".to_owned()
+                    }
+                })
+                .collect();
+            line.push_str(&format!(" | {}", rendered.join("<br><br>")));
+        }
+        line.push_str(" |");
+        lines.push(line);
+    }
+
+    // 无法解析出节次的条目：按原始节次文本分块。
+    let mut labels: Vec<String> = meetings
+        .iter()
+        .filter(|meeting| meeting.start_section.is_none())
+        .map(|meeting| meeting.sections_raw.clone())
+        .collect();
+    labels.sort();
+    labels.dedup();
+    for label in labels {
+        let mut line = format!("| {} | —", cell(&label));
+        for day in 1..=7u8 {
+            let mut items: Vec<&StoredMeeting> = meetings
+                .iter()
+                .copied()
+                .filter(|meeting| {
+                    meeting.weekday == day
+                        && meeting.start_section.is_none()
+                        && meeting.sections_raw == label
+                })
+                .collect();
+            items.sort_by(|left, right| left.course.cmp(&right.course));
+            let rendered: Vec<String> = items.into_iter().map(meeting_cell).collect();
+            line.push_str(&format!(" | {}", rendered.join("<br><br>")));
+        }
+        line.push_str(" |");
+        lines.push(line);
+    }
+    has_continuation
 }
 
 /// 轮询任务接口：课程目录同步每小时跑一次。
