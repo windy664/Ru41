@@ -132,11 +132,11 @@ fn course_info_drops_past_weeks_and_appends_upcoming_exams() {
     let text = render_course_info(&meetings, &exams, Some(start), Some(&clock), today);
     assert!(text.contains("当前第 15 周"), "{text}");
     assert!(
-        text.contains("| 节次 | 周一 | 周二 | 周三 | 周四 | 周五 | 周六 | 周日 |"),
-        "星期必须横排：{text}"
+        text.contains("| 节次 | 时间 | 周一 | 周二 | 周三 | 周四 | 周五 | 周六 | 周日 |"),
+        "星期必须横排、节次与时间分列：{text}"
     );
     assert!(
-        text.contains("**高等数学I(理)**<br>T101 · 蔡承峰<br>15-19周"),
+        text.contains("| 1-2节 | 09:00-10:20 | **高等数学I(理)**<br>T101 · 蔡承峰<br>15-19周"),
         "{text}"
     );
     assert!(text.contains("15-19"), "过去周次必须被移除：{text}");

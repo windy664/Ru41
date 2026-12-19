@@ -524,8 +524,8 @@ pub fn render_course_info(
         }
         blocks.sort_by_key(|(start, end, _)| (*start, *end));
 
-        lines.push("| 节次 | 周一 | 周二 | 周三 | 周四 | 周五 | 周六 | 周日 |".to_owned());
-        lines.push("| --- | --- | --- | --- | --- | --- | --- | --- |".to_owned());
+        lines.push("| 节次 | 时间 | 周一 | 周二 | 周三 | 周四 | 周五 | 周六 | 周日 |".to_owned());
+        lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- |".to_owned());
         for (start, end, label) in blocks {
             let time = clock
                 .and_then(|clock| {
@@ -535,10 +535,7 @@ pub fn render_course_info(
                     )
                 })
                 .unwrap_or_default();
-            let mut line = format!("| {}", cell(&label));
-            if !time.is_empty() {
-                line.push_str(&format!("<br>{}", cell(&time)));
-            }
+            let mut line = format!("| {} | {}", cell(&label), cell(&time));
             for day in 1..=7u8 {
                 let mut items: Vec<&StoredMeeting> = rows
                     .iter()
