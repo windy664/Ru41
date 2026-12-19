@@ -437,6 +437,32 @@ fn meeting_weeks_label(meeting: &StoredMeeting, current_week: Option<i64>) -> St
     }
 }
 
+/// 行课条目的节次范围（start..=end）；节次缺失返回 None。
+fn meeting_span(meeting: &StoredMeeting) -> Option<(u8, u8)> {
+    let start = meeting.start_section?;
+    Some((start, meeting.end_section.unwrap_or(start).max(start)))
+}
+
+/// 课表单元格正文：**课程** / 教室 · 教师 / 剩余周次。
+fn meeting_cell(meeting: &StoredMeeting, current_week: Option<i64>) -> String {
+    let mut parts = vec![format!("**{}**", cell(&meeting.course))];
+    let mut detail: Vec<String> = Vec::new();
+    if !meeting.classroom.trim().is_empty() {
+        detail.push(cell(&meeting.classroom));
+    }
+    if !meeting.teacher.trim().is_empty() {
+        detail.push(cell(&meeting.teacher));
+    }
+    if !detail.is_empty() {
+        parts.push(detail.join(" · "));
+    }
+    let weeks = meeting_weeks_label(meeting, current_week);
+    if !weeks.is_empty() {
+        parts.push(cell(&weeks));
+    }
+    parts.join("<br>")
+}
+
 /// 表格单元格转义（竖线会截断 Markdown 表格）。
 fn cell(text: &str) -> String {
     let text = text.trim().replace('|', "\\|").replace('\n', " ");
@@ -510,68 +536,112 @@ pub fn render_course_info(
     if rows.is_empty() {
         lines.push("- 暂无课表快照或本学期课程已全部结束。".to_owned());
     } else {
-        // 横排课表：行 = 节次块，列 = 周一…周日。
-        let mut blocks: Vec<(u8, u8, String)> = Vec::new();
+        // 横排课表：行 = 节次区间，列 = 周一…周日。
+        //
+        // 行边界由所有课程的实际节次范围智能推导：全是 1-2、3-4 这种
+        // 对齐的连续大节时，就保持 7 行大节不拆；只有出现单节、跨大节
+        // （如 1-3、5-7）或互相重叠的范围时，才在必要处拆成更细的
+        // 区间。跨区间课程在起始行写完整信息，后续行用 ↳ 表示延续。
+        let mut boundaries: Vec<u16> = Vec::new();
         for meeting in &rows {
-            let key = (
-                meeting.start_section.unwrap_or(u8::MAX),
-                meeting.end_section.unwrap_or(u8::MAX),
-                meeting.sections_raw.clone(),
-            );
-            if !blocks.contains(&key) {
-                blocks.push(key);
-            }
+            let Some(start) = meeting.start_section else {
+                continue;
+            };
+            let end = meeting.end_section.unwrap_or(start).max(start);
+            boundaries.push(start as u16);
+            boundaries.push(end as u16 + 1);
         }
-        blocks.sort_by_key(|(start, end, _)| (*start, *end));
+        boundaries.sort_unstable();
+        boundaries.dedup();
+        let intervals: Vec<(u8, u8)> = boundaries
+            .windows(2)
+            .filter_map(|pair| {
+                let start: u8 = pair[0].try_into().ok()?;
+                let end: u8 = (pair[1] - 1).try_into().ok()?;
+                Some((start, end))
+            })
+            .collect();
 
         lines.push("| 节次 | 时间 | 周一 | 周二 | 周三 | 周四 | 周五 | 周六 | 周日 |".to_owned());
         lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- |".to_owned());
-        for (start, end, label) in blocks {
+        let mut has_continuation = false;
+        for (start, end) in intervals {
             let time = clock
-                .and_then(|clock| {
-                    clock.range_label(
-                        (start != u8::MAX).then_some(start),
-                        (end != u8::MAX).then_some(end),
-                    )
-                })
+                .and_then(|clock| clock.range_label(Some(start), Some(end)))
                 .unwrap_or_default();
-            let mut line = format!("| {} | {}", cell(&label), cell(&time));
+            let label = if start == end {
+                format!("{start}节")
+            } else {
+                format!("{start}-{end}节")
+            };
+            let mut line = format!("| {} | {}", label, cell(&time));
             for day in 1..=7u8 {
-                let mut items: Vec<&StoredMeeting> = rows
+                let mut items: Vec<(bool, &StoredMeeting)> = rows
                     .iter()
                     .copied()
                     .filter(|meeting| {
                         meeting.weekday == day
-                            && meeting.start_section.unwrap_or(u8::MAX) == start
-                            && meeting.end_section.unwrap_or(u8::MAX) == end
+                            && meeting_span(meeting)
+                                .map(|(s, e)| s <= end && e >= start)
+                                .unwrap_or(false)
                     })
+                    .map(|meeting| (meeting.start_section == Some(start), meeting))
                     .collect();
-                items.sort_by(|left, right| left.course.cmp(&right.course));
+                items.sort_by(|(left_start, left), (right_start, right)| {
+                    right_start
+                        .cmp(left_start)
+                        .then(left.course.cmp(&right.course))
+                });
                 let rendered: Vec<String> = items
                     .into_iter()
-                    .map(|meeting| {
-                        let mut parts = vec![format!("**{}**", cell(&meeting.course))];
-                        let mut detail: Vec<String> = Vec::new();
-                        if !meeting.classroom.trim().is_empty() {
-                            detail.push(cell(&meeting.classroom));
+                    .map(|(is_start, meeting)| {
+                        if is_start {
+                            meeting_cell(meeting, current_week)
+                        } else {
+                            has_continuation = true;
+                            "↳".to_owned()
                         }
-                        if !meeting.teacher.trim().is_empty() {
-                            detail.push(cell(&meeting.teacher));
-                        }
-                        if !detail.is_empty() {
-                            parts.push(detail.join(" · "));
-                        }
-                        let weeks = meeting_weeks_label(meeting, current_week);
-                        if !weeks.is_empty() {
-                            parts.push(cell(&weeks));
-                        }
-                        parts.join("<br>")
                     })
                     .collect();
                 line.push_str(&format!(" | {}", rendered.join("<br><br>")));
             }
             line.push_str(" |");
             lines.push(line);
+        }
+
+        // 无法解析出节次的条目：按原始节次文本分块。
+        let mut labels: Vec<String> = rows
+            .iter()
+            .filter(|meeting| meeting.start_section.is_none())
+            .map(|meeting| meeting.sections_raw.clone())
+            .collect();
+        labels.sort();
+        labels.dedup();
+        for label in labels {
+            let mut line = format!("| {} | —", cell(&label));
+            for day in 1..=7u8 {
+                let mut items: Vec<&StoredMeeting> = rows
+                    .iter()
+                    .copied()
+                    .filter(|meeting| {
+                        meeting.weekday == day
+                            && meeting.start_section.is_none()
+                            && meeting.sections_raw == label
+                    })
+                    .collect();
+                items.sort_by(|left, right| left.course.cmp(&right.course));
+                let rendered: Vec<String> = items
+                    .into_iter()
+                    .map(|meeting| meeting_cell(meeting, current_week))
+                    .collect();
+                line.push_str(&format!(" | {}", rendered.join("<br><br>")));
+            }
+            line.push_str(" |");
+            lines.push(line);
+        }
+        if has_continuation {
+            lines.push(String::new());
+            lines.push("> ↳ 表示该节是上一节课程的延续。".to_owned());
         }
     }
     lines.push(String::new());
