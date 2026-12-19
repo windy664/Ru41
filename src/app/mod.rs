@@ -1,4 +1,5 @@
 pub mod agent_trace;
+pub mod chat_ingress;
 pub mod digest;
 pub mod homework_work;
 pub mod identity;

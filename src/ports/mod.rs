@@ -5,6 +5,7 @@ pub mod commands;
 pub mod consumers;
 pub mod embedding;
 pub mod events;
+pub mod ingress;
 pub mod interaction;
 pub mod storage;
 pub mod vault;

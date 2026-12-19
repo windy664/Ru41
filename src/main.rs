@@ -228,10 +228,13 @@ async fn main() -> Result<()> {
                 // 回执与终态/进度通知共享序号器，同 msg_id 被动回复 seq 不撞车。
                 let sequencer = Arc::new(ReplySequencer::default());
                 let pricing = ru41::app::usage_report::Pricing::from_config(&config.pricing);
+                let ingress: Arc<dyn ru41::ports::ingress::ChatIngress> = Arc::new(
+                    ru41::app::chat_ingress::TaskIngress::new(store.clone(), backend),
+                );
                 let bot = Arc::new(QqBot {
                     api: api.clone(),
                     store: store.clone(),
-                    backend,
+                    ingress,
                     bind_secret,
                     command_handlers,
                     image_consumers,
@@ -310,11 +313,14 @@ async fn main() -> Result<()> {
                     api.clone(),
                     config.channel.telegram.default_chat_id.clone(),
                 );
+                let ingress: Arc<dyn ru41::ports::ingress::ChatIngress> = Arc::new(
+                    ru41::app::chat_ingress::TaskIngress::new(store.clone(), backend),
+                );
                 let bot = Arc::new(TelegramBot {
                     api,
                     notifier,
                     store: store.clone(),
-                    backend,
+                    ingress,
                     bind_secret,
                     command_handlers,
                     allowed_user_ids: telegram_allowed_user_ids(&config),

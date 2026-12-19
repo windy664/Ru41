@@ -4,14 +4,12 @@ pub mod gateway;
 pub mod onboard;
 pub mod render;
 
-use crate::{
-    app::task::TaskService,
-    domain::NotifyRoute,
-    ports::{
-        channel::NotifyChannel,
-        commands::{CommandHandler, Reply},
-        storage::TaskStore,
-    },
+pub use crate::ports::ingress::IngestReceipt;
+use crate::ports::{
+    channel::NotifyChannel,
+    commands::{CommandHandler, Reply},
+    ingress::{ChatIngress, ChatMessage},
+    storage::TaskStore,
 };
 use anyhow::{Context, Result, bail};
 use api::QqApiClient;
@@ -177,7 +175,8 @@ impl NotifyChannel for QqNotifier {
 pub struct QqBot {
     pub api: Arc<QqApiClient>,
     pub store: Arc<dyn TaskStore>,
-    pub backend: String,
+    /// 入站处理口：QQ 只负责把消息翻译成 ChatMessage。
+    pub ingress: Arc<dyn ChatIngress>,
     /// 身份绑定口令；None 时绑定功能关闭。
     pub bind_secret: Option<String>,
     /// 业务模块注册的扩展命令；QQ 渠道不直接依赖业务模块。
@@ -891,10 +890,8 @@ impl QqBot {
         Ok(())
     }
 
-    /// 把一条消息事件幂等入队，并登记回话路由。
-    /// 单聊新消息到达时，打断同会话未完成（排队/运行/等待重试）的旧任务：
-    /// 旧任务的心跳下一轮即失败，agent 进程组被回收，新消息取代旧消息。
-    /// 返回入执收据：任务 id、是否新创建、打断数量；调用方应立即回复 `receipt.notice()`。
+    /// 把一条消息事件翻译成渠道无关的 [`ChatMessage`]，交给共享入站口。
+    /// 幂等、单聊打断与排队统计都在 `ChatIngress` 实现里，各渠道不再重复。
     pub fn ingest(&self, event: &GatewayEvent) -> Result<IngestReceipt> {
         let (msg_id, content, target, private, attachments) = match event {
             GatewayEvent::GroupMessage {
@@ -926,73 +923,13 @@ impl QqBot {
             _ => bail!("unsupported gateway event for ingest"),
         };
         let prompt = render_message_prompt(content, attachments);
-        // 幂等短路：同 msg_id 已入过队则直接回执原任务，不得先打断再判重
-        // （否则平台重推同一条消息会反而把原任务取消掉）。
-        let request_key = msg_request_key("qq", msg_id);
-        if let Some(existing) = self
-            .store
-            .list(200)?
-            .into_iter()
-            .find(|task| task.request_key == request_key)
-        {
-            return Ok(IngestReceipt {
-                task_id: existing.id,
-                created: false,
-                interrupted: 0,
-                ahead: 0,
-            });
-        }
-        let mut interrupted = 0_usize;
-        if private {
-            for task in self.store.list(50)? {
-                if !matches!(
-                    task.status,
-                    crate::domain::TaskStatus::Queued
-                        | crate::domain::TaskStatus::Running
-                        | crate::domain::TaskStatus::RetryScheduled
-                ) {
-                    continue;
-                }
-                if task.notify.as_ref().map(|route| route.target.as_str()) != Some(target.as_str())
-                {
-                    continue;
-                }
-                match TaskService::new(self.store.clone()).cancel(task.id) {
-                    Ok(_) => interrupted += 1,
-                    Err(error) => {
-                        eprintln!("[qq] interrupt task {} failed: {error:#}", task.id)
-                    }
-                }
-            }
-        }
-        let enqueued = crate::app::task::TaskService::new(self.store.clone()).enqueue_with_notify(
-            &request_key,
-            &prompt,
-            &self.backend,
-            &NotifyRoute {
-                channel: "qq".into(),
-                target,
-                msg_id: Some(msg_id.clone()),
-            },
-        )?;
-        // 排队位置：除本任务外仍在排队/执行的任务数，让用户知道要等多久。
-        let mut ahead = 0_usize;
-        for task in self.store.list(50)? {
-            if task.id == enqueued.task.id {
-                continue;
-            }
-            if matches!(
-                task.status,
-                crate::domain::TaskStatus::Queued | crate::domain::TaskStatus::Running
-            ) {
-                ahead += 1;
-            }
-        }
-        Ok(IngestReceipt {
-            task_id: enqueued.task.id,
-            created: enqueued.created,
-            interrupted,
-            ahead,
+        self.ingress.ingest(&ChatMessage {
+            channel: "qq".to_owned(),
+            target,
+            msg_id: msg_id.clone(),
+            dedupe_id: msg_id.clone(),
+            prompt,
+            private,
         })
     }
 }
@@ -1097,24 +1034,6 @@ fn is_steerable(task: &crate::domain::Task, target: &str) -> bool {
     task.status == crate::domain::TaskStatus::Running
         && task.backend_id.starts_with("pi")
         && task.notify.as_ref().map(|route| route.target.as_str()) == Some(target)
-}
-
-/// 消息入队后的回执：任务 id、是否新创建、打断数量。
-/// 默认不回执（用户直接看活动流）；只有打断时才需要即时说明。
-pub struct IngestReceipt {
-    pub task_id: i64,
-    pub created: bool,
-    pub interrupted: usize,
-    /// 除本任务外仍在排队/执行的任务数（保留供 CLI/HTTP 复用）。
-    pub ahead: usize,
-}
-
-impl IngestReceipt {
-    /// 发生打断时的即时提示；正常入队返回 None（不回执）。
-    pub fn interrupt_text(&self) -> Option<String> {
-        (self.interrupted > 0)
-            .then(|| format!("⏹ 已打断上一条未完成的任务（{} 个）", self.interrupted))
-    }
 }
 
 #[cfg(test)]

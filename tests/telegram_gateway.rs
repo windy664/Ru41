@@ -1,8 +1,10 @@
 use ru41::{
     adapters::database::sqlite::SqliteTaskStore,
+    app::chat_ingress::TaskIngress,
     channels::telegram::{TelegramNotifier, api::TelegramApi, bot::TelegramBot},
     ports::channel::NotifyChannel,
     ports::commands::{MarkupButton, ReplyMarkup},
+    ports::ingress::ChatIngress,
     ports::storage::TaskStore,
 };
 use std::{
@@ -141,11 +143,12 @@ fn callback_update(
 
 fn bot(mock: &MockBot, store: Arc<dyn TaskStore>, allowed: Vec<i64>) -> Arc<TelegramBot> {
     let api = Arc::new(TelegramApi::with_base(TOKEN, mock.base.clone()));
+    let ingress: Arc<dyn ChatIngress> = Arc::new(TaskIngress::new(store.clone(), "codex"));
     Arc::new(TelegramBot {
         notifier: TelegramNotifier::new(api.clone(), Some("999".into())),
         api,
         store,
-        backend: "codex".into(),
+        ingress,
         bind_secret: None,
         command_handlers: Vec::new(),
         allowed_user_ids: allowed,

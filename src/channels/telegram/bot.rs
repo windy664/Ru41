@@ -8,13 +8,12 @@
 //! - 按钮点击走 `callback_query`：应答后按按钮里的指令文本执行，等价于「代用户发消息」。
 
 use crate::{
-    app::task::TaskService,
     channels::builtin,
     channels::telegram::{TelegramNotifier, api::TelegramApi},
-    domain::NotifyRoute,
     ports::{
         channel::NotifyChannel,
         commands::{CommandContext, CommandHandler, Reply},
+        ingress::{ChatIngress, ChatMessage},
         storage::TaskStore,
     },
 };
@@ -65,8 +64,8 @@ pub struct TelegramBot {
     pub api: Arc<TelegramApi>,
     pub notifier: TelegramNotifier,
     pub store: Arc<dyn TaskStore>,
-    /// 消息任务入队时绑定的底座。
-    pub backend: String,
+    /// 入站处理口：Telegram 只负责把消息翻译成 ChatMessage。
+    pub ingress: Arc<dyn ChatIngress>,
     /// 身份绑定口令；None 时绑定功能关闭。
     pub bind_secret: Option<String>,
     /// 业务模块注册的扩展命令（与渠道无关：模块内用 `ctx.reply_channel`）。
@@ -226,7 +225,7 @@ impl TelegramBot {
             .await;
             return;
         }
-        if let Err(error) = self.ingest(&message).await {
+        if let Err(error) = self.ingest(&message) {
             eprintln!("[telegram] 入队失败：{error:#}");
         }
     }
@@ -336,60 +335,24 @@ impl TelegramBot {
         }
     }
 
-    /// 自然语言入队：同会话同 message_id 幂等；私聊新消息打断同会话未完成的旧任务。
-    async fn ingest(&self, message: &InboundMessage) -> Result<()> {
-        // message_id **只在会话内唯一**：群聊与私聊可以是同一个号，键里必须带
-        // chat，否则两个会话的消息会互相顶掉（后一条被当成重复而丢弃）。
-        let request_key = crate::ports::commands::msg_request_key(
-            "telegram",
-            &format!("{}:{}", message.chat_id, message.message_id),
-        );
-        if let Some(existing) = self
-            .store
-            .list(200)?
-            .into_iter()
-            .find(|task| task.request_key == request_key)
-        {
-            eprintln!("[telegram] 重复消息已忽略（任务 #{}）", existing.id);
-            return Ok(());
+    /// 自然语言入队：翻译成渠道无关的 ChatMessage，交给共享入站口。
+    fn ingest(&self, message: &InboundMessage) -> Result<()> {
+        let receipt = self.ingress.ingest(&ChatMessage {
+            channel: "telegram".to_owned(),
+            target: message.target(),
+            msg_id: message.message_id.to_string(),
+            // message_id **只在会话内唯一**：群聊与私聊可以是同一个号，键里必须带
+            // chat，否则两个会话的消息会互相顶掉（后一条被当成重复而丢弃）。
+            dedupe_id: format!("{}:{}", message.chat_id, message.message_id),
+            prompt: message.text.clone(),
+            private: message.is_private(),
+        })?;
+        if receipt.created {
+            eprintln!("[telegram] 已入队：message_id={}", message.message_id);
+        } else {
+            eprintln!("[telegram] 重复消息已忽略（任务 #{}）", receipt.task_id);
         }
-        let target = message.target();
-        if message.is_private() {
-            for task in self.store.list(50)? {
-                if !matches!(
-                    task.status,
-                    crate::domain::TaskStatus::Queued
-                        | crate::domain::TaskStatus::Running
-                        | crate::domain::TaskStatus::RetryScheduled
-                ) {
-                    continue;
-                }
-                if task.notify.as_ref().map(|route| route.target.as_str()) != Some(target.as_str())
-                {
-                    continue;
-                }
-                if let Err(error) = TaskService::new(self.store.clone()).cancel(task.id) {
-                    eprintln!("[telegram] 打断任务 {} 失败：{error:#}", task.id);
-                }
-            }
-        }
-        let enqueued = TaskService::new(self.store.clone()).enqueue_with_notify(
-            &request_key,
-            &message.text,
-            &self.backend,
-            &NotifyRoute {
-                channel: "telegram".into(),
-                target,
-                msg_id: Some(message.message_id.to_string()),
-            },
-        );
-        match enqueued {
-            Ok(_) => {
-                eprintln!("[telegram] 已入队：message_id={}", message.message_id);
-                Ok(())
-            }
-            Err(error) => Err(error),
-        }
+        Ok(())
     }
 
     /// 用户白名单：空列表表示不限制。
