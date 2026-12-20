@@ -1,0 +1,110 @@
+# 学习通云笔记 / 云盘 协议笔记（2026-12-20）
+
+把 ru41 的 vault 之类 Markdown 内容放进学习通「笔记本」的可行性调研与实测记录。
+配套脚本：`tools/chaoxing-notes/`。
+
+## 结论
+
+- **读**：纯 HTTP 可用（列表、详情、文件夹树），20 并发无异常；
+- **写**：必须走编辑器（ProseMirror + Yjs），8.4s/篇；文件夹写有 ~32 次/30s 配额；
+- **内容**：笔记正文是纯文本（无 Markdown 语义），回读要反转义 HTML 实体；
+- **冲突**：每篇笔记独立对象、后写覆盖，不存在全库冲突；
+- **分享**：`setNoteShareScope` 可生成单篇分享链接；
+- **隐私**：笔记对象含 `hasSensitive` 字段，平台会做内容审查；正文可客户端加密后再上传。
+
+## 入口与认证
+
+| 用途 | 地址 |
+|---|---|
+| 个人空间 | `https://i.chaoxing.com/base?ws=1` |
+| 我的笔记本 | `https://noteyd.chaoxing.com/pc/note_notebook/myNotebooksLatest` |
+| 云盘（轻量上传面） | `https://pan-yz.chaoxing.com/` |
+| 云盘（完整 UI） | `https://pan-yz.cldisk.com/pcuserpan/index?s=<space-token>` |
+| 笔记分享 | `https://sharewh1.xuexi365.com/share/<uuid>?t=3` |
+
+登录：`POST https://passport2.chaoxing.com/fanyalogin`，`uname`/`password` 用
+AES-128-CBC（key=iv=`u2oh6Vu^HWe4_AES`，PKCS7，base64）加密，
+`refer=https%3A%2F%2Fi.chaoxing.com`。会话 cookie 绑出口 IP，且 `#HttpOnly_` 的
+`p_auth_token`/`_uid` 丢失会退化成「只能读」。
+
+## 笔记接口
+
+| 操作 | 方法与路径 | 备注 |
+|---|---|---|
+| 目录列表 | `GET /pc/note_notebook/getNotebooksLatest?querySubFolder=0&pageSize=200` | 根列表会把后代一起带回，按 `pid/pcid` 建树 |
+| 子目录 | `GET /pc/note_notebook/getNotebooksLatest?querySubFolder=1&notebookCid=<cid>` | |
+| 文件夹详情 | `GET /pc/note_notebook/getNotebook?cid=<cid>` | `pid`、`pcid`、`xpath`、`note_count` |
+| 建文件夹 | `POST /pc/note_notebook/createNotebookLatest` | `name`=encodeURIComponent、`cid`=客户端 UUID、`notebookPCid`=父 **cid** |
+| 改名 | `POST /pc/note_notebook/updateNotebookLatest` | 返回的 `newCid` 可能变，需重查 |
+| 移动文件夹 | `POST /pc/note_notebook/moveNotebookInBulk` | `notebookCids`, `newNotebookCid` |
+| 删文件夹 | `POST /pc/note_notebook/deleteNotebookInBulk` | `notebookCids` |
+| 笔记列表 | `GET /pc/note_note/myNotesLatest?notebookCid=<cid>&top=0&pageSize=200` | **`top=1` 是置顶筛选**，会返回空 |
+| 笔记详情 | `GET /pc/note_note/getNoteDetail?cid=<cid>&needCoopResource=0` | 返回 `content`（纯文本）、`rtf_content`（XML） |
+| 建笔记 | `POST /pc/note_note/createNote?cid=<uuid>` | 只写元数据；正文靠编辑器 ydoc 同步 |
+| 改笔记 | 编辑器 `/pc/<cid>?isEdit=1&type=1` 保存 | 等价 `noteEditLatest` |
+| 移动/删笔记 | `moveNoteInBulk` / `deleteNoteInBulk` | |
+| 分享 | `GET /pc/note_note/setNoteShareScope?noteCid=<cid>&shareScope=1` | 详情里的 `shareUrl` |
+
+### 写入通道
+
+- 新建：`/pc/note_notebook/jumpToAddNote?notebookCid=<cid>` → 编辑器；
+- 保存：填 `textarea.noteTitle`、往 `.ProseMirror` 插入正文、等 ~2s、点 `#y-finish`；
+- 更新：打开 `/pc/<cid>?isEdit=1&type=1`，`execCommand('selectAll')` + 插入，再保存；
+- 纯 HTTP `createNote`（带 title/content/rtf_content）返回
+  `保存失败，笔记内容未同步完整` —— 正文必须先由编辑器 websocket 同步 ydoc。
+
+### 内容模型
+
+- `content` 是纯文本，`>` 等会变成 `&gt;`；表格/加粗不渲染，回读要反转义；
+- `rtf_content` 是每行一个 `<paragraph>` 的 XML；
+- 单篇上限 400KB（`rtf_content`）；
+- 附件/图片走 `attachment` + 云盘 objectId。
+
+## 限流实测
+
+| 类型 | 结果 |
+|---|---|
+| 读 | 串行 p50 62ms；并发 5/10/20 的 p95 分别 239/456/1030ms；80 次 20 并发（~67 req/s）0 失败 |
+| 文件夹写 | 满速 32 次 / 4.5s 通过，第 33 次 `操作过于频繁，请稍后再试`；约 30s 恢复；每 2s 一对可持续 |
+| 笔记写 | 15 篇 / 125s（8.4s/篇）、58 篇 / 10min，均未触发限流 |
+
+## 云盘（pan）
+
+轻量上传面 `pan-yz.chaoxing.com` 实测：
+
+| 操作 | 方法 | 结果 |
+|---|---|---|
+| 取 token | `GET /api/token/uservalid` | `{"result":true,"_token":"..."}` |
+| 容量 | `GET /pcuserpan/getCapacityInfo` | **10 GB**，used 0 B |
+| 上传 | `POST /upload?_from=mobilelearn&_token=<token>`（multipart：`file`、`puid`） | 1MB 400ms；20MB 6.9s；返回 `objectId/resid/crc/encryptedId` |
+| 去重 | 同内容重复上传 | 返回**同一个 objectId/crc**，只换 resid（秒传） |
+| 下载 | `/download?objectId=`→404；`p.ananas.chaoxing.com/star3/origin/<objectId>`→按类型跳转 | 需正确扩展名/类型 |
+| 管理（列表/删除等） | 在 `pan-yz.cldisk.com`：`/pcuserpan/opt/listres`、`opt/delres`、`move`、`rename`、`createFolder`、`shareScope` | 需要入口 `s`/`p_auth_token`，过期会提示「链接已失效，请从原入口重新打开」 |
+
+注意：上传后容量仍显示 0 B（计数可能延迟或与 cldisk 命名空间不同），20MB 上传成功说明
+单文件上限至少 20MB；完整云盘 UI 的入口 token 由个人空间下发，失效需重新登录空间。
+
+### 分享与公开访问（实测）
+
+| 对象 | 分享方式 | 匿名可访问 |
+|---|---|---|
+| 笔记 | `setNoteShareScope` → `sharewh1/2.xuexi365.com/share/<uuid>?t=3` | **可以**（200，页面内嵌正文；加密笔记只暴露密文） |
+| 云盘文件 | `POST /share/create`（`resids`,`type=SHARE_NORMAL|SHARE_WITH_PASSWORD`,`vt=VT_FOREVER`）→ `weburl=/share/info/<hash>` | **不可以**：匿名 302 到 passport 登录，文件页需学习通账号 |
+| CDN（ananas） | `p.ananas.chaoxing.com/star3|star4/...` | **403**（上传对象是私有桶）；`downloadFileV2` 还必须带 `p_auth_token` |
+
+结论：想要「所有人可打开」的池子只能用**笔记分享**；云盘文件分享是「登录可见」，
+适合发给同学，不是公开直链。分享页的「公开」仅指免密码，不等于免登录。
+
+## 客户端加密（已跑通）
+
+- 格式：`RU41ENC1:` + base64url(nonce 12B + tag 16B + AES-256-GCM 密文)；
+- 密钥：`~/.config/ru41/chaoxing-notes.key`（0600，自动生成）；
+- 实测：Markdown → 加密 → 上传 → 读回 → 解密，除 frontmatter 外**逐字节一致**；
+- 平台侧 `content` 只有密文；标题可用 `--opaque` 换成 HMAC 哈希；
+- 只保护正文，标题/文件夹名/时间戳仍是元数据。
+
+## 安全边界
+
+- 平台有内容审查（`hasSensitive`），默认把云笔记当**不可信存储**；
+- 开发/测试先用非敏感库（如数学），正式使用建议专用账号；
+- 需要历史/回滚时保留本地快照，不要只信云端。

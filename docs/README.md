@@ -52,6 +52,7 @@
 - [课堂录音转写](sources-lecture.md)：Paraformer 自托管 ASR、笔记落课程目录
 - [校园跑进度（只读）](sources-campusrun.md)：读 pace-forge 控制台的学期进度、记录与违规状态
 - [图书馆检索逆向](library-recon.md)：libsp 检索协议、馆藏定位与追书
+- [学习通云笔记/云盘协议](chaoxing-notes-recon.md)：笔记本接口、写入通道、限流实测、客户端加密与云盘能力
 
 ## 插件清单（24 个，均在 `plugins/`）
 

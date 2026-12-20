@@ -1,0 +1,476 @@
+{
+  "folders": {
+    "Mathematics-数学": "31d36026-35f9-4134-8cc6-e7c3355bdefb",
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+    "Mathematics-数学/考研数学-11408": "d1647f63-fdab-4c7e-8bb1-33767fa41d30",
+    "Mathematics-数学/考研数学-11408/Higher-Mathematics-高等数学": "63cb29a1-044d-4a2f-9f0f-e026abc13755",
+    "Mathematics-数学/考研数学-11408/Linear-Algebra-线性代数": "d545f4a1-a8d6-47f0-97ed-d9540ed1dff3",
+    "Mathematics-数学/考研数学-11408/Probability-and-Statistics-概率论与数理统计": "5939d70d-c92e-41c7-8d31-13e39c845014"
+  },
+  "notes": {
+    "Mathematics-数学/README.md": {
+      "cid": "9244e38a-8adb-4aee-8177-6208e6ad5656",
+      "title": "n-ca9a78017cc8201f",
+      "notebook": "31d36026-35f9-4134-8cc6-e7c3355bdefb",
+      "hash": "084f170d0c9a7431d756c8d682403feb5d646430",
+      "enc": true,
+      "at": 1797777615086
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/00-Overview.md": {
+      "cid": "8c52eb3b-06eb-4ad4-858f-c9de3e491035",
+      "title": "n-ae49b9ab97d93d72",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "f113586349366fd713e56b0d5f5c6414ce045d1f",
+      "enc": true,
+      "at": 1797777632247
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/01-Basic-Properties-of-Numbers.md": {
+      "cid": "bff99053-a315-4783-99f1-dae1f32e11cc",
+      "title": "n-a56105989927c660",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "7de4020ed33843e70f2019e6bf20376e522b9d23",
+      "enc": true,
+      "at": 1797777641917
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/02-Different-Kinds-of-Numbers.md": {
+      "cid": "e4f8539e-9138-45aa-b43e-6ed2cc60b138",
+      "title": "n-9678112971be21a5",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "91f0c4d67267d2ab90899d42c8cc61d69ddef1ca",
+      "enc": true,
+      "at": 1797777651592
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/03-Functions.md": {
+      "cid": "abfa5996-7f26-4bfa-8ab3-39261fd3a16d",
+      "title": "n-8b1a1f868aa7dd71",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "2ec0698b6eded66e8aec308e1db395dd21ee65d7",
+      "enc": true,
+      "at": 1797777661258
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/04-Graphs.md": {
+      "cid": "14d55bad-e3fe-4e25-9ef7-ba6cb6cc4a84",
+      "title": "n-4c15d57f203551db",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "5743323ca826792d744aa5f9acefd00f749d8a43",
+      "enc": true,
+      "at": 1797777670923
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/05-Limits.md": {
+      "cid": "711188af-ca30-4401-bb8c-e90c2c603451",
+      "title": "n-019e9a237ceea7c4",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "313ff126a1e372821fd149c3872ac693d3689192",
+      "enc": true,
+      "at": 1797777680590
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/06-Continuous-Functions.md": {
+      "cid": "77bfcd68-f46c-4a5f-9b5e-e5bb3c25b2a7",
+      "title": "n-621ca7d6a6ec5a12",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "9fe8cc9a1124b9ba5b324f25d629b99c962c1342",
+      "enc": true,
+      "at": 1797777690271
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/07-Three-Strong-Theorems.md": {
+      "cid": "01061a1e-6e90-420e-805a-59174e57f58a",
+      "title": "n-f6b3d49ab4921da8",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "b66653d61d53d7f6021608ada89d363d7c66d564",
+      "enc": true,
+      "at": 1797777699943
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/08-Least-Upper-Bounds.md": {
+      "cid": "193daaab-d3c0-40fd-8e49-fc1ce157b99a",
+      "title": "n-d1a98f41b75c8464",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "ba211a6cee28097cac32f33049dae33a0713bf3d",
+      "enc": true,
+      "at": 1797777709608
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/09-Derivatives.md": {
+      "cid": "513456ce-3935-40eb-a51c-54c65bb23192",
+      "title": "n-8515da2b67105533",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "962d583cdbb29c0c44c1cbd6bf3515b912eca10a",
+      "enc": true,
+      "at": 1797777719272
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/10-Differentiation.md": {
+      "cid": "78da88bc-3fd6-457d-b9d1-a55adbb4c795",
+      "title": "n-20ce0ecc38b9dc5c",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "fbf591e102b3c0c78c006973bbc51ffc8601fb26",
+      "enc": true,
+      "at": 1797777728987
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/11-Significance-of-the-Derivative.md": {
+      "cid": "c7e91400-8e76-43d7-8e42-3fad1936c410",
+      "title": "n-e536e8e0f64c79be",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "d1243ee1a42014bf1199753ad370bb139e8ca610",
+      "enc": true,
+      "at": 1797777738644
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/12-Inverse-Functions.md": {
+      "cid": "c5971e4c-b825-475c-83bb-9bcc0bdd82fd",
+      "title": "n-76d3e466b1c88a8f",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "efcf1f8753c2b9932170709189a65af430f5eb09",
+      "enc": true,
+      "at": 1797777748308
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/13-Integrals.md": {
+      "cid": "3d986a5a-985d-40ed-8eea-b72b26ec8e5c",
+      "title": "n-82e6795979b82c85",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "3a589087d82237a1fc8e9f0ac05bc55618270e0e",
+      "enc": true,
+      "at": 1797777757974
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/14-The-Fundamental-Theorem-of-Calculus.md": {
+      "cid": "5c5f34cb-6795-4389-8bb2-809025f7b097",
+      "title": "n-1f79a2f1b976fd1d",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "a46e7f60695066157e1d5790a25499bf21657620",
+      "enc": true,
+      "at": 1797777767629
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/15-The-Trigonometric-Functions.md": {
+      "cid": "f30f9b53-efca-4947-81ee-f578789759d3",
+      "title": "n-cc119c8d2740becd",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "6970c40a722ed1f97a1c61189adf24d033f6cca4",
+      "enc": true,
+      "at": 1797777777313
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/16-Irrational-Numbers.md": {
+      "cid": "bc9d6072-d476-4ebf-89e2-1ec9cce6fe48",
+      "title": "n-48e2281a3c0c36d3",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "c0fd97691ebc9a02eb78a0c02a3af1e02b4c8fc5",
+      "enc": true,
+      "at": 1797777786987
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/17-Planetary-Motion.md": {
+      "cid": "d9591417-afd7-4c40-9e57-f57b21e9b3eb",
+      "title": "n-8eb21da0f8b85f99",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "98482aa3a1fa3538d9a7fae8113e5a34fc2523bc",
+      "enc": true,
+      "at": 1797777796665
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/18-Logarithms-and-Exponentials.md": {
+      "cid": "17c79b85-6d5d-4dfe-8916-740d008abbe5",
+      "title": "n-5a3b57189ee94115",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "9afe438c92d03c0e56aac3dd82dd137f39166b1a",
+      "enc": true,
+      "at": 1797777806392
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/19-Integration-in-Elementary-Terms.md": {
+      "cid": "d1c4d333-ecb0-491c-a4d1-a745c0bdf02c",
+      "title": "n-abbc5f921229a3c9",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "bc9d45e5d7b183b76fdf5141a4505331eacb0b69",
+      "enc": true,
+      "at": 1797777816076
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/20-Approximation-by-Polynomial-Functions.md": {
+      "cid": "300609f8-bf56-45b2-84bb-9da759a1d945",
+      "title": "n-1c98d8e7b1bb5e40",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "f9bb090e05b14889ba402e555db900729673d0fe",
+      "enc": true,
+      "at": 1797777825736
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/21-e-is-Transcendental.md": {
+      "cid": "8eb349f8-bff2-4758-8f3e-8f5d3ee63fe7",
+      "title": "n-8830ec7d244f8905",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "b64ec5faa6747011202069e7de10f5fd3c5f474e",
+      "enc": true,
+      "at": 1797777835402
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/22-Infinite-Sequences.md": {
+      "cid": "ea218c8d-0d76-4f67-95bf-b4877737f509",
+      "title": "n-e504e3f458e0f3a0",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "bf0c0eee652d12ea0920d2c0ca63c4037161e695",
+      "enc": true,
+      "at": 1797777845093
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/23-Infinite-Series.md": {
+      "cid": "9844ff45-d32d-45ea-b34b-f7152c6801d9",
+      "title": "n-be20d8eb22b664b7",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "662f6fdba4fe02c142be08a81c12d2b9555af1b5",
+      "enc": true,
+      "at": 1797777854757
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/24-Uniform-Convergence-and-Power-Series.md": {
+      "cid": "766d7c64-44b5-485a-852c-d6efd97edcd4",
+      "title": "n-c19a300da5759fdd",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "665eef448f82dfff473f3aa7965de7584e77a187",
+      "enc": true,
+      "at": 1797777864416
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/25-Complex-Numbers.md": {
+      "cid": "19211b59-40c2-4f31-b725-635a5bdf0a5c",
+      "title": "n-5972a1b8975b7ceb",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "e3bbaa5902d6a5ec4404791629670d55323506fd",
+      "enc": true,
+      "at": 1797777874071
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/26-Complex-Functions.md": {
+      "cid": "38911651-5cba-455f-848d-2140cea94401",
+      "title": "n-f2440e9fe925c2b2",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "a606b3bf661468f1f3be5467cb309a7d1b80b256",
+      "enc": true,
+      "at": 1797777883734
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/27-Complex-Power-Series.md": {
+      "cid": "6b5dafaa-e5a0-4945-8877-d1757c966a93",
+      "title": "n-8dd8294644bad390",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "595bb4978e833ee1e42d7a6dbff889c71f0f7d45",
+      "enc": true,
+      "at": 1797777893442
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/28-Fields.md": {
+      "cid": "1686a725-5314-4269-bf51-c0ecb8d96380",
+      "title": "n-c32c12683c801074",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "2a81a26e03e1417162cb0578a7af622987fa8601",
+      "enc": true,
+      "at": 1797777903122
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/29-Construction-of-the-Real-Numbers.md": {
+      "cid": "926897db-2ca7-48c4-8df2-aa8a54604aab",
+      "title": "n-748643667d38d402",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "5a867ce8fecb32aacbd70fd311bf83fe6c2ecf8b",
+      "enc": true,
+      "at": 1797777912788
+    },
+    "Mathematics-数学/Spivak-Calculus-斯皮瓦克微积分/30-Uniqueness-of-the-Real-Numbers.md": {
+      "cid": "4839343c-5400-4482-90b0-a76bb555246e",
+      "title": "n-0d9250aac3328100",
+      "notebook": "3932a5e6-fc95-4c43-bae9-acb7f54f44d9",
+      "hash": "c4eda82b4f20bc706535639ddb90cf3609649c94",
+      "enc": true,
+      "at": 1797777922450
+    },
+    "Mathematics-数学/考研数学-11408/Higher-Mathematics-高等数学/00-总览.md": {
+      "cid": "bdfa98fb-8cb9-4d62-8215-d2181f1309ee",
+      "title": "n-26dedff99badcaf2",
+      "notebook": "63cb29a1-044d-4a2f-9f0f-e026abc13755",
+      "hash": "9566cc6e557a03d49f28f5905cdbed193ed500b3",
+      "enc": true,
+      "at": 1797777933598
+    },
+    "Mathematics-数学/考研数学-11408/Higher-Mathematics-高等数学/01-函数极限与连续.md": {
+      "cid": "8133185e-4428-4d30-a615-d51c9a15e8b8",
+      "title": "n-23459bdb742ef2de",
+      "notebook": "63cb29a1-044d-4a2f-9f0f-e026abc13755",
+      "hash": "202e8dfcd5100f161a9e984cd15b69fe0f8010ee",
+      "enc": true,
+      "at": 1797778821177
+    },
+    "Mathematics-数学/考研数学-11408/Higher-Mathematics-高等数学/02-一元函数微分学.md": {
+      "cid": "5048857a-8a78-46b7-8f00-2bb1d5bb10b5",
+      "title": "n-f2acbb9dc1801bff",
+      "notebook": "63cb29a1-044d-4a2f-9f0f-e026abc13755",
+      "hash": "63c41ca07bacf749ec00b8c01835ec6191844712",
+      "enc": true,
+      "at": 1797778831858
+    },
+    "Mathematics-数学/考研数学-11408/Higher-Mathematics-高等数学/03-一元函数积分学.md": {
+      "cid": "f60d4428-7339-4fd1-9ea4-fbf770c12c58",
+      "title": "n-58ff1c7e095d959c",
+      "notebook": "63cb29a1-044d-4a2f-9f0f-e026abc13755",
+      "hash": "a48caa5c934c20f13de2763577fc3db76e8e7586",
+      "enc": true,
+      "at": 1797778841649
+    },
+    "Mathematics-数学/考研数学-11408/Higher-Mathematics-高等数学/04-常微分方程.md": {
+      "cid": "daf156b3-f0fd-4bcb-8a3a-2ad688f4134e",
+      "title": "n-21f20fd141237c84",
+      "notebook": "63cb29a1-044d-4a2f-9f0f-e026abc13755",
+      "hash": "8d3cff2646eec68b97b14888a6d19950fb7a94b1",
+      "enc": true,
+      "at": 1797778851835
+    },
+    "Mathematics-数学/考研数学-11408/Higher-Mathematics-高等数学/05-向量代数与空间解析几何.md": {
+      "cid": "8e2c1368-e5c7-4d4c-8538-613d7be4a1b5",
+      "title": "n-e3029e102b2bcc71",
+      "notebook": "63cb29a1-044d-4a2f-9f0f-e026abc13755",
+      "hash": "d88aa1aff2392bcf7e8137264210cea4a8ad8609",
+      "enc": true,
+      "at": 1797778861696
+    },
+    "Mathematics-数学/考研数学-11408/Higher-Mathematics-高等数学/06-多元函数微分学.md": {
+      "cid": "9d55f479-eaa8-4f8b-bab7-040ee5262c21",
+      "title": "n-3692b5ecdcfee0d6",
+      "notebook": "63cb29a1-044d-4a2f-9f0f-e026abc13755",
+      "hash": "3ab853679a5e9b81ea282a3f622a1c3bb6eddb83",
+      "enc": true,
+      "at": 1797778871918
+    },
+    "Mathematics-数学/考研数学-11408/Higher-Mathematics-高等数学/07-多元函数积分学.md": {
+      "cid": "5b872e97-a5ec-4d45-935f-7cefb640c275",
+      "title": "n-428839d64252f898",
+      "notebook": "63cb29a1-044d-4a2f-9f0f-e026abc13755",
+      "hash": "d4c53cc5e13dc0c96807d951d9384957fcd2dcf1",
+      "enc": true,
+      "at": 1797778882126
+    },
+    "Mathematics-数学/考研数学-11408/Higher-Mathematics-高等数学/08-无穷级数.md": {
+      "cid": "2ff7312c-8663-4fab-9281-26593f7609cf",
+      "title": "n-5087c58e09ca8224",
+      "notebook": "63cb29a1-044d-4a2f-9f0f-e026abc13755",
+      "hash": "8b1a03b24bc0cbe727e36c6e82a94d9b40f52ba5",
+      "enc": true,
+      "at": 1797778892311
+    },
+    "Mathematics-数学/考研数学-11408/Linear-Algebra-线性代数/00-总览.md": {
+      "cid": "6a5832a8-6605-46bc-93cf-3763a7bb8f31",
+      "title": "n-26dedff99badcaf2",
+      "notebook": "d545f4a1-a8d6-47f0-97ed-d9540ed1dff3",
+      "hash": "c5bacfd9ef11f8abf7e810703b0c293bed15ff08",
+      "enc": true,
+      "at": 1797778902152
+    },
+    "Mathematics-数学/考研数学-11408/Linear-Algebra-线性代数/01-行列式.md": {
+      "cid": "17cffb14-5504-4df8-b75c-d0866bb163ec",
+      "title": "n-0c262f47e112bcb3",
+      "notebook": "d545f4a1-a8d6-47f0-97ed-d9540ed1dff3",
+      "hash": "f35455039967f11ee59924c6cd5e8c39880fa27d",
+      "enc": true,
+      "at": 1797778911874
+    },
+    "Mathematics-数学/考研数学-11408/Linear-Algebra-线性代数/02-矩阵.md": {
+      "cid": "def6f215-b40a-45a8-b218-7621d1299e6c",
+      "title": "n-572141fa08adbd2b",
+      "notebook": "d545f4a1-a8d6-47f0-97ed-d9540ed1dff3",
+      "hash": "3872ae0d2085033d670778195ef974f19f821951",
+      "enc": true,
+      "at": 1797778921709
+    },
+    "Mathematics-数学/考研数学-11408/Linear-Algebra-线性代数/03-向量.md": {
+      "cid": "3b11ad62-1c58-41e5-84c7-d69ee9330d58",
+      "title": "n-8d01d48090cfad87",
+      "notebook": "d545f4a1-a8d6-47f0-97ed-d9540ed1dff3",
+      "hash": "dd75706a9daaf3f08992289b9c3c3abe455630f4",
+      "enc": true,
+      "at": 1797778931498
+    },
+    "Mathematics-数学/考研数学-11408/Linear-Algebra-线性代数/04-线性方程组.md": {
+      "cid": "bbba9cd2-5d61-449a-8cd8-78fee0dad448",
+      "title": "n-fc69034575df10d0",
+      "notebook": "d545f4a1-a8d6-47f0-97ed-d9540ed1dff3",
+      "hash": "cfeef45293feab1a3578d314425aa41cbbb473e6",
+      "enc": true,
+      "at": 1797778941160
+    },
+    "Mathematics-数学/考研数学-11408/Linear-Algebra-线性代数/05-矩阵的特征值与特征向量.md": {
+      "cid": "bfa8f4e6-046b-4f75-a72e-d58eabbdb30b",
+      "title": "n-badb4233f0a1c475",
+      "notebook": "d545f4a1-a8d6-47f0-97ed-d9540ed1dff3",
+      "hash": "a3b737f52cc18bc2f31a70275b0d4139c90c78f9",
+      "enc": true,
+      "at": 1797778950850
+    },
+    "Mathematics-数学/考研数学-11408/Linear-Algebra-线性代数/06-二次型.md": {
+      "cid": "1dc7e996-7e0c-4a99-847c-b8fab5247bbe",
+      "title": "n-2630a1abc99d5389",
+      "notebook": "d545f4a1-a8d6-47f0-97ed-d9540ed1dff3",
+      "hash": "f7634d7ce9b4445f30b8a25f10d70f6d8610a094",
+      "enc": true,
+      "at": 1797778960582
+    },
+    "Mathematics-数学/考研数学-11408/Probability-and-Statistics-概率论与数理统计/00-总览.md": {
+      "cid": "1e262403-cc7e-407d-8d0e-96fcc57e209c",
+      "title": "n-26dedff99badcaf2",
+      "notebook": "5939d70d-c92e-41c7-8d31-13e39c845014",
+      "hash": "af84f68a340331933cc0ffdcdadbd693f19ddf8b",
+      "enc": true,
+      "at": 1797778971558
+    },
+    "Mathematics-数学/考研数学-11408/Probability-and-Statistics-概率论与数理统计/01-随机事件与概率.md": {
+      "cid": "faf688a5-10ca-4d1c-94ed-4609160b8f2d",
+      "title": "n-0519a36930733c2c",
+      "notebook": "5939d70d-c92e-41c7-8d31-13e39c845014",
+      "hash": "e1c9d0ae477b1fee2133d7c1d5cd933fe398dafa",
+      "enc": true,
+      "at": 1797778981604
+    },
+    "Mathematics-数学/考研数学-11408/Probability-and-Statistics-概率论与数理统计/02-一维随机变量及其分布.md": {
+      "cid": "3f65b6b8-b0c4-4965-8591-814cd5c42e08",
+      "title": "n-7c6990caa73b9735",
+      "notebook": "5939d70d-c92e-41c7-8d31-13e39c845014",
+      "hash": "8957a72de954e9cc79eae883b7c368524b447bb4",
+      "enc": true,
+      "at": 1797778991420
+    },
+    "Mathematics-数学/考研数学-11408/Probability-and-Statistics-概率论与数理统计/03-多维随机变量及其分布.md": {
+      "cid": "de333765-91cd-4274-8697-ea3ecc3043a1",
+      "title": "n-c2d49d6531800680",
+      "notebook": "5939d70d-c92e-41c7-8d31-13e39c845014",
+      "hash": "2734b1a4f3bd87b0b8679d3d57f0d66ce04974fb",
+      "enc": true,
+      "at": 1797779001664
+    },
+    "Mathematics-数学/考研数学-11408/Probability-and-Statistics-概率论与数理统计/04-随机变量的数字特征.md": {
+      "cid": "e8dad795-458b-41f2-a769-068288cbde59",
+      "title": "n-6939ed66e4a5178c",
+      "notebook": "5939d70d-c92e-41c7-8d31-13e39c845014",
+      "hash": "75e90c107f1ba664f2d72ed7252b3c53b1c110ff",
+      "enc": true,
+      "at": 1797779011489
+    },
+    "Mathematics-数学/考研数学-11408/Probability-and-Statistics-概率论与数理统计/05-大数定律与中心极限定理.md": {
+      "cid": "3baf01b4-9da4-44a9-84ac-a22287c2725c",
+      "title": "n-25c435b307fdcfff",
+      "notebook": "5939d70d-c92e-41c7-8d31-13e39c845014",
+      "hash": "15e6f1195197d7d7a00956a8bb2d401894c0d74d",
+      "enc": true,
+      "at": 1797779022678
+    },
+    "Mathematics-数学/考研数学-11408/Probability-and-Statistics-概率论与数理统计/06-数理统计的基本概念.md": {
+      "cid": "3ea18544-2107-4641-92d7-d1daffea861d",
+      "title": "n-dc19f01dcc806ec2",
+      "notebook": "5939d70d-c92e-41c7-8d31-13e39c845014",
+      "hash": "0da5a6e0ae4d12d837a5d823daa879404fb4a17b",
+      "enc": true,
+      "at": 1797779034045
+    },
+    "Mathematics-数学/考研数学-11408/Probability-and-Statistics-概率论与数理统计/07-参数估计.md": {
+      "cid": "7dad72f8-60ef-41f1-8324-3afe12a45b16",
+      "title": "n-0f34bd960f9a695e",
+      "notebook": "5939d70d-c92e-41c7-8d31-13e39c845014",
+      "hash": "b8b0ff48da31e288d9138f86ae894889b8b88dbe",
+      "enc": true,
+      "at": 1797779044117
+    },
+    "Mathematics-数学/考研数学-11408/Probability-and-Statistics-概率论与数理统计/08-假设检验.md": {
+      "cid": "4f92ad45-07dd-41a6-8cbc-a7cfac499ee1",
+      "title": "n-2205504b82a4ae58",
+      "notebook": "5939d70d-c92e-41c7-8d31-13e39c845014",
+      "hash": "6f21ee3b26b834b1efad801fc990199efb0a32c6",
+      "enc": true,
+      "at": 1797779053848
+    },
+    "Mathematics-数学/考研数学-11408/考研数一（11408）框架.md": {
+      "cid": "e945d5b3-9a2e-499d-a5cb-0d1f32a72664",
+      "title": "n-3747285640d31133",
+      "notebook": "d1647f63-fdab-4c7e-8bb1-33767fa41d30",
+      "hash": "bb60060167ef89d399ace3cfb3d02fa3bb739459",
+      "enc": true,
+      "at": 1797779064277
+    }
+  }
+}
