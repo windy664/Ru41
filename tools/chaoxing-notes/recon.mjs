@@ -20,6 +20,47 @@ for (let i = 0; i < argv.length; i++) {
 }
 const cmd = pos[0];
 
+const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+
+function decodeHtml(s) {
+  return s.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+}
+
+/** 跟随 cldisk 外链的 SSO 重定向链（HTTP 302 + 一段 JS 跳转），返回最终详情页 HTML。 */
+async function resolveExternal(url) {
+  const jar = {};
+  const cookieHeader = () =>
+    Object.entries(jar).map(([k, v]) => `${k}=${v}`).join('; ');
+  let cur = url;
+  let html = '';
+  for (let i = 0; i < 8; i++) {
+    const r = await fetch(cur, {
+      redirect: 'manual',
+      headers: { 'User-Agent': UA, Referer: 'https://pan-yz.cldisk.com/', ...(cookieHeader() ? { Cookie: cookieHeader() } : {}) },
+    });
+    for (const sc of r.headers.getSetCookie?.() || []) {
+      const [kv] = sc.split(';');
+      const idx = kv.indexOf('=');
+      if (idx > 0) jar[kv.slice(0, idx)] = kv.slice(idx + 1);
+    }
+    if (r.status >= 300 && r.status < 400) {
+      const loc = r.headers.get('location');
+      if (!loc) break;
+      cur = new URL(decodeHtml(loc), cur).toString();
+      continue;
+    }
+    html = await r.text();
+    const m = html.match(/el\.href = encodeURI\("([^"]+)"\)/);
+    if (m) {
+      cur = decodeHtml(m[1]);
+      continue;
+    }
+    break;
+  }
+  return { html, finalUrl: cur, jar };
+}
+
+
 function loadCookies(file) {
   if (!file) return null;
   return JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -56,11 +97,36 @@ async function main() {
         '  pan-share <resid> [--password p]  创建分享，打印 weburl',
         '  note-share <cid>                  笔记分享，打印公开链接',
         '  cdn-check <objectId> [--ext txt]  匿名请求 ananas，确认是否公开',
+        '  ext-resolve <外链> [--out file]   解析 cldisk external 链接并匿名下载',
         '  rate-read [--n 30] [--conc 1]     读接口压测',
         '  rate-write [--n 20] [--gap 200]   建/删文件夹压测（会停在被限流）',
         '  note-rate [--n 10]                临时文件夹里建 N 篇笔记并删除',
       ].join('\n'),
     );
+    return;
+  }
+
+  if (cmd === 'ext-resolve') {
+    const url = pos[1];
+    if (!url) throw new Error('用法: ext-resolve <cldisk external 链接> [--out file]');
+    const { html, finalUrl } = await resolveExternal(url);
+    const title = (html.match(/<title>([^<]*)<\/title>/) || [])[1] || '';
+    console.log('final:', finalUrl.slice(0, 120));
+    console.log('title:', title, '| html:', html.length + 'B');
+    const m = html.match(/'download':\s*'(https:\/\/[^']+)'/);
+    if (!m) {
+      console.log('未找到 download 字段');
+      return;
+    }
+    const dl = m[1];
+    console.log('download:', dl);
+    const r = await fetch(dl, { headers: { 'User-Agent': UA, Referer: 'https://pan-yz.cldisk.com/' } });
+    const buf = await r.arrayBuffer();
+    console.log('anonymous download:', r.status, buf.byteLength + 'B');
+    if (flags.out && r.status === 200) {
+      fs.writeFileSync(flags.out, Buffer.from(buf));
+      console.log('saved', flags.out);
+    }
     return;
   }
 

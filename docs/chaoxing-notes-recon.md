@@ -92,8 +92,24 @@ AES-128-CBC（key=iv=`u2oh6Vu^HWe4_AES`，PKCS7，base64）加密，
 | 云盘文件 | `POST /share/create`（`resids`,`type=SHARE_NORMAL|SHARE_WITH_PASSWORD`,`vt=VT_FOREVER`）→ `weburl=/share/info/<hash>` | **不可以**：匿名 302 到 passport 登录，文件页需学习通账号 |
 | CDN（ananas） | `p.ananas.chaoxing.com/star3|star4/...` | **403**（上传对象是私有桶）；`downloadFileV2` 还必须带 `p_auth_token` |
 
-结论：想要「所有人可打开」的池子只能用**笔记分享**；云盘文件分享是「登录可见」，
-适合发给同学，不是公开直链。分享页的「公开」仅指免密码，不等于免登录。
+结论：想要「所有人可打开」的池子只能用**笔记分享**或**云盘外链**；云盘 `/share/info/` 分享
+是「登录可见」；外链（`/v2/external/resourceDetail.html`）实测**无需登录**，见下。
+
+### 云盘外链（external resourceDetail）
+
+外链形如：
+
+```
+https://pan-yz.cldisk.com/v2/external/resourceDetail.html
+  ?appid=...&nonce=...&timestamp=...&puid=...&resid=...&signature=...
+```
+
+- 打开会先走 SSO（302 + 一段 JS 跳转，带 `_yunpan_crossdomain_source`），最终详情页**匿名可开**；
+- 页面内联了签名下载地址：
+  `https://d0.cldisk.com/download/<objectId>?at_=...&ak_=...&ad_=...&fn=...`
+- 下载**不需要 cookie**，但要求 `Referer: https://pan-yz.cldisk.com/`（防盗链），否则 403；
+- `at_/ak_/ad_` 每次打开详情页都会重新签发；稳定入口是外链本身；
+- 脚本：`node recon.mjs ext-resolve <外链> [--out file]`（已实测下载到 374,871B 的 docx）。
 
 ## 客户端加密（已跑通）
 
