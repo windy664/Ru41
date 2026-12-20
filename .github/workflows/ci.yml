@@ -197,11 +197,9 @@ jobs:
               target/x86_64-apple-darwin/release/ru41-gateway
           else
             cargo +1.99 build --locked --release --bin ru41 --target "${{ matrix.target }}"
-            # 网关薄壳依赖 Unix 的本地时间/SSH 语义（libc localtime_r/tm_gmtoff），
-            # Windows 不构建、不打包；Windows 只出 ru41 本体。
-            if [[ "${RUNNER_OS}" != "Windows" ]]; then
-              cargo +1.99 build --locked --release --bin ru41-gateway --features gateway --target "${{ matrix.target }}"
-            fi
+            # polymas 已跨平台（src/sys 收口，macOS/Windows CI 实测通过），
+            # 三平台都构建网关薄壳。
+            cargo +1.99 build --locked --release --bin ru41-gateway --features gateway --target "${{ matrix.target }}"
           fi
 
       - name: 选出二进制并冒烟
@@ -221,11 +219,9 @@ jobs:
             gw="${gw}.exe"
           fi
           "$bin" --help > /dev/null
-          if [[ -f "$gw" ]]; then
-            "$gw" --version > /dev/null
-            echo "gateway=$gw" >> "$GITHUB_OUTPUT"
-          fi
+          "$gw" --version > /dev/null
           echo "path=$bin" >> "$GITHUB_OUTPUT"
+          echo "gateway=$gw" >> "$GITHUB_OUTPUT"
 
       - name: 打包（tar.gz）
         if: runner.os != 'Windows'
@@ -247,6 +243,7 @@ jobs:
           $name = "ru41-${{ steps.ref.outputs.name }}-${{ matrix.asset }}"
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item "${{ steps.bin.outputs.path }}" dist/ru41.exe
+          Copy-Item "${{ steps.bin.outputs.gateway }}" dist/ru41-gateway.exe
           Copy-Item ru41.example.toml dist/
           Compress-Archive -Path dist/* -DestinationPath "$name.zip" -Force
 

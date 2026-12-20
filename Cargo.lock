@@ -2453,7 +2453,7 @@ dependencies = [
 [[package]]
 name = "polymas"
 version = "0.1.0"
-source = "git+https://github.com/windy664/polymas-openai?branch=refactor2%2Frs#a2588c04c372a312a9074b0de0d6b4c399cbe961"
+source = "git+https://github.com/windy664/polymas-openai?branch=refactor2%2Frs#8633d37a710e47c3c9de83b8c40cae29eb4d9d12"
 dependencies = [
  "aes",
  "base64 0.22.1",
