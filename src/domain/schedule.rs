@@ -107,7 +107,7 @@ pub struct EventItem {
 }
 
 /// 一次具体发生：周期事件在窗口内展开的实例，带展示所需的扁平字段。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct EventOccurrence {
     pub event_id: String,
     pub title: String,

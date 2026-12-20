@@ -96,6 +96,19 @@ let ru41 = Ru41::builder()
 
 `unseal(text)` 与网关出站是同一份实现（`domain::credential::unseal_text`）。
 
+## 前端接入
+
+Flutter / Web / 移动端**不要**直接依赖本 crate：它们是跨语言的，直接调 Rust SDK 需要
+FFI/WASM，当前不支持。前端走 `ru41 serve` 的 HTTP API：
+
+- 任务：`/api/v1/tasks`、取消/重试、SSE `/events`
+- 待办：`/api/v1/todos`、`/todos/overview`、状态流转
+- 日程：`/api/v1/calendar`、`/calendar/today`、`/calendar/conflicts`
+- 知识库：`/api/v1/knowledge/search`（未配置返回 503）
+- 规格：`/api/v1/openapi.json`
+
+Tauri 这类 Rust 桌面壳才适合直接 `Ru41::builder()`。
+
 ## Feature 开关
 
 | feature | 默认 | 作用 |

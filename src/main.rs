@@ -113,7 +113,9 @@ async fn main() -> Result<()> {
                     Arc::new(registry(&config.agent, AgentOverrides::default())?),
                     token,
                     config.agent.default_backend().to_owned(),
-                )?;
+                )?
+                .with_todo_options(config.todo.options()?)
+                .with_knowledge(knowledge_service(&config).ok().flatten());
                 let listener = tokio::net::TcpListener::bind(listen).await?;
                 let mut shutdown = shutdown_channel()?;
                 axum::serve(listener, ru41::ingress::http::router(state))

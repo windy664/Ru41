@@ -483,6 +483,11 @@ curl -X POST -H "Authorization: Bearer $RU41_API_TOKEN" -H "Content-Type: applic
 | 任务控制 | `POST /tasks/{id}/cancel` · `POST /tasks/{id}/retry` | 取消与重试 |
 | 底座与运行 | `GET /backends` · `GET /runs` | 查询底座及运行记录 |
 | 交互 | `GET /interactions` · `POST /interactions/{id}/reply` | 查询与回复底座请求 |
+| 待办 | `GET /todos` · `POST /todos` · `GET /todos/overview` | 列表、新建与总览 |
+| 待办操作 | `POST /todos/{id}/complete` · `cancel` · `restore` · `postpone` · `rename` | 状态流转与改期 |
+| 日程 | `GET /calendar` · `POST /calendar` · `GET /calendar/today` | 未来日程、创建与今日视图 |
+| 日程操作 | `GET /calendar/conflicts` · `POST /calendar/{id}/cancel` | 占用冲突与取消 |
+| 知识库 | `GET /knowledge/search?q=...` | 语义检索（未配置返回 503） |
 | 事件流 | `GET /events` | 可续传 SSE |
 | 消费者 | `GET /consumers/{name}` · `POST /consumers/{name}/retry` | 消费状态与重试 |
 | 接口规范 | `GET /openapi.json` | OpenAPI 文档 |

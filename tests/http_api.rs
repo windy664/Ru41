@@ -332,3 +332,98 @@ async fn consumer_inspection_and_explicit_retry_are_authenticated() {
     assert_eq!(state.cursor, 0);
     assert_eq!(state.active_event_id, Some(delivery.event.id));
 }
+
+async fn post_json(router: &router_type::Router, path: &str, body: &str) -> (StatusCode, String) {
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(path)
+                .header(header::AUTHORIZATION, "Bearer test-token-0123456789abcdef")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_owned()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 128 * 1024)
+        .await
+        .unwrap();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn todo_lifecycle_over_http() {
+    let (router, _store) = setup();
+    let (status, body) = post_json(&router, "/api/v1/todos", r#"{"title":"写周报"}"#).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let item: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let id = item["id"].as_str().unwrap().to_owned();
+    assert_eq!(item["title"], "写周报");
+
+    let (status, body) = get(&router, "/api/v1/todos?view=all").await;
+    assert_eq!(status, StatusCode::OK);
+    let list: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    let (status, body) = post_json(&router, &format!("/api/v1/todos/{id}/complete"), "{}").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let item: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(item["status"], "completed");
+
+    let (status, body) = get(&router, "/api/v1/todos/overview").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let overview: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(overview["today"].is_array());
+}
+
+#[tokio::test]
+async fn calendar_lifecycle_over_http() {
+    let (router, _store) = setup();
+    let now = ru41::util::now();
+    let (status, body) = post_json(
+        &router,
+        "/api/v1/calendar",
+        &format!(
+            r#"{{"title":"组会","starts_at":{},"ends_at":{},"location":"线上"}}"#,
+            now + 3600,
+            now + 7200
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let item: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let id = item["id"].as_str().unwrap().to_owned();
+
+    let (status, body) = get(&router, "/api/v1/calendar?days=1").await;
+    assert_eq!(status, StatusCode::OK);
+    let list: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["title"], "组会");
+
+    let (status, body) = get(&router, "/api/v1/calendar/today").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = post_json(&router, &format!("/api/v1/calendar/{id}/cancel"), "{}").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let item: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(item["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn invalid_todo_returns_readable_error() {
+    let (router, _store) = setup();
+    let (status, body) = post_json(&router, "/api/v1/todos", r#"{"title":""}"#).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("title"), "{body}");
+}
+
+#[tokio::test]
+async fn knowledge_search_without_config_is_503() {
+    let (router, _store) = setup();
+    let (status, body) = get(&router, "/api/v1/knowledge/search?q=test").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("knowledge_not_configured"), "{body}");
+}

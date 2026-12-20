@@ -25,7 +25,16 @@ pub(super) fn openapi_spec() -> Value {
                 "Record": component_schema::<crate::domain::records::Document>(),
                 "Interaction": component_schema::<crate::domain::records::Interaction>(),
                 "DomainEvent": component_schema::<crate::domain::events::DomainEvent>(),
-                "ConsumerState": component_schema::<crate::domain::consumers::ConsumerState>()
+                "ConsumerState": component_schema::<crate::domain::consumers::ConsumerState>(),
+                "TodoItem": component_schema::<crate::domain::todo::TodoItem>(),
+                "TodoOverview": component_schema::<crate::domain::todo::TodoOverview>(),
+                "CreateTodoRequest": component_schema::<super::todos::CreateTodo>(),
+                "PostponeTodoRequest": component_schema::<super::todos::PostponeTodo>(),
+                "RenameTodoRequest": component_schema::<super::todos::RenameTodo>(),
+                "EventItem": component_schema::<crate::domain::schedule::EventItem>(),
+                "EventOccurrence": component_schema::<crate::domain::schedule::EventOccurrence>(),
+                "CreateEventRequest": component_schema::<super::calendar::CreateEvent>(),
+                "KnowledgeHit": component_schema::<crate::app::knowledge::KnowledgeHit>()
             }
         },
         "paths": {
@@ -74,6 +83,61 @@ pub(super) fn openapi_spec() -> Value {
                     "requestBody": {"required": true, "content": {"application/json": {"schema": {"description": "交互允许的选项之一，如 {\"decision\":\"accept\"}"}}}},
                     "responses": {"204": {"description": "已记录"}, "409": {"description": "无效或过期的交互"}, "401": {"description": "未认证"}}}
             },
+            "/todos": {
+                "get": {"summary": "待办列表", "parameters": [
+                    {"name": "view", "in": "query", "schema": {"type": "string", "enum": ["today", "recent", "long_term", "overdue", "inbox", "all"], "default": "all"}},
+                    {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500}}],
+                    "responses": {"200": {"description": "待办列表", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/TodoItem"}}}}}}},
+                "post": {"summary": "新建待办",
+                    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CreateTodoRequest"}}}},
+                    "responses": {"201": {"description": "已创建", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TodoItem"}}}},
+                                  "400": {"description": "输入非法"}}}},
+            "/todos/overview": {
+                "get": {"summary": "待办总览（今日/逾期/近期/长期/收件箱）", "parameters": [
+                    {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500}}],
+                    "responses": {"200": {"description": "总览", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TodoOverview"}}}}}}},
+            "/todos/{id}/complete": {
+                "post": {"summary": "完成待办", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "已更新", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TodoItem"}}}}, "400": {"description": "不存在或状态不允许"}}}},
+            "/todos/{id}/cancel": {
+                "post": {"summary": "取消待办", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "已更新", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TodoItem"}}}}, "400": {"description": "不存在或状态不允许"}}}},
+            "/todos/{id}/restore": {
+                "post": {"summary": "恢复待办", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "已更新", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TodoItem"}}}}, "400": {"description": "不存在或状态不允许"}}}},
+            "/todos/{id}/postpone": {
+                "post": {"summary": "推迟待办", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PostponeTodoRequest"}}}},
+                    "responses": {"200": {"description": "已更新", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TodoItem"}}}}, "400": {"description": "时间无法解析"}}}},
+            "/todos/{id}/rename": {
+                "post": {"summary": "重命名待办", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RenameTodoRequest"}}}},
+                    "responses": {"200": {"description": "已更新", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TodoItem"}}}}, "400": {"description": "标题非法"}}}},
+            "/calendar": {
+                "get": {"summary": "未来日程（含周期事件展开）", "parameters": [
+                    {"name": "days", "in": "query", "schema": {"type": "integer", "default": 7, "minimum": 1, "maximum": 365}},
+                    {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500}}],
+                    "responses": {"200": {"description": "发生列表", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/EventOccurrence"}}}}}}},
+                "post": {"summary": "新建日程",
+                    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CreateEventRequest"}}}},
+                    "responses": {"201": {"description": "已创建", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EventItem"}}}}, "400": {"description": "输入非法"}}}},
+            "/calendar/today": {
+                "get": {"summary": "今日日程",
+                    "responses": {"200": {"description": "今日发生", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/EventOccurrence"}}}}}}}},
+            "/calendar/conflicts": {
+                "get": {"summary": "占用冲突检测", "parameters": [
+                    {"name": "start", "in": "query", "required": true, "schema": {"type": "integer"}},
+                    {"name": "end", "in": "query", "required": true, "schema": {"type": "integer"}}],
+                    "responses": {"200": {"description": "冲突发生", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/EventOccurrence"}}}}}}}},
+            "/calendar/{id}/cancel": {
+                "post": {"summary": "取消日程", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "已更新", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EventItem"}}}}, "400": {"description": "不存在或已取消"}}}},
+            "/knowledge/search": {
+                "get": {"summary": "知识库语义检索", "parameters": [
+                    {"name": "q", "in": "query", "required": true, "schema": {"type": "string"}},
+                    {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 10, "minimum": 1, "maximum": 100}}],
+                    "responses": {"200": {"description": "命中的笔记块", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/KnowledgeHit"}}}}},
+                                  "503": {"description": "知识库未配置"}}}},
             "/consumers/{name}": {
                 "get": {"summary":"查看持久消费者进度、租约与失败状态",
                     "parameters":[{"name":"name","in":"path","required":true,"schema":{"type":"string"}}],

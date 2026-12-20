@@ -39,7 +39,7 @@ pub struct KnowledgeService {
     db_path: PathBuf,
 }
 
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 pub struct KnowledgeHit {
     pub path: String,
     pub heading: String,

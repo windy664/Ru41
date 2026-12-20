@@ -1,10 +1,15 @@
+mod calendar;
 mod consumers;
 mod events;
 use events::events;
+mod knowledge;
 mod openapi;
+mod todos;
 use crate::{
     app::interactions::InteractionService,
+    app::knowledge::KnowledgeService,
     app::task::TaskService,
+    domain::todo::TodoOptions,
     ports::{agent::BackendRegistry, storage::TaskStore},
 };
 use axum::{
@@ -27,6 +32,10 @@ pub struct ApiState {
     pub backends: Arc<BackendRegistry>,
     /// 请求体不写 backend 时用的默认底座（配置里的统一入口）。
     pub default_backend: String,
+    /// 待办/日程的时区与视图窗口。
+    pub todo_options: TodoOptions,
+    /// 知识库服务；未配置时为 None（检索接口返回 503）。
+    pub knowledge: Option<Arc<KnowledgeService>>,
     token: Arc<str>,
 }
 impl ApiState {
@@ -54,8 +63,22 @@ impl ApiState {
             store,
             backends,
             default_backend,
+            todo_options: TodoOptions::default(),
+            knowledge: None,
             token: token.into(),
         })
+    }
+
+    /// 覆盖待办/日程时区与窗口（`ru41 serve` 从 `[todo]` 配置注入）。
+    pub fn with_todo_options(mut self, options: TodoOptions) -> Self {
+        self.todo_options = options;
+        self
+    }
+
+    /// 挂载知识库服务（`ru41 serve` 从 `[knowledge]` 配置注入）。
+    pub fn with_knowledge(mut self, knowledge: Option<Arc<KnowledgeService>>) -> Self {
+        self.knowledge = knowledge;
+        self
     }
 }
 /// 构建 `/api/v1` 路由：任务 CRUD、底座、运行、交互回复、SSE、OpenAPI。
@@ -71,6 +94,21 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/v1/interactions", get(interactions))
         .route("/api/v1/interactions/{id}/reply", post(reply))
         .route("/api/v1/events", get(events))
+        .route("/api/v1/todos", get(todos::list).post(todos::create))
+        .route("/api/v1/todos/overview", get(todos::overview))
+        .route("/api/v1/todos/{id}/complete", post(todos::complete))
+        .route("/api/v1/todos/{id}/cancel", post(todos::cancel))
+        .route("/api/v1/todos/{id}/restore", post(todos::restore))
+        .route("/api/v1/todos/{id}/postpone", post(todos::postpone))
+        .route("/api/v1/todos/{id}/rename", post(todos::rename))
+        .route(
+            "/api/v1/calendar",
+            get(calendar::list).post(calendar::create),
+        )
+        .route("/api/v1/calendar/today", get(calendar::today))
+        .route("/api/v1/calendar/conflicts", get(calendar::conflicts))
+        .route("/api/v1/calendar/{id}/cancel", post(calendar::cancel))
+        .route("/api/v1/knowledge/search", get(knowledge::search))
         .route("/api/v1/consumers/{name}", get(consumers::get_consumer))
         .route(
             "/api/v1/consumers/{name}/retry",
@@ -103,7 +141,12 @@ async fn authenticate(State(state): State<ApiState>, request: Request, next: Nex
     }
     next.run(request).await
 }
-struct ApiError(StatusCode, &'static str);
+struct ApiError(StatusCode, String);
+impl ApiError {
+    fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        Self(status, message.into())
+    }
+}
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         (self.0, Json(json!({"error":self.1}))).into_response()
@@ -114,10 +157,24 @@ async fn blocking<T: Send + 'static>(
 ) -> Result<T, ApiError> {
     tokio::task::spawn_blocking(f)
         .await
-        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal_error"))?
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error"))?
         .map_err(|e| {
             eprintln!("[api] {e:#}");
-            ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
+            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
+        })
+}
+
+/// 输入类操作的阻塞执行：业务错误按 400 返回原文，便于前端提示；
+/// 内部错误也带原文（本地 API，日志同时保留）。
+async fn blocking_input<T: Send + 'static>(
+    f: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error"))?
+        .map_err(|e| {
+            eprintln!("[api] {e:#}");
+            ApiError::new(StatusCode::BAD_REQUEST, e.to_string())
         })
 }
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -155,11 +212,11 @@ async fn create_task(
         || input.prompt.trim().is_empty()
         || input.prompt.len() > 65536
     {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_input"));
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid_input"));
     }
     let backend = input.backend.unwrap_or_else(|| s.default_backend.clone());
     if s.backends.get(&backend).is_err() {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "unknown_backend"));
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "unknown_backend"));
     }
     let result = blocking(move || {
         TaskService::new(s.store).enqueue_for(&input.key, &input.prompt, &backend)
@@ -187,7 +244,7 @@ async fn list_tasks(
     Query(page): Query<Page>,
 ) -> Result<Json<Vec<TaskDto>>, ApiError> {
     if !(1..=1000).contains(&page.limit) {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_limit"));
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid_limit"));
     }
     Ok(Json(
         blocking(move || TaskService::new(s.store).list(page.limit))
@@ -203,7 +260,7 @@ async fn get_task(
 ) -> Result<Json<TaskDto>, ApiError> {
     let task = blocking(move || s.store.get(id))
         .await?
-        .ok_or(ApiError(StatusCode::NOT_FOUND, "task_not_found"))?;
+        .ok_or(ApiError::new(StatusCode::NOT_FOUND, "task_not_found"))?;
     Ok(Json(task.into()))
 }
 async fn cancel_task(
@@ -248,8 +305,8 @@ async fn reply(
         InteractionService { store: s.store }.reply(&id, response)
     })
     .await
-    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal_error"))?;
-    result.map_err(|_| ApiError(StatusCode::CONFLICT, "invalid_or_stale_interaction"))?;
+    .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error"))?;
+    result.map_err(|_| ApiError::new(StatusCode::CONFLICT, "invalid_or_stale_interaction"))?;
     Ok(StatusCode::NO_CONTENT)
 }
 /// OpenAPI 契约：schema 由 schemars 从 DTO 类型生成（单一事实来源），

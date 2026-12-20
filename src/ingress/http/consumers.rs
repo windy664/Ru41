@@ -13,7 +13,7 @@ pub(super) async fn get_consumer(
 ) -> Result<Json<ConsumerState>, ApiError> {
     let value = blocking(move || s.store.consumer(&name))
         .await?
-        .ok_or(ApiError(StatusCode::NOT_FOUND, "consumer_not_found"))?;
+        .ok_or(ApiError::new(StatusCode::NOT_FOUND, "consumer_not_found"))?;
     Ok(Json(value))
 }
 pub(super) async fn retry_consumer(
@@ -23,7 +23,7 @@ pub(super) async fn retry_consumer(
     let changed =
         blocking(move || s.store.retry_consumer(&name, crate::runtime::worker::now())).await?;
     if !changed {
-        return Err(ApiError(StatusCode::CONFLICT, "consumer_not_blocked"));
+        return Err(ApiError::new(StatusCode::CONFLICT, "consumer_not_blocked"));
     }
     Ok(StatusCode::NO_CONTENT)
 }

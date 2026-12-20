@@ -28,13 +28,19 @@ pub(super) async fn events(
             .to_str()
             .ok()
             .and_then(|s| s.parse::<i64>().ok())
-            .ok_or(ApiError(StatusCode::BAD_REQUEST, "invalid_event_cursor"))?,
+            .ok_or(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_event_cursor",
+            ))?,
         None => query.after,
     };
     let store = state.store.clone();
     let latest = blocking(move || store.event_cursor()).await?;
     if after < 0 || after > latest {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_event_cursor"));
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_event_cursor",
+        ));
     }
     let stream = futures_util::stream::unfold(
         (
