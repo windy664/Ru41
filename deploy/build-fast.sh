@@ -46,7 +46,7 @@ docker run --name "$BUILDER" \
   -e RU41_GIT_HASH_OVERRIDE="$COMMIT" \
   -e CARGO_TARGET_DIR=/build/target \
   -w /build rust:1.98-trixie \
-  cargo build --locked --release --bin ru41 --features local-embed
+  sh -c 'cargo build --locked --release --bin ru41 --features local-embed && cargo build --locked --release --bin ru41-gateway --features gateway'
 
 # 插件也要重编进 .plugins-dist/（Dockerfile.patch 会 COPY 过去）。
 # 不编的后果(2026-11-22 实测): roll.sh 会用镜像里的插件**覆盖**宿主挂载目录

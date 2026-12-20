@@ -8,15 +8,18 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY crates ./crates
 COPY migrations ./migrations
-RUN mkdir -p src \
+RUN mkdir -p src/bin \
     && echo 'fn main() {}' > src/main.rs \
+    && echo 'fn main() {}' > src/bin/ru41-gateway.rs \
     && touch src/lib.rs \
-    && cargo build --locked --release --bin ru41 --features local-embed
+    && cargo build --locked --release --bin ru41 --features local-embed \
+    && cargo build --locked --release --bin ru41-gateway --features gateway
 # 真源码层：只重编 ru41 本体，依赖全部命中缓存。
 COPY src ./src
 ARG RU41_GIT_HASH_OVERRIDE=unknown
 ENV RU41_GIT_HASH_OVERRIDE=$RU41_GIT_HASH_OVERRIDE
-RUN cargo build --locked --release --bin ru41 --features local-embed
+RUN cargo build --locked --release --bin ru41 --features local-embed \
+    && cargo build --locked --release --bin ru41-gateway --features gateway
 
 # 插件构建：与宿主同一源码树同一锁文件，握手（api 版本 + deps stamp）才一致。
 # 产物打进镜像 /etc/ru41/plugins，镜像即完整交付物。
@@ -91,6 +94,7 @@ RUN mkdir -p /data/codex /etc/ru41 \
     && ln -snf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
     && echo "Asia/Shanghai" > /etc/timezone
 COPY --from=builder /build/target/release/ru41 /usr/local/bin/ru41
+COPY --from=builder /build/target/release/ru41-gateway /usr/local/bin/ru41-gateway
 COPY --from=plugins /plugins-dist/ /etc/ru41/plugins/
 # 技能包烤进 /usr/share/ru41/（/etc/ru41 是宿主机 bind mount，会被整体遮蔽）。
 COPY src/modules /usr/share/ru41/modules

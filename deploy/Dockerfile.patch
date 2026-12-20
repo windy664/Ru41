@@ -35,6 +35,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends imagemagick python3-pip openssh-client \
     && rm -rf /var/lib/apt/lists/*
 COPY target/release/ru41 /usr/local/bin/ru41
+COPY target/release/ru41-gateway /usr/local/bin/ru41-gateway
 # 技能包（src/modules）必须烤进 /usr/share/ru41/ —— **不能放 /etc/ru41**：
 # 那边是宿主机 bind mount，会被整体遮蔽，放那里等于没更新
 # （skills/mod.rs 的 default_roots 注释写的就是这件事，2026-11-24 顺手修对）。

@@ -6,9 +6,24 @@ description = "Personal automation assistant built with Rust and Codex"
 repository = "https://github.com/windy664/Ru41"
 publish = false
 
+[[bin]]
+name = "ru41"
+path = "src/main.rs"
+
+# 课程 AI 网关的宿主薄壳：与 polymas 自己的 `polymas` 二进制调用同一个
+# `polymas::serve::main`。独立进程运行，不进 Ru41 主进程/worker。
+[[bin]]
+name = "ru41-gateway"
+path = "src/bin/ru41-gateway.rs"
+required-features = ["gateway"]
+
 [dependencies]
 ru41-plugin-api = { path = "crates/ru41-plugin-api" }
 cas-captcha = { path = "crates/cas-captcha" }
+# 课程 AI 网关：只在 --features gateway 时编译，仅被 `ru41-gateway` 薄壳使用。
+# 跟 refactor2/rs 走（Rust 实现所在分支）；信封修复合进 polymas 后
+# `cargo update -p polymas` 即可吃到，不在本仓库复制代码。
+polymas = { git = "https://github.com/windy664/polymas-openai", branch = "refactor2/rs", optional = true }
 libloading = "0.8"
 linkme = "0.3"
 anyhow = "1"
@@ -16,7 +31,7 @@ num-bigint = "0.4"
 num-traits = "0.2"
 png = "0.17"
 clap = { version = "4.6", features = ["derive", "env"] }
-postgres = "0.19"
+postgres = { version = "0.19", optional = true }
 rand = "0.9"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "cookies", "blocking", "multipart"] }
@@ -40,7 +55,7 @@ futures-util = "0.3"
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "time", "signal", "sync", "fs"] }
 tempfile = "3"
-axum = { version = "0.8", features = ["json", "tokio", "http1"] }
+axum = { version = "0.8", features = ["json", "tokio", "http1"], optional = true }
 quick-xml = "0.42.0"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 rqrr = "0.11.0"
@@ -48,9 +63,19 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 fastembed = { version = "7.5.0", optional = true }
 
 [features]
+# SDK 精简构建：`default-features = false` 得到 SQLite + 无 HTTP 的库。
+# 默认全量保留生产二进制行为（HTTP API + PostgreSQL 适配器）。
+default = ["http", "postgres"]
+# HTTP API（`ru41 serve` / axum 路由）。
+http = ["dep:axum"]
+# PostgreSQL 存储适配器。
+postgres = ["dep:postgres"]
 # 本地 embedding（fastembed/ONNX）拖 native-tls(openssl) 与 ort 运行时，
 # musl 静态构建带不动：默认关闭，RAG 开发用 --features local-embed。
 local-embed = ["dep:fastembed"]
+# 课程 AI 网关薄壳（`ru41-gateway`）。默认关闭：主二进制、lib 与插件
+# 都不依赖 polymas，插件热更构建时间不受影响。
+gateway = ["dep:polymas"]
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

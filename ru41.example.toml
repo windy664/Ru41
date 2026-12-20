@@ -78,6 +78,20 @@ bin = "codex"
 #
 # [agent.pi.extra_env]
 # BU_CDP_WS = "ws://ru41-browser:3000/chromium"
+#
+# 课程 AI 网关（polymas）：随发布包附带的 `ru41-gateway` 提供，OpenAI 兼容端点。
+# 独立运行：POLYMAS_RUST_HTTP=1 POLYMAS_ADDR=127.0.0.1:8402 ru41-gateway
+# 网关密钥只走环境变量，不写这里（网关侧 POLYMAS_API_KEY，Ru41 侧只写变量名）。
+# [agent.pi.providers.polymas]
+# base_url = "http://127.0.0.1:8402/v1"
+# api = "openai-completions"
+# api_key_env = "POLYMAS_GATEWAY_KEY"
+#
+# 用法一：作为主模型（把 [agent.pi] 的 provider/model 改成下面两行）
+# provider = "polymas"
+# model = "polymas"
+# 用法二：只当 fallback（主模型 429/服务端错误时按链切换）
+# fallback_models = ["polymas/polymas"]
 
 [agent.skills]
 # 按 root/<插件>/skills/<技能>/SKILL.md 发现技能；生产通常用镜像/挂载默认值。
