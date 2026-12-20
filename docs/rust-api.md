@@ -96,18 +96,19 @@ let ru41 = Ru41::builder()
 
 `unseal(text)` 与网关出站是同一份实现（`domain::credential::unseal_text`）。
 
-## 前端接入
+## Flutter / 桌面 UI 接入
 
-Flutter / Web / 移动端**不要**直接依赖本 crate：它们是跨语言的，直接调 Rust SDK 需要
-FFI/WASM，当前不支持。前端走 `ru41 serve` 的 HTTP API：
+Flutter 与 Rust **可以同进程集成**，不需要绕 HTTP。本项目选择的形态是：
 
-- 任务：`/api/v1/tasks`、取消/重试、SSE `/events`
-- 待办：`/api/v1/todos`、`/todos/overview`、状态流转
-- 日程：`/api/v1/calendar`、`/calendar/today`、`/calendar/conflicts`
-- 知识库：`/api/v1/knowledge/search`（未配置返回 503）
-- 规格：`/api/v1/openapi.json`
+- **Flutter UI + Rust 原生库**：Rust 编成 `cdylib`/`staticlib`，通过
+  **C ABI + JSON** 暴露（`ru41_open` / `ru41_call` / `ru41_close`）。
+  Dart 用 `dart:ffi` 直接绑，返回 JSON 与 HTTP 逐字段一致。
+- **Rust 主进程 + Flutter Engine**：用 Flutter embedder 把引擎嵌进 Rust 进程，
+  Dart 侧仍通过 FFI 调 Rust（工程量更大，非当前路线）。
 
-Tauri 这类 Rust 桌面壳才适合直接 `Ru41::builder()`。
+两种都以本 SDK 为业务层：FFI 层只做扁平 DTO 转换，不复制业务逻辑。
+`ru41 serve` 的 HTTP API 保留给远程客户端、多进程部署与调试，不是 Flutter
+同进程方案的前置条件。FFI 的具体契约见 [FFI 契约](ffi-api.md)。
 
 ## Feature 开关
 
