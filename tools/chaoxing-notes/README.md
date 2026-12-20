@@ -90,6 +90,8 @@ node recon.mjs --cookies cookies.json pan-share <resid> [--password 1234]
 node recon.mjs --cookies cookies.json note-share <笔记cid>
 node recon.mjs cdn-check <objectId> --ext txt        # 匿名探测 ananas
 node recon.mjs ext-resolve '<cldisk 外链>' --out a.docx   # 外链解析 + 匿名下载
+node recon.mjs --cookies cookies.json pool-publish ./a.md --out got.md  # 上传→外链→下载校验
+node recon.mjs --cookies cookies.json pool-token          # 重抓分享令牌（缓存失效时）
 node recon.mjs --cookies cookies.json rate-read --n 30 --conc 5
 node recon.mjs --cookies cookies.json rate-write --n 20 --gap 200
 node recon.mjs --cookies cookies.json note-rate --n 10

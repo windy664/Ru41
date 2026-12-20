@@ -111,6 +111,23 @@ https://pan-yz.cldisk.com/v2/external/resourceDetail.html
 - `at_/ak_/ad_` 每次打开详情页都会重新签发；稳定入口是外链本身；
 - 脚本：`node recon.mjs ext-resolve <外链> [--out file]`（已实测下载到 374,871B 的 docx）。
 
+### 公开文件池（已跑通全流程）
+
+```
+上传 /upload  →  objectId + encryptedId
+  → GET https://sharewh.chaoxing.com/pc/forward/getCloudResourceUrl
+        ?crossOrigin=true&resid=<encryptedId>&objectid=<objectId>&udvc3_enc=<token>
+  → 返回 external resourceDetail 链接（appid/nonce/timestamp/signature）
+  → ext-resolve：解析出 fileinfo.download → 带 Referer 匿名下载
+```
+
+- `udvc3_enc` 是云盘分享插件的会话令牌：在云盘里对任一文件点「转发 → 复制链接」即可从
+  `getCloudResourceUrl` 请求里抓到；同一会话内可复用（实测可跨文件）；
+- 该 API **不带 cookie** 也能返回外链（令牌在 query 里）；
+- 同一内容重复上传会命中同一个 `objectId`（秒传），外链随之可复用；
+- 脚本：`pool-publish <file> [--out f]` 一条命令完成「上传 → 外链 → 匿名下载校验」，
+  令牌缓存于 `~/.cache/ru41/chaoxing-udvc3`，失效时自动走 UI 重抓。
+
 ## 客户端加密（已跑通）
 
 - 格式：`RU41ENC1:` + base64url(nonce 12B + tag 16B + AES-256-GCM 密文)；

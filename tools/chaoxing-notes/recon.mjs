@@ -87,6 +87,108 @@ async function panToken(cx) {
   return o._token;
 }
 
+async function panUpload(cx, puid, name, buf) {
+  if (buf.length > 5 * 1024 * 1024) throw new Error('脚本限制 5MB，大文件请直接调 /upload');
+  await pan(cx);
+  const token = await panToken(cx);
+  const b64 = buf.toString('base64');
+  const out = await cx.js(`(async()=>{
+    const bin=atob(${JSON.stringify(b64)});
+    const arr=new Uint8Array(bin.length);
+    for(let i=0;i<bin.length;i++) arr[i]=bin.charCodeAt(i);
+    const fd=new FormData();
+    fd.append('file', new File([arr], ${JSON.stringify(name)}, {type:'application/octet-stream'}));
+    fd.append('puid', ${JSON.stringify(String(puid))});
+    const r=await fetch('/upload?_from=mobilelearn&_token=${token}',{method:'POST',body:fd,credentials:'include'});
+    return await r.text();
+  })()`);
+  let j;
+  try {
+    j = JSON.parse(out);
+  } catch {
+    throw new Error('上传响应不是 JSON: ' + out.slice(0, 200));
+  }
+  return j;
+}
+
+/** 从外链详情页 HTML 里取签名下载地址。 */
+function extractDownloadUrl(html) {
+  const m = html.match(/'download':\s*'(https:\/\/[^']+)'/);
+  return m ? m[1] : null;
+}
+
+/** 匿名下载签名地址（必须带 cldisk Referer，否则 403）。 */
+async function downloadSigned(url) {
+  const r = await fetch(url, {
+    headers: { 'User-Agent': UA, Referer: 'https://pan-yz.cldisk.com/' },
+  });
+  const buf = await r.arrayBuffer();
+  return { status: r.status, buf: Buffer.from(buf) };
+}
+
+const TOKEN_CACHE = path.join(process.env.HOME || '.', '.cache/ru41/chaoxing-udvc3');
+function readTokenCache() {
+  try {
+    return fs.readFileSync(TOKEN_CACHE, 'utf8').trim() || null;
+  } catch {
+    return null;
+  }
+}
+function writeTokenCache(t) {
+  fs.mkdirSync(path.dirname(TOKEN_CACHE), { recursive: true });
+  fs.writeFileSync(TOKEN_CACHE, t, { mode: 0o600 });
+}
+
+/** 打开云盘 iframe（个人空间点「云盘」）。 */
+async function openCldisk(cx, cdpBase) {
+  await cx.nav('https://i.chaoxing.com/base?ws=1', 8000);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await cx.js(
+      `(()=>{const e=[...document.querySelectorAll('[onclick*=setUrl]')].find(x=>/云盘/.test(x.getAttribute('name')||x.innerText));e&&e.click();return !!e})()`,
+    );
+    for (let i = 0; i < 20; i++) {
+      await sleep(700);
+      const targets = await (await fetch(cdpBase + '/json/list')).json();
+      const ifr = targets.find((t) => t.url.includes('pan-yz.cldisk.com'));
+      if (ifr) {
+        await cx.nav(ifr.url, 9000);
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** 通过「转发 → 复制链接」抓 udvc3_enc（云盘文件分享接口的会话令牌）。 */
+async function captureUdvToken(cx, cdpBase) {
+  if (!(await openCldisk(cx, cdpBase))) throw new Error('打不开云盘 iframe');
+  const clicked = await cx.js(
+    `(()=>{const e=[...document.querySelectorAll('[resid]')].find(x=>(x.innerText||'').trim()==='转发');if(!e)return false;e.click();return true})()`,
+  );
+  if (!clicked) throw new Error('云盘里没有文件可点「转发」');
+  await sleep(2000);
+  await cx.js(
+    `(()=>{const els=[...document.querySelectorAll('*')].filter(e=>e.children.length===0&&(e.innerText||'').trim()==='复制链接');els[els.length-1]&&els[els.length-1].click()})()`,
+  );
+  await sleep(2000);
+  const api = await cx.js(
+    `(()=>{const rs=performance.getEntriesByType('resource').map(e=>e.name).filter(u=>u.includes('getCloudResourceUrl'));return rs[rs.length-1]||''})()`,
+  );
+  if (!api) throw new Error('没抓到 getCloudResourceUrl');
+  const token = new URL(api).searchParams.get('udvc3_enc');
+  if (!token) throw new Error('响应里没有 udvc3_enc');
+  writeTokenCache(token);
+  return token;
+}
+
+function cloudResourceUrl(token, encryptedId, objectId) {
+  return (
+    'https://sharewh.chaoxing.com/pc/forward/getCloudResourceUrl?crossOrigin=true' +
+    `&resid=${encodeURIComponent(encryptedId)}&objectid=${encodeURIComponent(objectId)}` +
+    `&udvc3_enc=${encodeURIComponent(token)}`
+  );
+}
+
 async function main() {
   if (!cmd || cmd === 'help') {
     console.log(
@@ -98,6 +200,8 @@ async function main() {
         '  note-share <cid>                  笔记分享，打印公开链接',
         '  cdn-check <objectId> [--ext txt]  匿名请求 ananas，确认是否公开',
         '  ext-resolve <外链> [--out file]   解析 cldisk external 链接并匿名下载',
+        '  pool-token                        抓取云盘分享令牌 udvc3_enc（缓存）',
+        '  pool-publish <file> [--out f]     上传→生成公开外链→匿名下载验证',
         '  rate-read [--n 30] [--conc 1]     读接口压测',
         '  rate-write [--n 20] [--gap 200]   建/删文件夹压测（会停在被限流）',
         '  note-rate [--n 10]                临时文件夹里建 N 篇笔记并删除',
@@ -113,18 +217,16 @@ async function main() {
     const title = (html.match(/<title>([^<]*)<\/title>/) || [])[1] || '';
     console.log('final:', finalUrl.slice(0, 120));
     console.log('title:', title, '| html:', html.length + 'B');
-    const m = html.match(/'download':\s*'(https:\/\/[^']+)'/);
-    if (!m) {
+    const dl = extractDownloadUrl(html);
+    if (!dl) {
       console.log('未找到 download 字段');
       return;
     }
-    const dl = m[1];
     console.log('download:', dl);
-    const r = await fetch(dl, { headers: { 'User-Agent': UA, Referer: 'https://pan-yz.cldisk.com/' } });
-    const buf = await r.arrayBuffer();
-    console.log('anonymous download:', r.status, buf.byteLength + 'B');
-    if (flags.out && r.status === 200) {
-      fs.writeFileSync(flags.out, Buffer.from(buf));
+    const { status, buf } = await downloadSigned(dl);
+    console.log('anonymous download:', status, buf.length + 'B');
+    if (flags.out && status === 200) {
+      fs.writeFileSync(flags.out, buf);
       console.log('saved', flags.out);
     }
     return;
@@ -158,23 +260,53 @@ async function main() {
     if (cmd === 'pan-upload') {
       const file = pos[1];
       if (!file || !fs.existsSync(file)) throw new Error('用法: pan-upload <file>');
-      const buf = fs.readFileSync(file);
-      if (buf.length > 5 * 1024 * 1024) throw new Error('脚本限制 5MB，大文件请直接调 /upload');
-      await pan(cx);
-      const token = await panToken(cx);
-      const name = flags.name || path.basename(file);
-      const b64 = buf.toString('base64');
-      const out = await cx.js(`(async()=>{
-        const bin=atob(${JSON.stringify(b64)});
-        const arr=new Uint8Array(bin.length);
-        for(let i=0;i<bin.length;i++) arr[i]=bin.charCodeAt(i);
-        const fd=new FormData();
-        fd.append('file', new File([arr], ${JSON.stringify(name)}, {type:'application/octet-stream'}));
-        fd.append('puid', ${JSON.stringify(String(puid))});
-        const r=await fetch('/upload?_from=mobilelearn&_token=${token}',{method:'POST',body:fd,credentials:'include'});
-        return await r.text();
-      })()`);
-      console.log(out);
+      const j = await panUpload(cx, puid, flags.name || path.basename(file), fs.readFileSync(file));
+      console.log(JSON.stringify(j));
+      return;
+    }
+
+    if (cmd === 'pool-token') {
+      const t = await captureUdvToken(cx, flags.cdp || 'http://127.0.0.1:9222');
+      console.log(t);
+      return;
+    }
+
+    if (cmd === 'pool-publish') {
+      const file = pos[1];
+      if (!file || !fs.existsSync(file)) throw new Error('用法: pool-publish <file> [--token t] [--out f]');
+      const cdp = flags.cdp || 'http://127.0.0.1:9222';
+      let token = flags.token || readTokenCache();
+      if (!token) token = await captureUdvToken(cx, cdp);
+      const up = await panUpload(cx, puid, flags.name || path.basename(file), fs.readFileSync(file));
+      if (!up.objectId || !up.data?.encryptedId) {
+        throw new Error('上传响应缺 objectId/encryptedId: ' + JSON.stringify(up).slice(0, 200));
+      }
+      let api = await (await fetch(cloudResourceUrl(token, up.data.encryptedId, up.objectId))).text();
+      let j;
+      try {
+        j = JSON.parse(api);
+      } catch {
+        j = { result: 0, raw: api.slice(0, 200) };
+      }
+      if (j.result !== 1) {
+        token = await captureUdvToken(cx, cdp);
+        api = await (await fetch(cloudResourceUrl(token, up.data.encryptedId, up.objectId))).text();
+        j = JSON.parse(api);
+      }
+      if (j.result !== 1) throw new Error('生成外链失败: ' + api.slice(0, 300));
+      console.log('objectId:', up.objectId, '| resid:', up.resid);
+      console.log('external:', j.data);
+      if (flags.out) {
+        const { html } = await resolveExternal(j.data);
+        const dl = extractDownloadUrl(html);
+        if (!dl) throw new Error('外链页没有 download 字段');
+        const { status, buf } = await downloadSigned(dl);
+        console.log('download:', status, buf.length + 'B');
+        if (status === 200) {
+          fs.writeFileSync(flags.out, buf);
+          console.log('saved', flags.out);
+        }
+      }
       return;
     }
 
