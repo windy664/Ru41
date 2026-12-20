@@ -13,7 +13,7 @@ use ru41::{
     bootstrap::{config::Config, store},
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     collections::HashMap,
     ffi::{CStr, CString, c_char, c_void},
@@ -21,19 +21,25 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, RwLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     time::Duration,
 };
 
 /// 当前 ABI 版本；任何破坏性变更 +1。
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
+
+/// `ru41_take_changes` 位掩码。
+pub const CHANGE_TODOS: u32 = 1 << 0;
+pub const CHANGE_CALENDAR: u32 = 1 << 1;
+pub const CHANGE_TASKS: u32 = 1 << 2;
+pub const CHANGE_INTERACTIONS: u32 = 1 << 3;
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
-type EventCallback = Option<extern "C" fn(*const c_char, *mut c_void)>;
+type EventCallback = Option<extern "C" fn(*mut c_void)>;
 
 struct Subscription {
     callback: EventCallback,
@@ -51,6 +57,7 @@ pub struct HandleState {
     default_backend: String,
     subscriptions: RwLock<HashMap<u64, Subscription>>,
     next_subscription: AtomicU64,
+    changes: AtomicU32,
     in_call: AtomicBool,
     poisoned: AtomicBool,
     closed: AtomicBool,
@@ -61,15 +68,16 @@ impl HandleState {
         if self.closed.load(Ordering::SeqCst) {
             return;
         }
-        let mut event = json!({ "type": kind, "at": ru41::util::now() });
-        let mut text = serde_json::to_string(&event).unwrap_or_default();
-        if text.len() > 64 * 1024 {
-            event["truncated"] = Value::Bool(true);
-            text = serde_json::to_string(&event).unwrap_or_default();
-        }
-        let Ok(cstring) = CString::new(text) else {
-            return;
+        let bit = match kind {
+            "todos.changed" => CHANGE_TODOS,
+            "calendar.changed" => CHANGE_CALENDAR,
+            "tasks.changed" => CHANGE_TASKS,
+            "interactions.changed" => CHANGE_INTERACTIONS,
+            _ => return,
         };
+        self.changes.fetch_or(bit, Ordering::SeqCst);
+        // 回调只做唤醒：不带任何借用载荷，Dart 的 NativeCallable.listener
+        // 异步投递也不存在 use-after-free。
         let subscriptions = self
             .subscriptions
             .read()
@@ -79,9 +87,8 @@ impl HandleState {
                 continue;
             };
             let user_data = subscription.user_data;
-            let pointer = cstring.as_ptr();
             let _ = catch_unwind(AssertUnwindSafe(|| {
-                callback(pointer, user_data);
+                callback(user_data);
             }));
         }
     }
@@ -183,6 +190,7 @@ fn open_state(config_json: Option<&str>) -> Result<Arc<HandleState>, FfiError> {
         default_backend,
         subscriptions: RwLock::new(HashMap::new()),
         next_subscription: AtomicU64::new(1),
+        changes: AtomicU32::new(0),
         in_call: AtomicBool::new(false),
         poisoned: AtomicBool::new(false),
         closed: AtomicBool::new(false),
@@ -445,6 +453,21 @@ pub unsafe extern "C" fn ru41_free_string(value: *mut c_char) {
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
         drop(CString::from_raw(value));
     }));
+}
+
+/// 取出并清零变更位掩码；回调只负责唤醒，前端在这里拿具体变化。
+///
+/// # Safety
+/// `handle` must come from `ru41_open`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ru41_take_changes(handle: *mut Ru41Handle) -> u32 {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let state = handle_state(handle)?;
+        Ok::<u32, FfiError>(state.changes.swap(0, Ordering::SeqCst))
+    })) {
+        Ok(Ok(changes)) => changes,
+        _ => 0,
+    }
 }
 
 /// # Safety

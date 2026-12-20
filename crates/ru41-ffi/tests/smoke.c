@@ -19,12 +19,9 @@
 
 static int events = 0;
 
-static void on_event(const char *event_json, void *user_data) {
+static void on_event(void *user_data) {
     (void)user_data;
-    assert(event_json != NULL);
-    if (strstr(event_json, "todos.changed") != NULL) {
-        events++;
-    }
+    events++;
 }
 
 static char *call(Ru41Handle *handle, const char *request) {
@@ -36,7 +33,7 @@ static char *call(Ru41Handle *handle, const char *request) {
 }
 
 int main(void) {
-    assert(ru41_abi_version() == 1);
+    assert(ru41_abi_version() == 2);
 
     char dir[] = "/tmp/ru41-ffi-smoke-XXXXXX";
     assert(mkdtemp(dir) != NULL);
@@ -64,6 +61,11 @@ int main(void) {
     response = call(handle, "{\"method\":\"todos.list\",\"params\":{\"view\":\"all\"}}");
     assert(strstr(response, "C smoke") != NULL);
     ru41_free_string(response);
+
+    /* 回调只唤醒；具体变化从 take_changes 取。 */
+    uint32_t changes = ru41_take_changes(handle);
+    assert((changes & RU41_CHANGE_TODOS) != 0);
+    assert(ru41_take_changes(handle) == 0);
 
     /* 错误路径：未知方法必须返回非 0，并给出错误 JSON。 */
     char *bad = NULL;

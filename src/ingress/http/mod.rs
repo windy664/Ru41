@@ -133,11 +133,7 @@ async fn authenticate(State(state): State<ApiState>, request: Request, next: Nex
         .zip(supplied.as_bytes())
         .fold(0_u8, |v, (a, b)| v | (a ^ b));
     if supplied.len() != state.token.len() || mismatch != 0 {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"error":"unauthorized"})),
-        )
-            .into_response();
+        return ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
     }
     next.run(request).await
 }

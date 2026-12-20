@@ -1,6 +1,8 @@
 #ifndef RU41_FFI_H
 #define RU41_FFI_H
 
+/* Ru41 FFI ABI v2 */
+
 #include <stdint.h>
 #include <stddef.h>
 
@@ -11,7 +13,15 @@ extern "C" {
 typedef struct Ru41Handle Ru41Handle;
 
 /* 事件回调；event_json 只在回调期间有效，前端必须复制。 */
-typedef void (*ru41_event_cb)(const char *event_json, void *user_data);
+/* 回调只做唤醒；具体变化用 ru41_take_changes 取位掩码。
+ * 没有借用载荷，异步 NativeCallable.listener 安全。 */
+typedef void (*ru41_event_cb)(void *user_data);
+
+/* change 位掩码 */
+#define RU41_CHANGE_TODOS         (1u << 0)
+#define RU41_CHANGE_CALENDAR      (1u << 1)
+#define RU41_CHANGE_TASKS         (1u << 2)
+#define RU41_CHANGE_INTERACTIONS  (1u << 3)
 
 /* 启动时先对版本；不匹配就拒绝加载。 */
 uint32_t ru41_abi_version(void);
@@ -37,6 +47,9 @@ int32_t ru41_subscribe(
     ru41_event_cb cb,
     void *user_data,
     uint64_t *out_sub_id);
+
+/* 取出并清零变更位掩码（RU41_CHANGE_* 的 OR）。回调内也可以安全调用。 */
+uint32_t ru41_take_changes(Ru41Handle *handle);
 
 int32_t ru41_unsubscribe(Ru41Handle *handle, uint64_t sub_id);
 

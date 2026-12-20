@@ -71,8 +71,14 @@ extern "C" {
 
 typedef struct Ru41Handle Ru41Handle;
 
-// 事件回调；event_json 只在回调期间有效，前端必须复制。
-typedef void (*ru41_event_cb)(const char *event_json, void *user_data);
+// 回调只做唤醒；具体变化用 ru41_take_changes 取位掩码。
+typedef void (*ru41_event_cb)(void *user_data);
+
+// change 位掩码
+#define RU41_CHANGE_TODOS         (1u << 0)
+#define RU41_CHANGE_CALENDAR      (1u << 1)
+#define RU41_CHANGE_TASKS         (1u << 2)
+#define RU41_CHANGE_INTERACTIONS  (1u << 3)
 
 // 启动时先对版本；不匹配就拒绝加载。
 uint32_t ru41_abi_version(void);
@@ -98,6 +104,9 @@ int32_t ru41_subscribe(
 
 int32_t ru41_unsubscribe(Ru41Handle *handle, uint64_t sub_id);
 
+// 取出并清零变更位掩码；回调内也可以安全调用。
+uint32_t ru41_take_changes(Ru41Handle *handle);
+
 #ifdef __cplusplus
 }
 #endif
@@ -107,9 +116,12 @@ int32_t ru41_unsubscribe(Ru41Handle *handle, uint64_t sub_id);
 
 ### 2.1 版本号
 
-- `ru41_abi_version()` 返回 `1`。
+- `ru41_abi_version()` 返回 `2`。
 - **任何**破坏性变更都要 `+1`：符号签名、JSON 字段/类型/语义、错误码、事件类型。
-- 前端启动时比较 `== 1`；不匹配直接拒绝，不尝试兼容。
+- 前端启动时比较 `== 2`；不匹配直接拒绝，不尝试兼容。
+- v1 → v2：事件回调从 `void (*)(const char*, void*)` 改为无载荷
+  `void (*)(void*)`，新增 `ru41_take_changes`（修复 NativeCallable 异步投递的
+  use-after-free）。
 - 非破坏性新增（新方法、新可选字段）不升版本，但要在本文档记录。
 
 ## 3. 内存与所有权
@@ -174,6 +186,7 @@ resp = NULL;
 - 事件回调从 Rust 管理线程到达，**不一定**是调用 `ru41_call` 的线程。
   Flutter 侧用 `NativeCallable.listener` 接收，回调里只做入队，禁止阻塞。
 - **禁止在事件回调里同步调用 `ru41_call` / `ru41_close` / `ru41_unsubscribe`**（会死锁）。
+- 回调里可以安全调用 `ru41_take_changes`（只读写原子位掩码）。
 - `ru41_close` 要求：没有进行中的 `ru41_call`、没有未取消的订阅；否则返回 `busy`。
 
 ## 5. `ru41_open` 配置
@@ -250,7 +263,7 @@ resp = NULL;
 | `tasks.retry` | `POST /api/v1/tasks/{id}/retry` | `TaskDto` |
 | `interactions.list` | `GET /api/v1/interactions` | `Document[]` |
 | `interactions.reply` | `POST /api/v1/interactions/{id}/reply` | `{}`（HTTP 实现时统一返回空对象，避免空体） |
-| `meta.status` | 无 | `{ "abi_version": 1, "db_path": "...", "todo_offset_minutes": 480, "default_backend": "pi", "worker_active": false }` |
+| `meta.status` | 无 | `{ "abi_version": 2, "db_path": "...", "todo_offset_minutes": 480, "default_backend": "pi", "worker_active": false }` |
 
 > `tasks.*` 只读写数据库，不执行任务；执行仍由 `ru41 worker` 或远端服务负责。
 > 没有 worker 时任务会停在 `queued`，这是预期行为。
@@ -377,19 +390,19 @@ resp = NULL;
 | `config_json` | 1 MiB | `request_too_large`（12） |
 | `request_json` | 1 MiB | `request_too_large`（12） |
 | 单次响应 JSON | 8 MiB | `response_too_large`（11） |
-| 事件 JSON | 64 KiB | 截断为 `{"type":"...","at":...,"truncated":true}` |
+| 事件回调 | 无载荷 | 只有唤醒，不传字符串 |
 
 - 8 MiB 按 UTF-8 字节数算，不是字符数。
 - 超限时 `out_resp` 仍是合法错误 JSON，前端可正常解析。
 - `todos.list` / `calendar.list` 的 `limit` 上限 500，正常情况下不会接近 8 MiB；
   上限是防御性的，不是分页替代。
 
-## 9. 事件订阅
+## 9. 事件订阅（无载荷唤醒 + 位掩码）
 
 ### 9.1 符号
 
 ```c
-typedef void (*ru41_event_cb)(const char *event_json, void *user_data);
+typedef void (*ru41_event_cb)(void *user_data);
 
 int32_t ru41_subscribe(
     Ru41Handle *handle,
@@ -398,24 +411,41 @@ int32_t ru41_subscribe(
     uint64_t *out_sub_id);
 
 int32_t ru41_unsubscribe(Ru41Handle *handle, uint64_t sub_id);
+
+uint32_t ru41_take_changes(Ru41Handle *handle);
 ```
 
-### 9.2 事件 JSON
+### 9.2 为什么回调不带载荷
 
-```json
-{ "type": "todos.changed", "at": 1730000000 }
-{ "type": "calendar.changed", "at": 1730000000 }
-{ "type": "tasks.changed", "at": 1730000000 }
-{ "type": "interactions.changed", "at": 1730000000 }
-```
+Dart 的 `NativeCallable.listener` 是**异步投递**：回调返回后，Dart isolate 才真正
+执行；任何借用指针（包括回调参数里的 `const char*`）此时都已释放。v1 的
+`event_json` 因此存在 use-after-free，实测 `FormatException` 并杀死 isolate。
 
-- 仅在**通过同一 handle** 成功执行对应写操作后发出。
-- 允许合并（同一类型短时间多次写只发一条）；不保证跨类型顺序。
-- `at` 是 Unix 秒，仅供排序/日志；前端收到后重新拉列表即可。
-- **不监听其他进程写入**；远端 HTTP 服务的变更请用 `/api/v1/events` SSE。
-- 回调线程由 Rust 管理；前端用 `NativeCallable.listener` 接收，回调内只入队。
-- 回调字符串只在回调期间有效；需要保留就复制。
-- `ru41_unsubscribe` 会等待正在执行的回调返回；禁止在回调内调用。
+v2 改为：
+
+- 回调只做唤醒，签名为 `void (*)(void *user_data)`，**没有任何字符串/指针载荷**；
+- 后端用一个原子位掩码记录变化；
+- 前端在回调里只入队，然后在自己的 isolate 里调用 `ru41_take_changes` 取具体变化。
+
+### 9.3 位掩码
+
+| bit | 常量 | 含义 |
+|---:|---|---|
+| 0 | `RU41_CHANGE_TODOS` | 待办有写入 |
+| 1 | `RU41_CHANGE_CALENDAR` | 日程有写入 |
+| 2 | `RU41_CHANGE_TASKS` | 任务有写入 |
+| 3 | `RU41_CHANGE_INTERACTIONS` | 交互有写入 |
+
+- `ru41_take_changes` **原子地**返回当前掩码并清零；`0` 表示没有新变化。
+- 多个写入会合并成一个掩码；前端应按位重新拉取对应列表。
+- 回调可能重复、可能合并；不要把它当计数。
+- 推荐循环：`while ((mask = take_changes(h)) != 0) { refresh(mask); }`，
+  避免「取完掩码后又有新写入」丢失。
+- 仅在**通过同一 handle** 成功执行对应写操作后置位；不监听其他进程写入。
+- 回调线程由 Rust 管理；`NativeCallable.listener` 异步执行也安全。
+- 回调内**可以**调用 `ru41_take_changes`（原子操作，无锁）；但禁止同步调用
+  `ru41_call` / `ru41_close` / `ru41_unsubscribe`。
+- `ru41_unsubscribe` 会等待正在执行的回调返回；不要在回调内调用。
 
 ## 10. 平台形态
 
@@ -524,12 +554,12 @@ PRAGMA wal_autocheckpoint = 1000;
 
 实现后提供 `crates/ru41-ffi/tests/smoke.c`：
 
-1. `ru41_abi_version() == 1`；
+1. `ru41_abi_version() == 2`；
 2. `ru41_open("{\"db_path\":\"...\"}")` 成功；
 3. `todos.create` → `todos.list` 能看到；
 4. `todos.complete` → 状态为 `completed`；
 5. 错误请求返回 `not_found`/`invalid_argument`；
-6. `ru41_subscribe` 收到 `todos.changed`；
+6. `ru41_subscribe` 收到唤醒，`ru41_take_changes` 返回 `RU41_CHANGE_TODOS`；
 7. `ru41_close` 后句柄失效；
 8. 每个返回字符串都用 `ru41_free_string` 释放（ASan/valgrind 下跑）。
 
