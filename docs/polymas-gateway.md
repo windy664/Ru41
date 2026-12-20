@@ -30,6 +30,10 @@ cargo build --release --bin ru41-gateway --features gateway
 
 发布包与 Docker 镜像都带 `ru41-gateway`（`/usr/local/bin/ru41-gateway`）。
 
+**Windows 不提供 `ru41-gateway`**：polymas 依赖 Unix 的本地时间
+（`libc::localtime_r` / `tm_gmtoff`）与 SSH 语义，Windows 的 CLI 产物只含
+`ru41` 本体；不要在 Windows 上构建 `--features gateway`。
+
 ## 运行
 
 ```bash
