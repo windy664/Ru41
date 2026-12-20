@@ -1,6 +1,6 @@
 use super::{OpsOutcome, config::redacted_config};
 use crate::{
-    adapters::database::{TaskStatusCounts, postgres::PostgresTaskStore, sqlite::SqliteTaskStore},
+    adapters::database::{TaskStatusCounts, sqlite::SqliteTaskStore},
     bootstrap::{
         agents::{AgentOverrides, registry},
         config::Config,
@@ -8,7 +8,9 @@ use crate::{
     },
     ingress::cli::Cli,
 };
-use anyhow::{Context, Result};
+#[cfg(feature = "postgres")]
+use anyhow::Context;
+use anyhow::Result;
 use serde_json::{Value, json};
 
 pub(crate) async fn run(cli: &Cli, dump: bool) -> OpsOutcome {
@@ -60,8 +62,20 @@ fn task_counts(options: &StoreOptions) -> Result<TaskStatusCounts> {
     match options.0.as_str() {
         "sqlite" => SqliteTaskStore::open(&options.1)?.task_status_counts(),
         "postgres" => {
-            let url = options.2.as_deref().context("postgres URL is required")?;
-            tokio::task::block_in_place(|| PostgresTaskStore::open(url)?.task_status_counts())
+            #[cfg(not(feature = "postgres"))]
+            {
+                anyhow::bail!(
+                    "本二进制未编译 postgres feature；用 SQLite 或 --features postgres 重编"
+                );
+            }
+            #[cfg(feature = "postgres")]
+            {
+                let url = options.2.as_deref().context("postgres URL is required")?;
+                tokio::task::block_in_place(|| {
+                    crate::adapters::database::postgres::PostgresTaskStore::open(url)?
+                        .task_status_counts()
+                })
+            }
         }
         other => anyhow::bail!("unknown store backend: {other}"),
     }

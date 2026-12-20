@@ -70,6 +70,11 @@ pub fn external_defs() -> &'static [&'static ModuleDef] {
 /// 默认全量；显式设置后只有名单内的 .so 会被 dlopen——一个坏插件的
 /// ABI/版本问题不再波及无关容器（如 rss 容器不必承担 library 的握手风险）。
 pub fn load_all(dir: &Path) -> Result<usize> {
+    // 幂等：SDK 可能在同一进程里多次 `Ru41::open()`；插件是全局注册表，
+    // 第二次加载直接复用已加载结果，而不是报错挡住调用方。
+    if let Some(loaded) = LOADED.get() {
+        return Ok(loaded.defs.len());
+    }
     let mut libs = Vec::new();
     let mut defs: Vec<&'static ModuleDef> = Vec::new();
     let mut so_files: Vec<PathBuf> = Vec::new();

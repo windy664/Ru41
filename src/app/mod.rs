@@ -8,6 +8,7 @@ pub mod knowledge;
 pub mod merge;
 pub mod obsidian;
 pub mod schedule;
+pub mod secret;
 pub mod task;
 pub mod todo;
 pub mod usage;

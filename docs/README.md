@@ -3,6 +3,7 @@
 项目入口与快速开始见根目录 [README](../README.md)。实现状态以代码和[核心宿主状态](core-status.md)为准，规划文档不代表能力已经实现。
 
 - [使用与配置手册](usage.md)：完整命令、配置、部署与 HTTP API 示例
+- [Rust SDK（`ru41::api`）](rust-api.md)：在另一个 Rust 程序里嵌入 Ru41、显式装配、凭据安全与 feature 开关
 - [凭证与密钥总览](credentials.md)：cookie/token/key 的注入路径、环境变量清单与更换方法
 - **[开发者上手（接手指南）](onboarding.md)：从 clone 到第一次插件上线的一半天路径、生产拓扑速查与排障表**
 

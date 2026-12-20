@@ -1,9 +1,10 @@
 use crate::{
-    adapters::database::{postgres::PostgresTaskStore, sqlite::SqliteTaskStore},
-    bootstrap::config::Config,
+    adapters::database::sqlite::SqliteTaskStore, bootstrap::config::Config,
     ports::storage::TaskStore,
 };
-use anyhow::{Context, Result};
+#[cfg(feature = "postgres")]
+use anyhow::Context;
+use anyhow::Result;
 use std::{path::PathBuf, sync::Arc};
 
 pub type StoreOptions = (String, PathBuf, Option<String>);
@@ -28,12 +29,22 @@ pub fn open_store((kind, db, pg_url): &StoreOptions) -> Result<Arc<dyn TaskStore
     match kind.as_str() {
         "sqlite" => Ok(Arc::new(SqliteTaskStore::open(db)?)),
         "postgres" => {
-            let url = pg_url.as_deref().context(
-                "--store postgres requires --pg-url, RU41_PG_URL or store.url in config",
-            )?;
-            Ok(Arc::new(tokio::task::block_in_place(|| {
-                PostgresTaskStore::open(url)
-            })?))
+            #[cfg(not(feature = "postgres"))]
+            {
+                let _ = pg_url;
+                anyhow::bail!(
+                    "本二进制未编译 postgres feature；用 SQLite 或 --features postgres 重编"
+                );
+            }
+            #[cfg(feature = "postgres")]
+            {
+                let url = pg_url.as_deref().context(
+                    "--store postgres requires --pg-url, RU41_PG_URL or store.url in config",
+                )?;
+                Ok(Arc::new(tokio::task::block_in_place(|| {
+                    crate::adapters::database::postgres::PostgresTaskStore::open(url)
+                })?))
+            }
         }
         other => anyhow::bail!("unknown store backend: {other}"),
     }

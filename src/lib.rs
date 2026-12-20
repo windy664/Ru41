@@ -1,4 +1,5 @@
 pub mod adapters;
+pub mod api;
 pub mod app;
 pub mod bootstrap;
 pub mod channels;

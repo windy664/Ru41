@@ -1,6 +1,6 @@
-use ru41::adapters::database::{
-    TaskStatusCounts, postgres::PostgresTaskStore, sqlite::SqliteTaskStore,
-};
+#[cfg(feature = "postgres")]
+use ru41::adapters::database::postgres::PostgresTaskStore;
+use ru41::adapters::database::{TaskStatusCounts, sqlite::SqliteTaskStore};
 
 const STATUSES: [&str; 6] = [
     "queued",
@@ -66,6 +66,7 @@ fn sqlite_status_counts_are_aggregated_for_every_status() {
     assert_eq!(store.task_status_counts().unwrap(), populated_counts());
 }
 
+#[cfg(feature = "postgres")]
 fn postgres_store() -> Option<PostgresTaskStore> {
     let Ok(url) = std::env::var("RU41_TEST_PG_URL") else {
         eprintln!("RU41_TEST_PG_URL is not set; skipping PostgreSQL status counts test");
@@ -79,6 +80,7 @@ fn postgres_store() -> Option<PostgresTaskStore> {
     Some(PostgresTaskStore::open(&url).unwrap())
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn postgres_status_counts_are_aggregated_for_every_status() {
     let Some(store) = postgres_store() else {

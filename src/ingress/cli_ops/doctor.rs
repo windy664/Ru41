@@ -10,7 +10,9 @@ use crate::{
     ingress::cli::Cli,
     ports::agent::{AgentRequest, BackendRegistry},
 };
-use anyhow::{Context, Result, bail};
+#[cfg(feature = "postgres")]
+use anyhow::Context;
+use anyhow::{Result, bail};
 use serde_json::json;
 use std::{path::Path, process::Command, time::Duration};
 
@@ -166,12 +168,21 @@ fn check_storage_deep(options: &StoreOptions) -> Result<String> {
             Ok("SQLite integrity_check ok".into())
         }
         "postgres" => {
-            let url = options.2.as_deref().context("postgres URL is required")?;
-            tokio::task::block_in_place(|| {
-                let mut client = postgres::Client::connect(url, postgres::NoTls)?;
-                client.query_one("SELECT 1", &[])?;
-                Ok("postgres connection ok".into())
-            })
+            #[cfg(not(feature = "postgres"))]
+            {
+                anyhow::bail!(
+                    "本二进制未编译 postgres feature；用 SQLite 或 --features postgres 重编"
+                );
+            }
+            #[cfg(feature = "postgres")]
+            {
+                let url = options.2.as_deref().context("postgres URL is required")?;
+                tokio::task::block_in_place(|| {
+                    let mut client = postgres::Client::connect(url, postgres::NoTls)?;
+                    client.query_one("SELECT 1", &[])?;
+                    Ok("postgres connection ok".into())
+                })
+            }
         }
         other => bail!("unknown store backend: {other}"),
     }

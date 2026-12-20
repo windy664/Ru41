@@ -1,3 +1,5 @@
+#![cfg(feature = "http")]
+
 use axum::{
     body::Body,
     http::{Request, StatusCode, header},

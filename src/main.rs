@@ -95,31 +95,41 @@ async fn main() -> Result<()> {
     }
     let output = match cli.command {
         Command::Serve { listen } => {
-            // 令牌优先级：环境变量 > 配置文件。
-            let token = std::env::var("RU41_API_TOKEN")
-                .ok()
-                .or_else(|| config.api.token.clone())
-                .context("API token required: RU41_API_TOKEN or api.token in config")?;
-            let listen = listen
-                .map(|addr| addr.to_string())
-                .or_else(|| config.api.listen.clone())
-                .unwrap_or_else(|| "127.0.0.1:4141".into());
-            let listen: std::net::SocketAddr =
-                listen.parse().context("invalid api listen address")?;
-            let state = ru41::ingress::http::ApiState::with_default_backend(
-                open_store(&store_config)?,
-                Arc::new(registry(&config.agent, AgentOverrides::default())?),
-                token,
-                config.agent.default_backend().to_owned(),
-            )?;
-            let listener = tokio::net::TcpListener::bind(listen).await?;
-            let mut shutdown = shutdown_channel()?;
-            axum::serve(listener, ru41::ingress::http::router(state))
-                .with_graceful_shutdown(async move {
-                    let _ = shutdown.changed().await;
-                })
-                .await?;
-            return Ok(());
+            #[cfg(feature = "http")]
+            {
+                // 令牌优先级：环境变量 > 配置文件。
+                let token = std::env::var("RU41_API_TOKEN")
+                    .ok()
+                    .or_else(|| config.api.token.clone())
+                    .context("API token required: RU41_API_TOKEN or api.token in config")?;
+                let listen = listen
+                    .map(|addr| addr.to_string())
+                    .or_else(|| config.api.listen.clone())
+                    .unwrap_or_else(|| "127.0.0.1:4141".into());
+                let listen: std::net::SocketAddr =
+                    listen.parse().context("invalid api listen address")?;
+                let state = ru41::ingress::http::ApiState::with_default_backend(
+                    open_store(&store_config)?,
+                    Arc::new(registry(&config.agent, AgentOverrides::default())?),
+                    token,
+                    config.agent.default_backend().to_owned(),
+                )?;
+                let listener = tokio::net::TcpListener::bind(listen).await?;
+                let mut shutdown = shutdown_channel()?;
+                axum::serve(listener, ru41::ingress::http::router(state))
+                    .with_graceful_shutdown(async move {
+                        let _ = shutdown.changed().await;
+                    })
+                    .await?;
+                return Ok(());
+            }
+            #[cfg(not(feature = "http"))]
+            {
+                let _ = listen;
+                anyhow::bail!(
+                    "本二进制未编译 http feature；需要 `ru41 serve` 请用默认特性或 --features http 重编"
+                );
+            }
         }
         Command::Init { .. }
         | Command::Doctor { .. }
@@ -538,93 +548,16 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        // 凭据托管：get 把真值原样写 stdout（给 shell `$(ru41 secret get <名>)`
-        // 内联展开用，真值不进模型上下文），list 只列名称。记录墓碑
-        //（deleted=true）当作不存在。
+        // 凭据托管：逻辑在 app::secret::SecretService（CLI 与 Rust SDK 共用）。
         Command::Secret { command } => {
-            use ru41::domain::credential as cred;
             let store = open_store(&store_config)?;
-            let live = |doc: &ru41::domain::records::Document| {
-                doc.value["deleted"].as_bool() != Some(true)
-            };
-            // 寻址：按标识或唯一标签（共享实现，标签重复宁可报错也不猜）。
-            let resolve = |selector: &str| cred::resolve(store.as_ref(), selector);
+            let service = ru41::app::secret::SecretService::new(store);
             match command {
                 SecretCommand::Exec { id, command } => {
-                    if command.is_empty() {
-                        anyhow::bail!("用法：ru41 secret exec --id <标识> -- <命令>");
-                    }
-                    // 多条凭据一起注入：FTP 这类要账号+密码的场景不用跑两次。
-                    let mut docs = Vec::new();
-                    for selector in &id {
-                        let Some(doc) = resolve(selector)? else {
-                            anyhow::bail!("凭据不存在或已删除：{selector}");
-                        };
-                        docs.push(doc);
-                    }
-                    // 保留参数原样执行：命令本来就是 shell 调用（sh -c '...'）时，
-                    // 拼字符串会丢掉引号；不是 shell 调用时用 sh -c 走一遍拿回
-                    // 管道/重定向/变量展开。
-                    let mut cmd = match command.first().map(String::as_str) {
-                        Some("sh") | Some("bash") | Some("zsh") => {
-                            let mut cmd = tokio::process::Command::new(&command[0]);
-                            cmd.args(&command[1..]);
-                            cmd
-                        }
-                        _ => {
-                            let mut cmd = tokio::process::Command::new("sh");
-                            cmd.arg("-c").arg(command.join(" "));
-                            cmd
-                        }
-                    };
-                    let mut ids = Vec::new();
-                    for (index, doc) in docs.iter().enumerate() {
-                        let value = doc.value["value"].as_str().unwrap_or_default().to_owned();
-                        if value.is_empty() {
-                            anyhow::bail!("凭据为空：{}", doc.id);
-                        }
-                        // 第一条进 RU41_SECRET，其余进 RU41_SECRET_2/3…
-                        let var = if index == 0 {
-                            "RU41_SECRET".to_owned()
-                        } else {
-                            format!("RU41_SECRET_{}", index + 1)
-                        };
-                        cmd.env(&var, &value);
-                        ids.push(doc.id.clone());
-                    }
-                    cmd.env("RU41_SECRET_ID", ids.first().cloned().unwrap_or_default());
-                    cmd.env("RU41_SECRET_IDS", ids.join(","));
-                    let output = cmd.output().await.context("执行命令失败")?;
-                    // stdout/stderr 里的真值一律掩码——模型看到的不是凭据本身。
-                    let mask = "••••••••";
-                    let scrub = |text: &str| -> String {
-                        let mut out = text.to_owned();
-                        for doc in &docs {
-                            if let Some(value) = doc.value["value"].as_str() {
-                                out = out.replace(value, mask);
-                            }
-                        }
-                        out
-                    };
-                    let stdout = scrub(&String::from_utf8_lossy(&output.stdout));
-                    let stderr = scrub(&String::from_utf8_lossy(&output.stderr));
-                    // 审计：只记标识与命令（命令里的真值同样掩码）。
-                    let audit_id = format!("{}-{}", ru41::util::now(), ids.join("_"));
-                    let _ = store.put_document(
-                        "credential_audit",
-                        &audit_id,
-                        None,
-                        &serde_json::json!({
-                            "credential_ids": ids,
-                            "command": scrub(&command.join(" ")).chars().take(200).collect::<String>(),
-                            "at": ru41::util::now(),
-                            "exit_code": output.status.code(),
-                        }),
-                    );
-                    print!("{stdout}");
-                    eprint!("{stderr}");
-                    let code = output.status.code().unwrap_or(1);
-                    std::process::exit(code);
+                    let outcome = service.exec(&id, &command).await?;
+                    print!("{}", outcome.stdout);
+                    eprint!("{}", outcome.stderr);
+                    std::process::exit(outcome.exit_code);
                 }
                 SecretCommand::Get { id, allow_plain } => {
                     // 明文会进模型上下文：默认拒绝，agent 应该用 secret exec。
@@ -635,91 +568,26 @@ async fn main() -> Result<()> {
                              人工确需读取再加 --allow-plain"
                         );
                     }
-                    let Some(doc) = resolve(&id)? else {
-                        anyhow::bail!("凭据不存在或已删除：{id}");
-                    };
-                    let value = doc.value["value"].as_str().unwrap_or_default().to_owned();
-                    println!("{value}");
+                    println!("{}", service.plaintext(&id)?);
                 }
                 SecretCommand::List => {
-                    let mut rows: Vec<(String, String)> = store
-                        .documents(cred::KIND, 500)?
-                        .into_iter()
-                        .filter(live)
-                        .map(|doc| {
-                            (
-                                doc.id,
-                                doc.value["label"].as_str().unwrap_or_default().to_owned(),
-                            )
-                        })
-                        .collect();
-                    rows.sort();
-                    for (id, label) in rows {
-                        println!("{id}\t{label}");
+                    for entry in service.list()? {
+                        println!("{}\t{}", entry.id, entry.label);
                     }
                 }
                 SecretCommand::Set { label, value } => {
-                    let id = cred::new_id();
-                    store.put_document(
-                        cred::KIND,
-                        &id,
-                        None,
-                        &serde_json::json!({
-                            "value": value,
-                            "label": label,
-                            "updated_at": ru41::util::now(),
-                        }),
-                    )?;
-                    println!("{id}");
+                    println!("{}", service.set(&label, &value)?);
                 }
                 SecretCommand::Delete { id } => {
-                    let Some(doc) = resolve(&id)? else {
-                        anyhow::bail!("凭据不存在或已删除：{id}");
-                    };
-                    store.put_document(
-                        cred::KIND,
-                        &doc.id,
-                        Some(doc.revision),
-                        &serde_json::json!({
-                            "deleted": true,
-                            "label": doc.value["label"].clone(),
-                            "updated_at": ru41::util::now(),
-                        }),
-                    )?;
-                    println!("deleted: {}", doc.id);
+                    println!("deleted: {}", service.delete(&id)?);
                 }
                 SecretCommand::Unseal { text } => {
-                    // 与网关出站时**同一份**解封逻辑（不是复刻）——
-                    // 拿它排查「这条消息发出去时长什么样」。
-                    println!("{}", cred::unseal_text(store.as_ref(), &text));
+                    println!("{}", service.unseal(&text));
                 }
                 SecretCommand::Audit { limit } => {
-                    let mut rows: Vec<(String, String, String)> = store
-                        .documents("credential_audit", 500)?
-                        .into_iter()
-                        .map(|doc| {
-                            (
-                                doc.value["at"]
-                                    .as_i64()
-                                    .map(|at| at.to_string())
-                                    .unwrap_or_default(),
-                                doc.value["credential_ids"]
-                                    .as_array()
-                                    .map(|ids| {
-                                        ids.iter()
-                                            .filter_map(|v| v.as_str())
-                                            .collect::<Vec<_>>()
-                                            .join(",")
-                                    })
-                                    .unwrap_or_default(),
-                                doc.value["command"].as_str().unwrap_or_default().to_owned(),
-                            )
-                        })
-                        .collect();
-                    rows.sort();
-                    for (at, credential_id, command) in rows.into_iter().rev().take(limit as usize)
-                    {
-                        println!("{at}\t{credential_id}\t{command}");
+                    for entry in service.audit(limit as usize)? {
+                        let ids = entry.credential_ids.join(",");
+                        println!("{}\t{}\t{}", entry.at, ids, entry.command);
                     }
                 }
             }

@@ -1,3 +1,5 @@
+#![cfg(feature = "postgres")]
+
 use ru41::{
     adapters::database::postgres::PostgresTaskStore,
     domain::{AgentResult, TaskStatus},

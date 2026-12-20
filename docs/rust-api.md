@@ -1,0 +1,121 @@
+# Rust SDK（`ru41::api`）
+
+给**其他 Rust 程序**直接调用的稳定入口。CLI、HTTP、QQ/Telegram 与插件共用同一套应用服务；
+本模块只负责把「配置 → 存储 → 服务」的装配收口，不复制业务逻辑。
+
+> 插件 ABI 的稳定面是 `crates/ru41-plugin-api`，与本 SDK 独立演进。
+> `src/app`、`src/adapters`、`src/bootstrap` 里的其余 `pub` 项仍视为内部面。
+
+## 快速开始
+
+```toml
+# Cargo.toml
+[dependencies]
+ru41 = { path = "../Ru41", default-features = false }
+# 需要 HTTP API / PostgreSQL 时再加：
+# ru41 = { path = "../Ru41", features = ["http", "postgres"] }
+```
+
+```rust
+use ru41::{
+    api::Ru41,
+    domain::todo::{TodoInput, TodoPriority, TodoView},
+};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let ru41 = Ru41::open()?; // 与 CLI 相同的配置查找顺序
+    let item = ru41.add_todo(TodoInput {
+        title: "写周报".into(),
+        priority: TodoPriority::Normal,
+        labels: vec![],
+        due_at: None,
+        remind_at: None,
+        source: None,
+    })?;
+    println!("{}", item.id);
+    Ok(())
+}
+```
+
+完整示例：`examples/embed.rs`；验收测试：`tests/sdk.rs`。
+
+## 显式装配（测试 / 多环境）
+
+```rust
+use std::sync::Arc;
+use ru41::{
+    adapters::database::sqlite::SqliteTaskStore,
+    api::{FixedClock, Ru41},
+    bootstrap::config::Config,
+    ports::storage::TaskStore,
+};
+
+let store: Arc<dyn TaskStore> =
+    Arc::new(SqliteTaskStore::open(&path.join("state.db"))?);
+
+let ru41 = Ru41::builder()
+    .config(Config::default())     // 或自己的 Config
+    .store(store)                  // 不设则按 config.store 打开
+    .clock(Arc::new(FixedClock(1_700_000_000)))
+    .load_plugins(false)           // 默认关闭；需要动态插件再打开
+    .build()?;
+```
+
+`config_path`、`todo_options`、`warn_unknown_source_keys` 也可显式注入。
+
+## 提供的服务
+
+| 方法 | 返回 | 说明 |
+|---|---|---|
+| `tasks()` | `TaskService` | 入队、查询、取消、重试、attempts |
+| `todos()` | `TodoService` | 待办增删查改、提醒 |
+| `events()` | `ScheduleService` | 日程增删、周期展开、冲突、提醒 |
+| `secrets()` | `SecretService` | 凭据增删查、解封、`exec` / `exec_blocking`、审计 |
+| `interactions()` | `InteractionService` | 交互请求与答复 |
+| `knowledge()` | `Option<Arc<KnowledgeService>>` | 知识库索引与检索（未配置返回 `None`） |
+| `obsidian()` | `Option<ObsidianService>` | Vault 同步/整理（未配置返回 `None`） |
+
+便利方法（自动带上注入的时钟）：
+
+- `add_todo` / `list_todos`
+- `add_event` / `upcoming_events`
+- `enqueue_task` / `list_tasks`
+
+需要更细的参数（如 `TodoOptions`、`NotifyRoute`）时直接用服务本身的公开方法；
+服务方法仍然是 `anyhow::Result`，SDK 便利方法会映射成 [`ApiError`]。
+
+## 凭据安全
+
+`SecretService` 有两条路径：
+
+- `plaintext(selector)`：返回真值。**只给网关出站解封、`secret get --allow-plain`、
+  人工排查用**；不要把它接到模型上下文。
+- `exec(selectors, command)` / `exec_blocking(...)`：真值注入子进程环境变量
+  `RU41_SECRET` / `RU41_SECRET_2`…，stdout/stderr 自动掩码，并写使用审计。
+  模型/agent 侧应只拿标识并用这条路径。
+
+`unseal(text)` 与网关出站是同一份实现（`domain::credential::unseal_text`）。
+
+## Feature 开关
+
+| feature | 默认 | 作用 |
+|---|---|---|
+| `http` | ✅ | `ru41 serve` 的 axum 路由与 OpenAPI |
+| `postgres` | ✅ | PostgreSQL 存储适配器 |
+| `local-embed` | ❌ | 本地 fastembed/ONNX（知识库） |
+| `gateway` | ❌ | `ru41-gateway` 薄壳（polymas） |
+
+`default-features = false` 得到 SQLite + 无 HTTP 的精简库；此时构建 `ru41` 二进制会
+在 `serve` 上给出明确错误，而不是编译失败。
+
+## 稳定性与限制
+
+- **API 面**：`ru41::api` 的公开项按 semver 演进；破坏性变更会升 `Cargo.toml` 版本。
+  其余 `pub` 模块不承诺稳定。
+- **错误**：`ApiError` 在边界区分 `Config` / `Store` / `InvalidInput` / `NotFound` / `Other`；
+  内部服务错误保留在 `Other` 的 `anyhow` 链里，不丢上下文。
+- **插件**：动态插件是进程级全局注册表（`plugins::LOADED`），`load_all` 幂等；
+  同一进程只生效第一次加载结果。SDK 默认不加载插件，显式 `load_plugins(true)` 才加载。
+- **异步**：核心服务是同步的；`exec` 是异步，另提供 `exec_blocking`。
+- **时钟**：服务方法仍要求显式传 `now`；SDK 便利方法使用注入的 `Clock`。
+- **发布**：主 crate 当前 `publish = false`；外部程序用 path/git 依赖。
