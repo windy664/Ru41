@@ -1,0 +1,25 @@
+[package]
+name = "ru41-ffi"
+version = "0.1.0"
+edition = "2024"
+description = "Ru41 瘦核心 C ABI（C ABI + JSON），供 Flutter/Dart FFI 调用"
+publish = false
+
+[lib]
+name = "ru41_ffi"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+# 瘦核心：SQLite + 无 HTTP/Postgres。
+ru41 = { path = "../..", default-features = false }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.40", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile = "3"
+ru41 = { path = "../..", features = ["http"] }
+axum = "0.8"
+tower = { version = "0.5", features = ["util"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

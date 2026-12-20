@@ -67,6 +67,29 @@ jobs:
       - run: cargo +1.99 clippy --locked --all-targets -- -D warnings
       - run: cargo +1.99 test --locked
 
+  # Flutter FFI 瘦核心：独立 Cargo 包，不与主 crate 同 workspace。
+  # 契约与验收见 docs/ffi-api.md；这里跑 Rust 测试 + C 冒烟。
+  ffi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ffi
+      - name: Install Rust
+        run: rustup toolchain install 1.99 --profile minimal --component rustfmt --component clippy
+      - run: cargo +1.99 fmt --manifest-path crates/ru41-ffi/Cargo.toml -- --check
+      - run: cargo +1.99 clippy --locked --manifest-path crates/ru41-ffi/Cargo.toml --all-targets -- -D warnings
+      - run: cargo +1.99 test --locked --manifest-path crates/ru41-ffi/Cargo.toml
+      - name: C smoke
+        run: |
+          cargo +1.99 build --locked --manifest-path crates/ru41-ffi/Cargo.toml --release
+          cc -D_GNU_SOURCE crates/ru41-ffi/tests/smoke.c \
+            -I crates/ru41-ffi/include \
+            -L crates/ru41-ffi/target/release -lru41_ffi \
+            -o /tmp/ru41-ffi-smoke
+          LD_LIBRARY_PATH=crates/ru41-ffi/target/release /tmp/ru41-ffi-smoke
+
   # 课程 AI 网关薄壳：单独编 polymas 依赖，非阻塞——上游信封修复把分支
   # 弄挂时，不能连累 Ru41 核心的 fmt/clippy/test 与镜像构建。
   gateway:

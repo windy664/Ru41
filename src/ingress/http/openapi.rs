@@ -2,7 +2,21 @@ use super::{CreateTask, TaskDto};
 use serde_json::{Value, json};
 
 pub(super) fn openapi_spec() -> Value {
-    let err = json!({"type": "object", "required": ["error"], "properties": {"error": {"type": "string"}}});
+    let err = json!({
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+            "error": {
+                "type": "object",
+                "required": ["code", "message", "retryable"],
+                "properties": {
+                    "code": {"type": "string"},
+                    "message": {"type": "string"},
+                    "retryable": {"type": "boolean"}
+                }
+            }
+        }
+    });
     let task_array = json!({"type": "array", "items": {"$ref": "#/components/schemas/Task"}});
     let mut spec = json!({
         "openapi": "3.1.0",
@@ -81,7 +95,7 @@ pub(super) fn openapi_spec() -> Value {
                     "description": "回复必须是该交互 options 之一；请求过期、已回答、运行不活跃时返回 409。",
                     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
                     "requestBody": {"required": true, "content": {"application/json": {"schema": {"description": "交互允许的选项之一，如 {\"decision\":\"accept\"}"}}}},
-                    "responses": {"204": {"description": "已记录"}, "409": {"description": "无效或过期的交互"}, "401": {"description": "未认证"}}}
+                    "responses": {"200": {"description": "已记录", "content": {"application/json": {"schema": {"type": "object"}}}}, "409": {"description": "无效或过期的交互"}, "401": {"description": "未认证"}}}
             },
             "/todos": {
                 "get": {"summary": "待办列表", "parameters": [

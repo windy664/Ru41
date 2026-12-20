@@ -142,7 +142,7 @@ resp = NULL;
 
 ## 4. 阻塞与线程模型
 
-### 4.1 阻塞语义
+### 4.1 阻塞语义与超时上界
 
 - v1 **不提供** `ru41_call_async` / 完成回调。
 - `ru41_call` 是同步调用；允许阻塞（SQLite 锁、迁移、大列表）。
@@ -150,8 +150,24 @@ resp = NULL;
   或至少放进 `Isolate.run`。
 - `ru41_open` 也可能阻塞（打开数据库、执行迁移），启动阶段放后台。
 
+| 入口 | 超时上界 | 超时返回 | 可重试 |
+|---|---:|---|---|
+| `ru41_open` | 60s | `busy`（10） | 是 |
+| `ru41_call`（单次） | 10s | `busy`（10） | 是 |
+| `ru41_close` | 5s | `busy`（10） | 是 |
+| `ru41_subscribe` / `ru41_unsubscribe` | 5s | `busy`（10） | 是 |
+
+- SQLite `busy_timeout = 5000ms`（与现有 `SqliteTaskStore` 一致）。
+- `ru41_call` 的超时由 FFI 层看门狗强制：超过 10s 返回 `busy`，并将该 handle
+  标记为 `poisoned`；后台调用返回前，后续调用一律 `busy`，避免并发写同一连接。
+- 超时**不代表操作一定没生效**：前端收到 `busy` 后应重新拉取列表确认，
+  不要盲目重放写操作（除非请求带幂等键，如 `tasks.enqueue.key`）。
+- 文件系统/磁盘挂起属于不可控故障；10s 看门狗只保证前端不被无限阻塞。
+
 ### 4.2 线程安全
 
+- **句柄只能在创建它的 isolate 内使用；`Pointer` 不可跨 isolate 传递。**
+  Dart 的 `Pointer` 跨 isolate 后生命周期与 GC 语义都不可靠，v1 直接禁止。
 - **单 handle 单 isolate**：`Ru41Handle *` 不得跨 isolate 共享，不得并发调用
   `ru41_call`。前端用队列/互斥串行化。
 - 一个进程只允许一个 handle（v1）。重复 `ru41_open` 返回 `busy`（`10`）。
@@ -187,6 +203,10 @@ resp = NULL;
 - 只支持 SQLite；配置为 postgres 时返回 `unavailable`。
 - 未知字段直接拒绝（`invalid_argument`），避免拼写错误静默生效。
 - 打开时执行数据库迁移；前端应在 UI 启动前完成一次 `ru41_open`。
+- **失败契约**：`ru41_open` 返回非 0 时，必须把 `*out_handle` 置为 `NULL`；
+  前端只有在返回 0 且 `*out_handle != NULL` 时才可使用句柄。
+- **关闭契约**：`ru41_close` 成功后句柄立即失效，内存由 Rust 释放；前端必须把
+  自己的 `Pointer` 置空，之后再调用任何符号都是未定义行为。
 
 ## 6. `ru41_call` 请求与响应
 
@@ -230,10 +250,14 @@ resp = NULL;
 | `tasks.retry` | `POST /api/v1/tasks/{id}/retry` | `TaskDto` |
 | `interactions.list` | `GET /api/v1/interactions` | `Document[]` |
 | `interactions.reply` | `POST /api/v1/interactions/{id}/reply` | `{}`（HTTP 实现时统一返回空对象，避免空体） |
-| `meta.status` | 无 | `{ "abi_version": 1, "db_path": "...", "todo_offset_seconds": 28800, "default_backend": "pi" }` |
+| `meta.status` | 无 | `{ "abi_version": 1, "db_path": "...", "todo_offset_minutes": 480, "default_backend": "pi", "worker_active": false }` |
 
 > `tasks.*` 只读写数据库，不执行任务；执行仍由 `ru41 worker` 或远端服务负责。
 > 没有 worker 时任务会停在 `queued`，这是预期行为。
+>
+> `meta.status.worker_active` 的判定：存在 `status='running'` 且 `lease_until > now`
+> 的任务（即当前有活 worker 持有租约）。FFI 不启动 worker，只如实反映共享库的状态；
+> 同一进程内没有 worker 时它表示「另一个进程的 worker 正在跑」。
 
 字段命名、类型、枚举值与 HTTP 完全一致；两者都走同一套 `serde` DTO。
 
@@ -264,7 +288,13 @@ resp = NULL;
 - `todos.list.view`：`today|recent|long_term|overdue|inbox|all`，默认 `all`。
 - `limit` 默认 `100`，范围 `1..500`（tasks 为 `1..1000`）。
 - `todos.postpone.due` 与 CLI 同一套文本解析（`今天/明天/N天后/YYYY-MM-DD…`）。
+- **时区偏移单位统一为「分钟」**：`ru41_open.todo_offset_minutes`、`meta.status.todo_offset_minutes`
+  都是分钟；Rust 内部 `TodoOptions.offset_seconds` 由 FFI 层换算。HTTP 配置 `[todo].utc_offset_minutes`
+  本来就是分钟，不再出现 seconds/minutes 混用。
 - `calendar.create.recurrence`：`"none"` 或 `{"weekly":{"weekday_mask":N}}`。
+- 写入的 `source.channel` 统一为 `"api"`（HTTP/FFI 共用同一 DTO）；前端不要依赖它区分传输。
+- `tasks.enqueue` 只校验 key/prompt 与 backend 非空，不校验 backend 是否在宿主注册
+  （FFI 瘦核心没有 `BackendRegistry`）；HTTP 会返回 `unknown_backend`，这是刻意的差异。
 
 ## 7. 错误模型
 
@@ -282,7 +312,13 @@ resp = NULL;
 | 7 | `internal` | 内部错误（IO/DB/分配失败） |
 | 8 | `panic` | Rust panic 被 `catch_unwind` 拦住 |
 | 9 | `abi_mismatch` | 版本不匹配 |
-| 10 | `busy` | 已有 handle、并发调用、订阅未清 |
+| 10 | `busy` | 已有 handle、并发调用、订阅未清、SQLite 锁超时 |
+| 11 | `response_too_large` | 响应超过 8 MiB |
+| 12 | `request_too_large` | 请求超过 1 MiB |
+| 13 | `unauthorized` | HTTP 401；FFI v1 不返回 |
+| 14 | `forbidden` | HTTP 403；FFI v1 不返回 |
+| 15 | `rate_limited` | HTTP 429；FFI v1 不返回 |
+| 16 | `timeout` | HTTP 504；FFI 超时统一用 `busy` |
 
 ### 7.2 错误 JSON
 
@@ -301,15 +337,52 @@ resp = NULL;
 - 前端**只按 `code` 分支**；`message` 仅用于日志/提示，可能变化。
 - `retryable`：`true` 仅表示「同一请求稍后重试可能成功」（如 `busy`/临时 DB 锁）。
 - **panic 不穿过 FFI 边界**：每个符号入口包 `catch_unwind`，返回 `8` + `panic` 错误 JSON。
-- HTTP 错误体将在同一版本对齐为 `{"error":{"code","message"}}`；现有前端解析需同步调整。
+- HTTP 错误体将在同一版本对齐为：
 
-## 8. 编码
+```json
+{ "error": { "code": "not_found", "message": "...", "retryable": false } }
+```
+
+### 7.3 HTTP 状态码 → code 映射
+
+实现时 HTTP 与 FFI 共用同一份 `code` 字符串；前端只解析 `code`。
+
+| HTTP status | code | retryable |
+|---:|---|---|
+| 400 | `invalid_argument` / `invalid_json` | 否 |
+| 401 | `unauthorized` | 否 |
+| 403 | `forbidden` | 否 |
+| 404 | `not_found` | 否 |
+| 409 | `conflict` | 否 |
+| 413 | `request_too_large` | 否 |
+| 422 | `invalid_argument` | 否 |
+| 429 | `rate_limited` | 是 |
+| 500 | `internal` | 否 |
+| 503 | `unavailable` | 否 |
+| 504 | `timeout` | 是 |
+
+- HTTP 侧在错误响应体里也带 `code`；`message` 可与 FFI 不同，但同一错误类必须同 `code`。
+- 现有测试只检查 message 子串，不受 body 结构调整影响；前端需要同步改成读 `.error.code`。
+
+## 8. 编码与体积上限
 
 - 所有 C 字符串：UTF-8，NUL 结尾；NUL 不计入内容。
 - JSON 内部不得包含裸 NUL。
 - 前端传的 `config_json` / `request_json` 由 Rust 只读解析，不修改。
 - 返回字符串由 Rust 分配，长度以 NUL 为准；v1 不提供长度版本。
 - 如果前端语言默认 UTF-16（Dart `String`），`dart:ffi` 侧需显式转 UTF-8。
+
+| 项 | 上限 | 超限 |
+|---|---:|---|
+| `config_json` | 1 MiB | `request_too_large`（12） |
+| `request_json` | 1 MiB | `request_too_large`（12） |
+| 单次响应 JSON | 8 MiB | `response_too_large`（11） |
+| 事件 JSON | 64 KiB | 截断为 `{"type":"...","at":...,"truncated":true}` |
+
+- 8 MiB 按 UTF-8 字节数算，不是字符数。
+- 超限时 `out_resp` 仍是合法错误 JSON，前端可正常解析。
+- `todos.list` / `calendar.list` 的 `limit` 上限 500，正常情况下不会接近 8 MiB；
+  上限是防御性的，不是分页替代。
 
 ## 9. 事件订阅
 
@@ -351,18 +424,103 @@ int32_t ru41_unsubscribe(Ru41Handle *handle, uint64_t sub_id);
 | Linux x86_64/aarch64 | `libru41_ffi.so` | 动态 | 用 `LD_LIBRARY_PATH` 或 rpath |
 | Windows x86_64 | `ru41_ffi.dll` | 动态 | 必须用 `ru41_free_string` 释放 |
 | macOS arm64/x86_64 | `libru41_ffi.dylib` | 动态 | 签名/公证 |
-| Android arm64-v8a/x86_64 | `libru41_ffi.so` | 动态 | 放 `jniLibs/<abi>/` |
+| Android arm64-v8a/x86_64 | `libru41_ffi.so` | 动态 | 放 `jniLibs/<abi>/`；16KB page |
 | iOS device arm64 | `libru41_ffi.a` | **静态** | 编进 App，不能 `dlopen` |
-| iOS simulator arm64/x86_64 | `libru41_ffi.a` | **静态** | 建议打 XCFramework |
+| iOS simulator arm64/x86_64 | `libru41_ffi.a` | **静态** | 打包成 XCFramework 双 slice |
 
-- iOS 静态链接意味着：**没有插件运行时、没有 worker 子进程**，所以 FFI 只做瘦核心（见第 1 节）。
-- 构建统一用 `--no-default-features`（SQLite、无 HTTP/Postgres），避免把 axum/postgres 带进 App。
-- Android 建议 `cargo ndk -t arm64-v8a -t x86_64 build --release`。
-- iOS 建议 `cargo lipo` / `xcodebuild -create-xcframework`。
+### 10.1 Android 16KB page
 
-## 11. 验收
+Android 15 起部分设备使用 16KB 内存页；只按 4KB 对齐的 `.so` 会加载失败。
 
-### 11.1 C 冒烟程序（不依赖 Dart）
+- 用 NDK r28+（默认 16KB 对齐）或显式链接参数：
+  `-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384`；
+- 构建后用 `llvm-readelf -l libru41_ffi.so | grep LOAD` 检查 `Align` 为 `0x4000`；
+- 同时交付 `arm64-v8a` 与 `x86_64`（模拟器）；
+- 不要用 `strip` 改坏对齐；strip 后重新检查。
+
+### 10.2 macOS Frameworks / rpath
+
+Flutter macOS 会把动态库放进 `Contents/Frameworks`：
+
+- 产物 `libru41_ffi.dylib` 的 install name 设为
+  `@rpath/libru41_ffi.dylib`；
+- App 的 `LC_RPATH` 包含 `@executable_path/../Frameworks`；
+- 把 dylib 放进 `Contents/Frameworks/`，不要放 `Contents/MacOS/`；
+- 签名顺序：先签 dylib，再签 App；公证前用 `codesign --verify --deep --strict` 检查；
+- 如果前端用 Xcode 的 Embed Frameworks，确保 `Code Sign On Copy` 打开。
+
+### 10.3 iOS XCFramework 双 slice
+
+- device：`aarch64-apple-ios`
+- simulator：`aarch64-apple-ios-sim` + `x86_64-apple-ios`
+- 用 `xcodebuild -create-xcframework` 合并成 `ru41_ffi.xcframework`；
+- 只交付静态 `.a`，不交付 `.dylib`；iOS 不允许 App 动态加载；
+- 静态链接意味着**没有插件运行时、没有 worker 子进程**，FFI 只做瘦核心（见第 1 节）。
+
+### 10.4 构建
+
+- 统一 `--no-default-features`（SQLite、无 HTTP/Postgres），避免把 axum/postgres 带进 App。
+- Android：`cargo ndk -t arm64-v8a -t x86_64 build --release`。
+- iOS：`cargo build --target aarch64-apple-ios --release` 等，再 `xcodebuild -create-xcframework`。
+- 交付物附 `include/ru41_ffi.h` 与本文档。
+
+## 11. 多进程共用 SQLite
+
+FFI 瘦核心不是数据库的唯一写者：同一台机器上可能同时有 `ru41 worker`、
+`ru41-<插件>` 容器或其他 CLI 进程。约束如下。
+
+### 11.1 连接参数
+
+每个连接（包括 FFI）打开时统一设置：
+
+```sql
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
+PRAGMA wal_autocheckpoint = 1000;
+```
+
+- WAL 已由现有 `SqliteTaskStore` 启用；FFI 复用同一实现，不另开连接池。
+- `busy_timeout=5000ms` 与第 4.1 节一致。
+- 不要把数据库放在 NFS/SMB/网络盘上：WAL 的共享内存语义不成立。
+
+### 11.2 迁移互斥
+
+- 迁移只能在 `ru41_open` 时执行，且必须与其他进程串行化。
+- 现有实现用 `BEGIN IMMEDIATE` + `PRAGMA user_version` 做互斥；FFI 直接复用
+  `SqliteTaskStore::open`，不自己写迁移。
+- 拿不到迁移锁：等待 `busy_timeout`，仍失败则 `ru41_open` 返回
+  `busy`（10，retryable=true），`out_handle = NULL`。前端退避 500ms~5s 重试。
+- 迁移完成后版本必须等于当前二进制支持的版本；高于支持版本返回
+  `unavailable`，不做降级。
+
+### 11.3 锁冲突语义
+
+| SQLite 情况 | FFI 返回 | retryable |
+|---|---|---|
+| `SQLITE_BUSY` / `SQLITE_LOCKED`，在 busy_timeout 内恢复 | 成功 | — |
+| `SQLITE_BUSY` / `SQLITE_LOCKED`，超时 | `busy`（10） | 是 |
+| 迁移锁超时 | `busy`（10），`ru41_open` 失败 | 是 |
+| 数据库损坏 / IO 错误 | `internal`（7） | 否 |
+
+- 所有写操作在 `BEGIN IMMEDIATE` 事务内完成；读操作允许 WAL 快照读。
+- 前端收到 `busy` 后：先重新拉取列表确认写操作是否已生效，再决定是否重试；
+  只有幂等请求（`tasks.enqueue.key`、`todos.create` 由前端生成幂等键时）才可自动重放。
+- 长事务必须避免：FFI 的单次调用应在 10s 内结束，否则看门狗返回 `busy`。
+- WAL 文件（`-wal`/`-shm`）必须与主库同目录、同权限；备份时一起处理。
+
+### 11.4 观察其他进程
+
+- FFI 不监听其他进程写入；`ru41_subscribe` 只覆盖同 handle 的写操作。
+- 要观察 worker/其他进程的任务变化，用 HTTP `/api/v1/events` SSE，或轮询
+  `tasks.list` / `meta.status.worker_active`。
+- `meta.status.worker_active` = 存在 `status='running' AND lease_until > now`
+  的任务，可用来判断「是否有 worker 在跑」。
+
+## 12. 验收
+
+### 12.1 C 冒烟程序（不依赖 Dart）
 
 实现后提供 `crates/ru41-ffi/tests/smoke.c`：
 
@@ -375,7 +533,7 @@ int32_t ru41_unsubscribe(Ru41Handle *handle, uint64_t sub_id);
 7. `ru41_close` 后句柄失效；
 8. 每个返回字符串都用 `ru41_free_string` 释放（ASan/valgrind 下跑）。
 
-### 11.2 跨传输一致性
+### 12.2 跨传输一致性（排序与 JSON 规范化）
 
 同一条数据、同一个固定时钟下：
 
@@ -390,14 +548,35 @@ FFI:  todos.list {"view":"all"}    → body B
   `tasks.list/enqueue`、`interactions.list/reply`。
 - 错误也做一组：同一非法输入，HTTP 与 FFI 的 `code` 必须一致。
 
-### 11.3 线程/生命周期
+**排序前提**（两种传输必须同序；比较前不再二次排序）：
+
+| 响应 | 排序键 |
+|---|---|
+| `todos.list` | `TodoService` 现状：未完成优先，组内按 `sort_active`（到期时间/优先级），最后 `id` 稳定序 |
+| `todos.overview` | 各视图内同上 |
+| `calendar.list/today/conflicts` | `starts_at` 升序；相同则 `event_id` 升序 |
+| `tasks.list` | `id` 降序（与 HTTP 一致） |
+| `interactions.list` | 存储返回顺序（v1 不额外排序） |
+
+**JSON 规范化前提**：
+
+1. 两侧都先把响应解析成 `serde_json::Value`，再比较；**不要比较原始字符串**。
+2. 对象 key 顺序不参与比较（`serde_json::Map` 默认按插入序，测试用值相等）。
+3. 数组顺序参与比较，按上表排序后逐项比。
+4. 数字统一按整数处理：`i64` 不转浮点；布尔/字符串/null 精确比较。
+5. 时间统一 Unix 秒；时区偏移单位统一分钟（见 §6.3）。
+6. 错误比较只比 `error.code` 与 `error.retryable`，不比 `message`（文案可改）。
+7. 动态字段（自增 id、`created_at`、`updated_at`）用固定时钟/固定 fixture 对齐；
+   无法固定时，测试只比 schema 与业务字段，不比时间戳。
+
+### 12.3 线程/生命周期
 
 - 回调线程 != 调用线程；
 - 在回调里入队、在 isolate 里 `ru41_call` 不死锁；
 - 并发 `ru41_call` 被前端串行化后无 panic；
 - `ru41_close` 在无订阅/无在途调用时成功，否则 `busy`。
 
-## 12. 落地顺序
+## 13. 落地顺序
 
 1. 本文件评审通过（重点：第 1 节范围、第 4 节线程、第 7 节错误）。
 2. `crates/ru41-ffi`：C ABI + 方法分发 + `catch_unwind`。
@@ -406,9 +585,13 @@ FFI:  todos.list {"view":"all"}    → body B
 5. 生成 Linux/Windows/macOS/Android/iOS 产物与头文件。
 6. 前端用 `dart:ffi` 写 `FfiTransport`，与 `HttpTransport` 并存。
 
-## 13. 待评审确认
+## 14. 决策记录（已评审）
 
-- v1 是否要包含 `tasks.*` / `interactions.*`（本文默认包含，仅存储不执行）。
-- 事件订阅是否只做「同 handle 变更」；跨进程变更是否接受用 HTTP SSE。
-- HTTP 错误体是否同意同步改成 `{"error":{"code","message"}}`。
-- iOS 是否只交付静态 `.a`/XCFramework，不承诺插件能力。
+- **保留** `tasks.*` / `interactions.*`：只读写数据库，不执行任务；新增
+  `meta.status.worker_active` 反映是否有 worker 持有租约。
+- 事件订阅**只做同 handle 变更**；跨进程变更使用 HTTP `/api/v1/events` SSE
+  或轮询，不在 FFI 内监听其他进程。
+- HTTP 错误体**同意**同步改为 `{"error":{"code","message","retryable"}}`；
+  status → code 映射见 §7.3。
+- iOS **同意**只交付静态 `.a`/XCFramework；明确没有插件运行时与 worker 能力，
+  FFI 仅瘦核心。

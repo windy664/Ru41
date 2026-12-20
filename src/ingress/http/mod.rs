@@ -141,15 +141,52 @@ async fn authenticate(State(state): State<ApiState>, request: Request, next: Nex
     }
     next.run(request).await
 }
-struct ApiError(StatusCode, String);
+struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+    retryable: bool,
+}
 impl ApiError {
     fn new(status: StatusCode, message: impl Into<String>) -> Self {
-        Self(status, message.into())
+        let (code, retryable) = code_for_status(status);
+        Self {
+            status,
+            code,
+            message: message.into(),
+            retryable,
+        }
     }
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.0, Json(json!({"error":self.1}))).into_response()
+        (
+            self.status,
+            Json(json!({
+                "error": {
+                    "code": self.code,
+                    "message": self.message,
+                    "retryable": self.retryable,
+                }
+            })),
+        )
+            .into_response()
+    }
+}
+fn code_for_status(status: StatusCode) -> (&'static str, bool) {
+    match status.as_u16() {
+        400 => ("invalid_argument", false),
+        401 => ("unauthorized", false),
+        403 => ("forbidden", false),
+        404 => ("not_found", false),
+        409 => ("conflict", false),
+        413 => ("request_too_large", false),
+        422 => ("invalid_argument", false),
+        429 => ("rate_limited", true),
+        500 => ("internal", false),
+        503 => ("unavailable", false),
+        504 => ("timeout", true),
+        _ => ("internal", false),
     }
 }
 async fn blocking<T: Send + 'static>(
@@ -300,14 +337,14 @@ async fn reply(
     State(s): State<ApiState>,
     Path(id): Path<String>,
     Json(response): Json<Value>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Json<Value>, ApiError> {
     let result = tokio::task::spawn_blocking(move || {
         InteractionService { store: s.store }.reply(&id, response)
     })
     .await
     .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error"))?;
     result.map_err(|_| ApiError::new(StatusCode::CONFLICT, "invalid_or_stale_interaction"))?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Json(json!({})))
 }
 /// OpenAPI 契约：schema 由 schemars 从 DTO 类型生成（单一事实来源），
 /// paths 在此集中维护。
