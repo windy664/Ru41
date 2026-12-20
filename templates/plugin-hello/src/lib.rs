@@ -32,7 +32,8 @@ static DEF: ModuleDef = ModuleDef {
         Ok((name == "hello").then(|| -> Box<dyn PollJob> { Box::new(HelloJob) }))
     },
     qq_handlers: |_, _| Ok(Vec::new()),
-    qq_image_consumers: |_| Ok(Vec::new()),
+    image_consumers: ru41::modules::no_image_consumers,
+    cli: ru41::modules::no_cli,
 };
 
 struct HelloJob;
