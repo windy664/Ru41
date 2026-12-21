@@ -109,6 +109,15 @@ for name in "${NAMES[@]}"; do
     + (if $c.Config.WorkingDir != "" then ["-w", $c.Config.WorkingDir] else [] end)
     + (($c.Config.Env // []) | map("--env", .))
     + ($c.Mounts | map("-v", .Source + ":" + .Destination + (if .RW then "" else ":ro" end)))
+    + (($c.HostConfig.PortBindings // {}) | to_entries | map(
+          .key as $container
+          | ((.value // []) | map(select((.HostPort // "") != "")) | .[0]) as $binding
+          | select($binding != null)
+          | ["--publish", (if ($binding.HostIp // "") != ""
+               then "\($binding.HostIp):\($binding.HostPort):\($container)"
+               else "\($binding.HostPort):\($container)" end)]
+        ) | add // [])
+    + (if $c.HostConfig.PublishAllPorts then ["--publish-all"] else [] end)
     + (if (($c.HostConfig.NetworkMode // "bridge") != "default")
            and (($c.HostConfig.NetworkMode // "bridge") != "bridge")
          then ["--network", ($c.HostConfig.NetworkMode // "bridge")] else [] end)

@@ -139,3 +139,24 @@ async fn expired_request_without_dismiss_still_fails() {
     // 没有兜底回复的交互维持旧行为：过期即错误（绝不无限阻塞）。
     assert!(svc.request(interaction(-1)).await.is_err());
 }
+
+#[tokio::test]
+async fn request_fills_task_id_from_run_record() {
+    let (store, svc) = service();
+    store
+        .put_document(
+            "run",
+            "run-1-1",
+            None,
+            &serde_json::json!({"id":"run-1-1","task_id":42,"attempt_id":1,"status":"running"}),
+        )
+        .unwrap();
+    let mut request = interaction(-1);
+    request.dismiss_response = Some(serde_json::json!("dismiss"));
+    assert_eq!(
+        svc.request(request).await.unwrap(),
+        serde_json::json!("dismiss")
+    );
+    let doc = store.document("interaction", "it-1").unwrap().unwrap();
+    assert_eq!(doc.value["task_id"], 42);
+}

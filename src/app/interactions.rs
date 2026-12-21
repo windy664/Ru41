@@ -21,6 +21,12 @@ impl InteractionService {
     /// 带 dismiss_response 的交互过期自动以该值作答（dismiss 语义：
     /// 用户没答复/关掉了，底座按约定值继续——审批走拒绝，提问走"自行判断"）。
     pub async fn request(&self, mut request: Interaction) -> Result<Value> {
+        // 兜底：适配器没带 task_id 时，从 run 记录补，保证前端能精确归属。
+        if request.task_id.is_none()
+            && let Ok(Some(run)) = self.store.document("run", &request.run_id)
+        {
+            request.task_id = run.value["task_id"].as_i64();
+        }
         ensure!(
             self.store.put_document(
                 "interaction",
