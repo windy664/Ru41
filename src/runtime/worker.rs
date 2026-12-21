@@ -369,6 +369,7 @@ impl Worker {
         let request = AgentRequest {
             context: Some(crate::ports::agent::RunContext {
                 run_id: run_id.clone(),
+                task_id: Some(claim.task.id),
                 interactions: Arc::new(crate::app::interactions::InteractionService {
                     store: self.store.clone(),
                 }),

@@ -453,6 +453,7 @@ printf '%s\n' '{"type":"thread.started","thread_id":"thread-abc"}' '{"type":"ite
     let mut request = request(dir.path());
     request.context = Some(ru41::ports::agent::RunContext {
         run_id: "run-1".into(),
+        task_id: None,
         interactions: std::sync::Arc::new(NoInteractions),
         conversation_id: Some("qq:user:U1".into()),
         resume_session_id: Some("thread-abc".into()),
@@ -522,6 +523,7 @@ printf '%s' 'resumed-from-file' > "$output"
     let mut request = request(dir.path());
     request.context = Some(ru41::ports::agent::RunContext {
         run_id: "run-1".into(),
+        task_id: None,
         interactions: std::sync::Arc::new(NoInteractions),
         conversation_id: Some("qq:user:U1".into()),
         resume_session_id: Some("thread-abc".into()),

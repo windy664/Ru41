@@ -4,18 +4,19 @@ use axum::{
     body::Body,
     http::{Request, StatusCode, header},
 };
+use chrono::Datelike;
 use ru41::{
     adapters::{agent::codex::CodexAgent, database::sqlite::SqliteTaskStore},
     ingress::http::{ApiState, router},
-    ports::{agent::BackendRegistry, storage::TaskStore},
+    ports::{agent::BackendRegistry, events::EventStore, storage::TaskStore},
 };
 use std::sync::Arc;
 use tower::ServiceExt;
 
 fn setup() -> (router_type::Router, Arc<SqliteTaskStore>) {
     let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(SqliteTaskStore::open(&dir.path().join("state.db")).unwrap());
-    std::mem::forget(dir);
+    let db_path = dir.path().join("state.db");
+    let store = Arc::new(SqliteTaskStore::open(&db_path).unwrap());
     let mut backends = BackendRegistry::default();
     backends.register(CodexAgent::default()).unwrap();
     let state = ApiState::new(
@@ -23,7 +24,9 @@ fn setup() -> (router_type::Router, Arc<SqliteTaskStore>) {
         Arc::new(backends),
         "test-token-0123456789abcdef".into(),
     )
-    .unwrap();
+    .unwrap()
+    .with_db_path(db_path);
+    std::mem::forget(dir);
     (router(state), store)
 }
 mod router_type {
@@ -432,4 +435,80 @@ async fn knowledge_search_without_config_is_503() {
     let (status, body) = get(&router, "/api/v1/knowledge/search?q=test").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(body.contains("knowledge_not_configured"), "{body}");
+}
+
+#[tokio::test]
+async fn status_reports_worker_and_cursor() {
+    let (router, store) = setup();
+    store.enqueue("status:1", "x").unwrap();
+    let (status, body) = get(&router, "/api/v1/status").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(value["worker_active"], false);
+    assert_eq!(
+        value["event_cursor"].as_i64().unwrap(),
+        store.event_cursor().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn timetable_reads_cached_snapshot() {
+    use ru41::domain::timetable::{TIMETABLE_DOC_KIND, infer_term};
+    let (router, store) = setup();
+    let today = chrono::Local::now().date_naive();
+    let semester_start = today - chrono::Duration::days(7 * 3);
+    let (xnm, xqm) = infer_term(today);
+    let weekday = today.weekday().number_from_monday();
+    store
+        .put_document(
+            TIMETABLE_DOC_KIND,
+            &format!("{xnm}#{xqm}"),
+            None,
+            &serde_json::json!({
+                "xnm": xnm,
+                "xqm": xqm,
+                "hash": 1,
+                "updated_at": 0,
+                "meetings": [{
+                    "course": "高等数学",
+                    "course_id": "MATH1",
+                    "teacher": "张老师",
+                    "classroom": "U102",
+                    "weekday": weekday,
+                    "sections_raw": "1-2节",
+                    "start_section": 1,
+                    "end_section": 2,
+                    "weeks_raw": "1-16",
+                    "weeks": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+                    "class_type": "必修",
+                    "class_group": "1班"
+                }]
+            }),
+        )
+        .unwrap();
+    store
+        .put_document(
+            "jwxt_meta",
+            "reader",
+            None,
+            &serde_json::json!({"semester_start": semester_start.format("%Y-%m-%d").to_string()}),
+        )
+        .unwrap();
+
+    let (status, body) = get(
+        &router,
+        &format!("/api/v1/timetable?date={}", today.format("%Y-%m-%d")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(value["days"][0]["meetings"][0]["course"], "高等数学");
+}
+
+#[tokio::test]
+async fn timetable_without_snapshot_is_503() {
+    let (router, _store) = setup();
+    let (status, body) = get(&router, "/api/v1/timetable").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("timetable_not_synced"), "{body}");
 }

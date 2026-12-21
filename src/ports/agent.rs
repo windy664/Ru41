@@ -98,6 +98,8 @@ impl BackendRegistry {
 #[derive(Clone)]
 pub struct RunContext {
     pub run_id: String,
+    /// 所属任务 id；交互记录写入 task_id，前端据此归属卡片。
+    pub task_id: Option<i64>,
     pub interactions: Arc<dyn crate::ports::interaction::InteractionHandler>,
     pub conversation_id: Option<String>,
     pub resume_session_id: Option<String>,

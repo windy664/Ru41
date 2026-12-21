@@ -24,6 +24,7 @@ fn seed(store: &dyn TaskStore) -> ru41::domain::Claim {
                 summary: None,
                 id: "interaction-test".into(),
                 run_id: "run-test".into(),
+                task_id: None,
                 request_id: json!(1),
                 method: "approval".into(),
                 detail: json!({}),

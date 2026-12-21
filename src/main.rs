@@ -115,7 +115,8 @@ async fn main() -> Result<()> {
                     config.agent.default_backend().to_owned(),
                 )?
                 .with_todo_options(config.todo.options()?)
-                .with_knowledge(knowledge_service(&config).ok().flatten());
+                .with_knowledge(knowledge_service(&config).ok().flatten())
+                .with_db_path(store_config.1.clone());
                 let listener = tokio::net::TcpListener::bind(listen).await?;
                 let mut shutdown = shutdown_channel()?;
                 axum::serve(listener, ru41::ingress::http::router(state))

@@ -28,7 +28,7 @@ curl -N -H "Authorization: Bearer $RU41_API_TOKEN" \
   'http://127.0.0.1:4141/api/v1/events'
 ```
 
-`Last-Event-ID` 优先于 `after`；缺省为 0，从第一条已记录事件回放，然后持续读取新事件。负数、非法整数及大于当前数据库最大 ID 的游标返回 400。客户端应在处理完成后保存最后的 ID，并按 ID 去重；连接成功不代表业务处理已完成。当前使用原有全局 Bearer 认证，未新增多用户权限体系。
+`Last-Event-ID` 优先于 `after`；**没有游标时默认从最新事件开始（`after=latest`）**，只有显式 `after=0` 才回放全部历史。响应头 `X-Event-Cursor` 给出本次起点，`GET /api/v1/events/cursor` 可在连接前取当前游标。负数、非法整数及大于当前数据库最大 ID 的游标返回 400。客户端应在处理完成后保存最后的 ID，并按 ID 去重；连接成功不代表业务处理已完成。当前使用原有全局 Bearer 认证，未新增多用户权限体系。
 
 每次最多缓存 100 条，消费者慢时不会在内存积累全部历史。空日志每 500ms 再读，连接有 SSE keep-alive；读取故障发出 `error / events_unavailable`，不推进游标并继续重试。服务重启、API/Worker 分进程时，客户端仍可读取同一数据库日志。浏览器原生 EventSource 无法直接设置 Bearer header，前端应使用支持自定义请求头的流式客户端，勿把令牌放进 URL。
 

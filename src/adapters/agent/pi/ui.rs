@@ -53,6 +53,7 @@ pub(super) async fn pi_ui_interact(context: &RunContext, event: &Value) -> Resul
     let interaction = Interaction {
         id: format!("{}-{}", context.run_id, rand::random::<u64>()),
         run_id: context.run_id.clone(),
+        task_id: context.task_id,
         request_id: ui_id.clone(),
         method: format!("pi/{method}"),
         detail,
@@ -120,6 +121,7 @@ mod tests {
         });
         let context = RunContext {
             run_id: "run-test".into(),
+            task_id: Some(42),
             interactions: canned.clone(),
             conversation_id: None,
             resume_session_id: None,
@@ -139,6 +141,7 @@ mod tests {
         assert_eq!(response["value"], "B");
         assert!(response.get("cancelled").is_none());
         let seen = canned.seen.lock().unwrap().clone().unwrap();
+        assert_eq!(seen.task_id, Some(42));
         assert_eq!(seen.method, "pi/select");
         assert_eq!(seen.options.len(), 2);
         // 超时兜底是取消哨兵，不是某个选项。

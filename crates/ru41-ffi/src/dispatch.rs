@@ -139,6 +139,7 @@ struct TaskDto {
     id: i64,
     backend: String,
     status: ru41::domain::TaskStatus,
+    prompt: String,
     summary: Option<String>,
 }
 
@@ -148,6 +149,7 @@ impl From<Task> for TaskDto {
             id: task.id,
             backend: task.backend_id,
             status: task.status,
+            prompt: task.prompt,
             summary: task.result.map(|result| result.summary),
         }
     }

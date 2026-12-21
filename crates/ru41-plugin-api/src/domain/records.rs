@@ -36,6 +36,9 @@ pub struct AgentRun {
 pub struct Interaction {
     pub id: String,
     pub run_id: String,
+    /// 所属任务 id；前端据此把审批卡片挂到正确回合。旧记录缺省 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<i64>,
     pub request_id: Value,
     pub method: String,
     pub detail: Value,

@@ -163,6 +163,7 @@ mod tests {
             summary: None,
             id: "run1-abcdef123456".into(),
             run_id: "run1".into(),
+            task_id: None,
             request_id: json!(7),
             method: "item/commandExecution/requestApproval".into(),
             detail: json!({"command": "rm -rf /tmp/x"}),

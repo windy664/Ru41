@@ -202,6 +202,7 @@ fn interaction_reply_is_fenced_by_current_attempt() {
         summary: None,
         id: "interaction".into(),
         run_id: "run".into(),
+        task_id: Some(task.id),
         request_id: serde_json::json!(1),
         method: "approval".into(),
         detail: serde_json::json!({}),

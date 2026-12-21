@@ -488,7 +488,9 @@ curl -X POST -H "Authorization: Bearer $RU41_API_TOKEN" -H "Content-Type: applic
 | 日程 | `GET /calendar` · `POST /calendar` · `GET /calendar/today` | 未来日程、创建与今日视图 |
 | 日程操作 | `GET /calendar/conflicts` · `POST /calendar/{id}/cancel` | 占用冲突与取消 |
 | 知识库 | `GET /knowledge/search?q=...` | 语义检索（未配置返回 503） |
-| 事件流 | `GET /events` | 可续传 SSE |
+| 事件流 | `GET /events` · `GET /events/cursor` | 可续传 SSE；缺省从最新开始，`after=0` 才回放 |
+| 课表 | `GET /timetable?date=&days=` | 缓存课表（某天/连续 N 天） |
+| 状态 | `GET /status` | worker_active + 当前事件游标 |
 | 消费者 | `GET /consumers/{name}` · `POST /consumers/{name}/retry` | 消费状态与重试 |
 | 接口规范 | `GET /openapi.json` | OpenAPI 文档 |
 

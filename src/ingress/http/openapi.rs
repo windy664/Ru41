@@ -146,6 +146,18 @@ pub(super) fn openapi_spec() -> Value {
             "/calendar/{id}/cancel": {
                 "post": {"summary": "取消日程", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
                     "responses": {"200": {"description": "已更新", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EventItem"}}}}, "400": {"description": "不存在或已取消"}}}},
+            "/status": {
+                "get": {"summary": "服务状态：是否有 worker、当前事件游标",
+                    "responses": {"200": {"description": "返回 worker_active、event_cursor、store"}}}
+            },
+            "/timetable": {
+                "get": {"summary": "缓存的教务课表（某天/连续 N 天）",
+                    "parameters": [
+                        {"name": "date", "in": "query", "schema": {"type": "string", "description": "YYYY-MM-DD；缺省今天"}},
+                        {"name": "days", "in": "query", "schema": {"type": "integer", "default": 1, "minimum": 1, "maximum": 7}}
+                    ],
+                    "responses": {"200": {"description": "按天展开的课程"}, "400": {"description": "date 格式错误"}, "503": {"description": "课表快照或学期起点未同步"}}}
+            },
             "/knowledge/search": {
                 "get": {"summary": "知识库语义检索", "parameters": [
                     {"name": "q", "in": "query", "required": true, "schema": {"type": "string"}},
@@ -165,12 +177,15 @@ pub(super) fn openapi_spec() -> Value {
             },
             "/events": {
                 "get": {"summary": "SSE 持久化业务事件流",
-                    "description": "按提交顺序推送增量事件；SSE id 是数据库内游标，event 是 kind，data 为 DomainEvent JSON。Last-Event-ID 优先于 after；缺省从 0 回放。无历史快照或原始 Agent 正文。迁移前事件不补录。",
+                    "description": "按提交顺序推送增量事件；SSE id 是数据库内游标，event 是 kind，data 为 DomainEvent JSON。Last-Event-ID 优先；没有游标时默认从最新开始（after=latest），只有显式 after=0 才回放全部历史。响应头 X-Event-Cursor 给出起点游标。空闲轮询按 200ms→2s 退避。无历史快照或原始 Agent 正文。迁移前事件不补录。",
                     "parameters": [
-                        {"name":"after","in":"query","schema":{"type":"integer","format":"int64","minimum":0,"default":0}},
+                        {"name":"after","in":"query","schema":{"type":"string","default":"latest","description":"整数游标或 latest；缺省 latest"}},
                         {"name":"Last-Event-ID","in":"header","schema":{"type":"string","pattern":"^[0-9]+$"}}
                     ],
                     "responses": {"400":{"description":"无效、负数或超前于当前数据库的游标"},"200": {"description": "text/event-stream；每个 data 对应 DomainEvent，错误事件 events_unavailable 不推进游标", "content": {"text/event-stream": {"schema": {"type": "string"}}}}}}
+            },
+            "/events/cursor": {
+                "get": {"summary": "当前事件游标", "responses": {"200": {"description": "cursor 字段"}}}
             },
             "/openapi.json": {
                 "get": {"summary": "本规范", "responses": {"200": {"description": "OpenAPI 文档"}}}

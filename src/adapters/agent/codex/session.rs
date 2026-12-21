@@ -160,6 +160,7 @@ impl CodexSession {
                     .request(Interaction {
                         id: format!("{}-{}", context.run_id, rand::random::<u64>()),
                         run_id: context.run_id.clone(),
+                        task_id: context.task_id,
                         request_id: frame["id"].clone(),
                         method: method.into(),
                         detail: frame["params"].clone(),

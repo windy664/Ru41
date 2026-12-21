@@ -20,6 +20,7 @@ fn interaction(expires_in: i64) -> Interaction {
         summary: None,
         id: "it-1".into(),
         run_id: "run-1-1".into(),
+        task_id: None,
         request_id: serde_json::json!(7),
         method: "item/commandExecution/requestApproval".into(),
         detail: serde_json::json!({"command": "rm -rf /"}),

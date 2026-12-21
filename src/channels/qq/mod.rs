@@ -1142,6 +1142,7 @@ mod tests {
             summary: None,
             id: "r-1".into(),
             run_id: "r".into(),
+            task_id: None,
             request_id: serde_json::json!(1),
             method: "pi/input".into(),
             detail: serde_json::json!({"title": "文件名？"}),

@@ -4,6 +4,7 @@ mod events;
 use events::events;
 mod knowledge;
 mod openapi;
+mod timetable;
 mod todos;
 use crate::{
     app::interactions::InteractionService,
@@ -36,6 +37,8 @@ pub struct ApiState {
     pub todo_options: TodoOptions,
     /// 知识库服务；未配置时为 None（检索接口返回 503）。
     pub knowledge: Option<Arc<KnowledgeService>>,
+    /// SQLite 路径：`/status` 用它判断是否有 worker 持有租约。
+    pub db_path: Option<std::path::PathBuf>,
     token: Arc<str>,
 }
 impl ApiState {
@@ -65,6 +68,7 @@ impl ApiState {
             default_backend,
             todo_options: TodoOptions::default(),
             knowledge: None,
+            db_path: None,
             token: token.into(),
         })
     }
@@ -80,6 +84,12 @@ impl ApiState {
         self.knowledge = knowledge;
         self
     }
+
+    /// 指定 SQLite 路径（`/status` 的 worker_active 判定用）。
+    pub fn with_db_path(mut self, db_path: std::path::PathBuf) -> Self {
+        self.db_path = Some(db_path);
+        self
+    }
 }
 /// 构建 `/api/v1` 路由：任务 CRUD、底座、运行、交互回复、SSE、OpenAPI。
 /// 全部经 Bearer 认证；与 CLI/QQ 共用同一应用服务。
@@ -89,11 +99,13 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/v1/tasks/{id}", get(get_task))
         .route("/api/v1/tasks/{id}/cancel", post(cancel_task))
         .route("/api/v1/tasks/{id}/retry", post(retry_task))
+        .route("/api/v1/status", get(status))
         .route("/api/v1/backends", get(backends))
         .route("/api/v1/runs", get(runs))
         .route("/api/v1/interactions", get(interactions))
         .route("/api/v1/interactions/{id}/reply", post(reply))
         .route("/api/v1/events", get(events))
+        .route("/api/v1/events/cursor", get(events::cursor))
         .route("/api/v1/todos", get(todos::list).post(todos::create))
         .route("/api/v1/todos/overview", get(todos::overview))
         .route("/api/v1/todos/{id}/complete", post(todos::complete))
@@ -109,6 +121,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/v1/calendar/conflicts", get(calendar::conflicts))
         .route("/api/v1/calendar/{id}/cancel", post(calendar::cancel))
         .route("/api/v1/knowledge/search", get(knowledge::search))
+        .route("/api/v1/timetable", get(timetable::show))
         .route("/api/v1/consumers/{name}", get(consumers::get_consumer))
         .route(
             "/api/v1/consumers/{name}/retry",
@@ -224,6 +237,8 @@ struct TaskDto {
     id: i64,
     backend: String,
     status: crate::domain::TaskStatus,
+    /// 原始提示词：前端可用它从 tasks.list 重建对话历史。
+    prompt: String,
     summary: Option<String>,
 }
 impl From<crate::domain::Task> for TaskDto {
@@ -232,6 +247,7 @@ impl From<crate::domain::Task> for TaskDto {
             id: t.id,
             backend: t.backend_id,
             status: t.status,
+            prompt: t.prompt,
             summary: t.result.map(|r| r.summary),
         }
     }
@@ -316,6 +332,38 @@ async fn retry_task(
             .into(),
     ))
 }
+async fn status(State(s): State<ApiState>) -> Result<Json<Value>, ApiError> {
+    let store = s.store.clone();
+    let cursor = blocking(move || store.event_cursor()).await?;
+    let worker_active = s
+        .db_path
+        .as_ref()
+        .map(|path| worker_active(path, crate::util::now()))
+        .unwrap_or(false);
+    Ok(Json(json!({
+        "worker_active": worker_active,
+        "event_cursor": cursor,
+        "store": if s.db_path.is_some() { "sqlite" } else { "unknown" },
+    })))
+}
+
+fn worker_active(path: &std::path::Path, now: i64) -> bool {
+    use rusqlite::OpenFlags;
+    let Ok(connection) =
+        rusqlite::Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    else {
+        return false;
+    };
+    let _ = connection.busy_timeout(std::time::Duration::from_millis(1000));
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM tasks WHERE status='running' AND lease_until > ?1)",
+            [now],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap_or(false)
+}
+
 async fn backends(State(s): State<ApiState>) -> Json<Value> {
     Json(json!(s.backends.descriptors()))
 }
