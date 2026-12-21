@@ -141,3 +141,26 @@ https://pan-yz.cldisk.com/v2/external/resourceDetail.html
 - 平台有内容审查（`hasSensitive`），默认把云笔记当**不可信存储**；
 - 开发/测试先用非敏感库（如数学），正式使用建议专用账号；
 - 需要历史/回滚时保留本地快照，不要只信云端。
+
+## 存档索引（2026-12-21）
+
+脚本（`tools/chaoxing-notes/`）：
+
+| 文件 | 能力 |
+|---|---|
+| `lib.mjs` | CDP 连接、cookie 注入、页面内 fetch、建/改笔记 |
+| `cxnotes.mjs` | 笔记：`ls/tree/push/pull/note/share/rm-note/rm-folder`，支持 `--encrypt/--opaque` |
+| `enc.mjs` | AES-256-GCM + 标题 HMAC |
+| `recon.mjs` | 云盘/接口：`pan-quota/pan-upload/pan-share/ext-resolve/pool-token/pool-publish/cdn-check/rate-*/note-rate` |
+| `states/math-enc-2026-12-20.json` | 数学库 58 篇的 path→cid 映射（加密版） |
+
+本轮实测记录：
+
+- 2026-12-20：58 篇数学笔记 `--encrypt --opaque` 上传成功（0 失败）；`note-share` 匿名可开（只含密文）；
+- 2026-12-20：限流——读 20 并发 ≈67 req/s 无损；文件夹写 32 次/30s；笔记写 8.4s/篇未限流；
+- 2026-12-20：云盘 10 GB，1MB/20MB 上传成功，同内容秒传（同 objectId）；
+- 2026-12-21：云盘外链 `/v2/external/resourceDetail` 匿名可开；`d0.cldisk.com` 签名下载仅需 Referer；
+- 2026-12-21：`pool-publish` 端到端跑通（上传→外链→匿名下载，内容逐字节一致）。
+
+一次性探针（rate/pan/share/forward 等临时脚本）已经收敛进 `recon.mjs`，不再单独入库，
+避免仓库里堆不可维护的脚本。
