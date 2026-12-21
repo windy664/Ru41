@@ -5,6 +5,7 @@
 - [使用与配置手册](usage.md)：完整命令、配置、部署与 HTTP API 示例
 - [Rust SDK（`ru41::api`）](rust-api.md)：在另一个 Rust 程序里嵌入 Ru41、显式装配、凭据安全与 feature 开关
 - [FFI 契约（C ABI + JSON）](ffi-api.md)：Flutter 原生库接入的符号、所有权、线程、错误与范围边界（评审稿）
+- [流式思考/工具事件（设计）](streaming-events.md)：为什么不做在 DomainEvent 上、按任务运行流的形状与实现顺序
 - [凭证与密钥总览](credentials.md)：cookie/token/key 的注入路径、环境变量清单与更换方法
 - **[开发者上手（接手指南）](onboarding.md)：从 clone 到第一次插件上线的一半天路径、生产拓扑速查与排障表**
 
