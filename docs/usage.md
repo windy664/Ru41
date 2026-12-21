@@ -482,7 +482,7 @@ curl -X POST -H "Authorization: Bearer $RU41_API_TOKEN" -H "Content-Type: applic
 | 任务 | `GET /tasks` · `POST /tasks` · `GET /tasks/{id}` | 创建、列表与详情 |
 | 任务控制 | `POST /tasks/{id}/cancel` · `POST /tasks/{id}/retry` | 取消与重试 |
 | 底座与运行 | `GET /backends` · `GET /runs` | 查询底座及运行记录 |
-| 交互 | `GET /interactions` · `POST /interactions/{id}/reply` | 查询与回复底座请求 |
+| 交互 | `GET /interactions` · `POST /interactions/{id}/reply` | 查询与回复底座请求；审批记录带 `task_id` |
 | 待办 | `GET /todos` · `POST /todos` · `GET /todos/overview` | 列表、新建与总览 |
 | 待办操作 | `POST /todos/{id}/complete` · `cancel` · `restore` · `postpone` · `rename` | 状态流转与改期 |
 | 日程 | `GET /calendar` · `POST /calendar` · `GET /calendar/today` | 未来日程、创建与今日视图 |

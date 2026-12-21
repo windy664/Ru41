@@ -149,6 +149,10 @@ ssh <server> 'RU41_IMAGE=ghcr.io/windy664/ru41:latest bash ~/ru41-roll.sh \
   && bash ~/roll-set-env.sh <容器名> <参考容器名> <KEY...>'
 ```
 
+> **端口映射**：`roll.sh` 从 `HostConfig.PortBindings` 逐条恢复 `--publish`，
+> 重建后不会丢 `-p 4141:4141`；`PublishAllPorts` 也会恢复 `--publish-all`。
+> 2026-12-21 曾因脚本没处理 PortBindings，重建后 API 端口丢失。
+
 > ⚠️ **不要在生产机上编译**（2026-11-22 实证：这台宿舍服务器 i3-8130U / 15W / 无电池，
 > CPU 满载会把适配器保护顶掉 → 整机断电，日志都来不及写；取证见
 > `deploy/ru41-power-watch.sh` 的说明与 `~/.local/state/ru41-power/incidents.log`）。
