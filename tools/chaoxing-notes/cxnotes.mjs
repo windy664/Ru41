@@ -195,15 +195,17 @@ async function main() {
       let title = sanitizeTitle(path.basename(f, '.md'));
       if (flags.opaque) title = opaqueTitle(title);
       let payload = body;
-      if (flags.encrypt) {
-        payload = encryptText(body);
+      const encMode = flags.encrypt ? (flags.cjk ? 'cjk' : 'gcm') : false;
+      if (encMode) {
+        payload = encryptText(body, undefined, { cjk: encMode === 'cjk' });
         if (payload.length > 300000) {
           console.log(`[${i}/${files.length}] FAIL`, rel, '加密后超出单笔记长度限制，需分片');
           continue;
         }
       }
       const prev = state.notes[rel];
-      if (prev && prev.hash === hash && !!prev.enc === !!flags.encrypt) {
+      const prevMode = prev ? (prev.enc === true ? 'gcm' : prev.enc || false) : false;
+      if (prev && prev.hash === hash && prevMode === encMode) {
         console.log(`[${i}/${files.length}] skip`, rel);
         continue;
       }
@@ -230,7 +232,7 @@ async function main() {
         state.failed = state.failed || [];
         state.failed.push({ rel, at: Date.now(), err: res });
       } else {
-        state.notes[rel] = { cid: res.cid, title, notebook: notebookCid, hash, enc: !!flags.encrypt, at: Date.now() };
+        state.notes[rel] = { cid: res.cid, title, notebook: notebookCid, hash, enc: encMode, at: Date.now() };
         console.log(`[${i}/${files.length}]`, res.updated ? 'UPD ' : 'OK  ', rel, res.cid);
       }
       saveState(state);
