@@ -54,8 +54,8 @@ impl PostgresTaskStore {
                 tx.batch_execute(include_str!("../../../migrations/postgres/001_tasks.sql"))?;
                 tx.execute("INSERT INTO schema_migrations(version) VALUES (1)", &[])?;
             }
-            Some(1..=7) => {}
-            Some(other) => bail!("unsupported database version {other}; expected 7"),
+            Some(1..=8) => {}
+            Some(other) => bail!("unsupported database version {other}; expected 8"),
         }
         if version.unwrap_or(0) < 2 {
             tx.batch_execute(include_str!("../../../migrations/postgres/002_notify.sql"))?;
@@ -84,6 +84,12 @@ impl PostgresTaskStore {
                 "../../../migrations/postgres/007_deferred_attempts.sql"
             ))?;
             tx.execute("INSERT INTO schema_migrations(version) VALUES (7)", &[])?;
+        }
+        if version.unwrap_or(0) < 8 {
+            tx.batch_execute(include_str!(
+                "../../../migrations/postgres/008_run_events.sql"
+            ))?;
+            tx.execute("INSERT INTO schema_migrations(version) VALUES (8)", &[])?;
         }
         tx.commit()?;
         Ok(Self {
@@ -710,6 +716,117 @@ impl crate::ports::events::EventStore for PostgresTaskStore {
             Ok(self
                 .client()?
                 .query_one("SELECT COALESCE(MAX(id),0) FROM events", &[])?
+                .get(0))
+        })
+    }
+}
+
+impl crate::ports::run_events::RunEventStore for PostgresTaskStore {
+    fn append_run_events(
+        &self,
+        events: &[crate::ports::run_events::NewRunEvent],
+    ) -> Result<Vec<crate::ports::run_events::RunEvent>> {
+        use crate::ports::run_events::RunEvent;
+        if events.is_empty() {
+            return Ok(Vec::new());
+        }
+        let task_id = events[0].task_id;
+        anyhow::ensure!(
+            events.iter().all(|event| event.task_id == task_id),
+            "run event batch must belong to one task"
+        );
+        outside_runtime(|| {
+            let mut guard = self.client()?;
+            let client: &mut Client = &mut guard;
+            let mut tx = client.transaction()?;
+            let mut seq: i64 = tx
+                .query_one(
+                    "SELECT COALESCE(MAX(seq),0) FROM run_events WHERE task_id=$1",
+                    &[&task_id],
+                )?
+                .get(0);
+            let mut out = Vec::with_capacity(events.len());
+            for event in events {
+                seq += 1;
+                let payload = event
+                    .payload
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?;
+                let row = tx.query_one(
+                    "INSERT INTO run_events(task_id,attempt_id,run_id,seq,kind,payload) \
+                     VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
+                    &[
+                        &event.task_id,
+                        &event.attempt_id,
+                        &event.run_id,
+                        &seq,
+                        &event.kind,
+                        &payload,
+                    ],
+                )?;
+                out.push(RunEvent {
+                    id: row.get(0),
+                    task_id: event.task_id,
+                    attempt_id: event.attempt_id,
+                    run_id: event.run_id.clone(),
+                    seq,
+                    kind: event.kind.clone(),
+                    payload: event.payload.clone(),
+                });
+            }
+            tx.execute(
+                "DELETE FROM run_events WHERE task_id=$1 AND seq <= \
+                 (SELECT seq FROM run_events WHERE task_id=$1 ORDER BY seq DESC OFFSET 2000 LIMIT 1)",
+                &[&task_id],
+            )?;
+            tx.commit()?;
+            Ok(out)
+        })
+    }
+
+    fn run_events_after(
+        &self,
+        task_id: i64,
+        after: i64,
+        limit: u32,
+    ) -> Result<Vec<crate::ports::run_events::RunEvent>> {
+        anyhow::ensure!(
+            after >= 0 && (1..=1000).contains(&limit),
+            "invalid run event cursor or limit"
+        );
+        outside_runtime(|| {
+            self.client()?
+                .query(
+                    "SELECT id,task_id,attempt_id,run_id,seq,kind,payload FROM run_events \
+                     WHERE task_id=$1 AND seq>$2 ORDER BY seq LIMIT $3",
+                    &[&task_id, &after, &i64::from(limit)],
+                )?
+                .into_iter()
+                .map(|row| {
+                    let payload: Option<String> = row.get("payload");
+                    Ok::<_, anyhow::Error>(crate::ports::run_events::RunEvent {
+                        id: row.get("id"),
+                        task_id: row.get("task_id"),
+                        attempt_id: row.get("attempt_id"),
+                        run_id: row.get("run_id"),
+                        seq: row.get("seq"),
+                        kind: row.get("kind"),
+                        payload: payload.as_deref().map(serde_json::from_str).transpose()?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+    }
+
+    fn run_event_cursor(&self, task_id: i64) -> Result<i64> {
+        outside_runtime(|| {
+            Ok(self
+                .client()?
+                .query_one(
+                    "SELECT COALESCE(MAX(seq),0) FROM run_events WHERE task_id=$1",
+                    &[&task_id],
+                )?
                 .get(0))
         })
     }

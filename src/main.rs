@@ -6,7 +6,7 @@ use ru41::bootstrap::assembly::{
     notify_channels, qq_api, qq_image_consumers, scheduled_jobs, telegram_allowed_user_ids,
     telegram_api, telegram_bind_secret, telegram_token, todo_notify_route, tracker_job,
 };
-use ru41::bootstrap::store::{open_store, resolve as resolve_store};
+use ru41::bootstrap::store::{open_run_events, open_store, resolve as resolve_store};
 use ru41::{
     app::{schedule::ScheduleService, task::TaskService, todo::TodoService},
     bootstrap::config::Config,
@@ -116,7 +116,8 @@ async fn main() -> Result<()> {
                 )?
                 .with_todo_options(config.todo.options()?)
                 .with_knowledge(knowledge_service(&config).ok().flatten())
-                .with_db_path(store_config.1.clone());
+                .with_db_path(store_config.1.clone())
+                .with_run_events(open_run_events(&store_config).ok());
                 let listener = tokio::net::TcpListener::bind(listen).await?;
                 let mut shutdown = shutdown_channel()?;
                 axum::serve(listener, ru41::ingress::http::router(state))
@@ -180,6 +181,7 @@ async fn main() -> Result<()> {
                     None
                 }),
                 silent_sources: config.notify.silent_sources.clone().unwrap_or_default(),
+                run_events: open_run_events(&store_config).ok(),
                 config: WorkerConfig {
                     worker_id: format!("worker-{}", std::process::id()),
                     runs_dir: runs_dir

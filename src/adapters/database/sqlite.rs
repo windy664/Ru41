@@ -64,8 +64,8 @@ impl SqliteTaskStore {
                 tx.execute_batch(include_str!("../../../migrations/002_execution.sql"))?;
             }
             1 => tx.execute_batch(include_str!("../../../migrations/002_execution.sql"))?,
-            2..=9 => {}
-            other => bail!("unsupported database version {other}; expected 9"),
+            2..=10 => {}
+            other => bail!("unsupported database version {other}; expected 10"),
         }
         if version < 3 {
             tx.execute_batch(include_str!("../../../migrations/003_backends.sql"))?;
@@ -89,6 +89,9 @@ impl SqliteTaskStore {
             tx.execute_batch(include_str!(
                 "../../../migrations/009_deferred_attempts.sql"
             ))?;
+        }
+        if version < 10 {
+            tx.execute_batch(include_str!("../../../migrations/010_run_events.sql"))?;
         }
         tx.commit()?;
         Ok(Self {
@@ -670,5 +673,117 @@ impl crate::ports::events::EventStore for SqliteTaskStore {
         Ok(self
             .connection()?
             .query_row("SELECT COALESCE(MAX(id),0) FROM events", [], |r| r.get(0))?)
+    }
+}
+
+impl crate::ports::run_events::RunEventStore for SqliteTaskStore {
+    fn append_run_events(
+        &self,
+        events: &[crate::ports::run_events::NewRunEvent],
+    ) -> anyhow::Result<Vec<crate::ports::run_events::RunEvent>> {
+        use crate::ports::run_events::RunEvent;
+        use rusqlite::{TransactionBehavior, params};
+        if events.is_empty() {
+            return Ok(Vec::new());
+        }
+        let task_id = events[0].task_id;
+        anyhow::ensure!(
+            events.iter().all(|event| event.task_id == task_id),
+            "run event batch must belong to one task"
+        );
+        let mut connection = self.connection()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq),0) FROM run_events WHERE task_id=?1",
+            [task_id],
+            |row| row.get(0),
+        )?;
+        let mut out = Vec::with_capacity(events.len());
+        for event in events {
+            seq += 1;
+            let payload = event
+                .payload
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?;
+            tx.execute(
+                "INSERT INTO run_events(task_id,attempt_id,run_id,seq,kind,payload) \
+                 VALUES(?1,?2,?3,?4,?5,?6)",
+                params![
+                    event.task_id,
+                    event.attempt_id,
+                    event.run_id,
+                    seq,
+                    event.kind,
+                    payload
+                ],
+            )?;
+            out.push(RunEvent {
+                id: tx.last_insert_rowid(),
+                task_id: event.task_id,
+                attempt_id: event.attempt_id,
+                run_id: event.run_id.clone(),
+                seq,
+                kind: event.kind.clone(),
+                payload: event.payload.clone(),
+            });
+        }
+        // 每个任务保留最近 2000 条，避免 token 流无限增长。
+        tx.execute(
+            "DELETE FROM run_events WHERE task_id=?1 AND seq <= \
+             (SELECT seq FROM run_events WHERE task_id=?1 ORDER BY seq DESC LIMIT 1 OFFSET 2000)",
+            [task_id],
+        )?;
+        tx.commit()?;
+        Ok(out)
+    }
+
+    fn run_events_after(
+        &self,
+        task_id: i64,
+        after: i64,
+        limit: u32,
+    ) -> anyhow::Result<Vec<crate::ports::run_events::RunEvent>> {
+        anyhow::ensure!(
+            after >= 0 && (1..=1000).contains(&limit),
+            "invalid run event cursor or limit"
+        );
+        let connection = self.connection()?;
+        let mut query = connection.prepare(
+            "SELECT id,task_id,attempt_id,run_id,seq,kind,payload FROM run_events \
+             WHERE task_id=?1 AND seq>?2 ORDER BY seq LIMIT ?3",
+        )?;
+        Ok(query
+            .query_map(params![task_id, after, limit], |row| {
+                let payload: Option<String> = row.get("payload")?;
+                Ok(crate::ports::run_events::RunEvent {
+                    id: row.get("id")?,
+                    task_id: row.get("task_id")?,
+                    attempt_id: row.get("attempt_id")?,
+                    run_id: row.get("run_id")?,
+                    seq: row.get("seq")?,
+                    kind: row.get("kind")?,
+                    payload: payload
+                        .as_deref()
+                        .map(serde_json::from_str)
+                        .transpose()
+                        .map_err(|error| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                0,
+                                rusqlite::types::Type::Text,
+                                Box::new(error),
+                            )
+                        })?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn run_event_cursor(&self, task_id: i64) -> anyhow::Result<i64> {
+        Ok(self.connection()?.query_row(
+            "SELECT COALESCE(MAX(seq),0) FROM run_events WHERE task_id=?1",
+            [task_id],
+            |row| row.get(0),
+        )?)
     }
 }

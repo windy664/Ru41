@@ -154,6 +154,7 @@ impl AgentBackend for PiAgent {
             contracts: vec![RunContract::AnalysisV1],
             supports_resume: self.session,
             supports_access_modes: false,
+            access_modes: Vec::new(),
         }
     }
     fn run(

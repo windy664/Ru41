@@ -3,6 +3,17 @@ use anyhow::{Result, ensure};
 use serde::Serialize;
 use std::{collections::BTreeMap, future::Future, path::PathBuf, pin::Pin, sync::Arc};
 
+/// 底座自己声明的任务级访问选项（原生控制点，不做跨底座统一抽象）。
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
+pub struct AccessModeOption {
+    /// 稳定 id，前端用于回传/记忆。
+    pub id: String,
+    /// 人类可读标签。
+    pub label: String,
+    /// 原生控制点说明，如 `sandbox=read-only`。
+    pub native: String,
+}
+
 #[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
 pub struct BackendDescriptor {
     /// 稳定的路由键，与底座内部选用的模型无关。
@@ -17,6 +28,9 @@ pub struct BackendDescriptor {
     /// 不做跨底座统一抽象。当前 Codex 声明 sandbox，pi 尚未声明。
     #[serde(default)]
     pub supports_access_modes: bool,
+    /// 底座声明的原生访问选项；空数组表示不显示菜单。
+    #[serde(default)]
+    pub access_modes: Vec<AccessModeOption>,
 }
 
 pub struct AgentRequest {
@@ -24,6 +38,8 @@ pub struct AgentRequest {
     pub prompt: String,
     pub run_dir: PathBuf,
     pub contract: RunContract,
+    /// 任务级访问模式（后端原生 id，如 Codex 的 read_only/workspace_write/full_access）。
+    pub access_mode: Option<String>,
     /// 协作式取消：worker 在超时/取消/停机时置位，适配器收到后应走底座
     /// 原生的优雅终止（pi 的 abort 命令），而不是等 future 被 drop 后
     /// 由 kill_on_drop 直接 SIGKILL。None 时只能硬杀。

@@ -68,6 +68,15 @@ pub(super) fn openapi_spec() -> Value {
                     "responses": {"200": {"description": "任务", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Task"}}}},
                                   "404": {"description": "不存在"}, "401": {"description": "未认证"}}}
             },
+            "/tasks/{id}/stream": {
+                "get": {"summary": "按任务的运行事件流（run.delta / run.thinking / run.tool）",
+                    "parameters": [
+                        {"name":"id","in":"path","required":true,"schema":{"type":"integer","format":"int64"}},
+                        {"name":"after","in":"query","schema":{"type":"integer","format":"int64","minimum":0,"default":0}},
+                        {"name":"Last-Event-ID","in":"header","schema":{"type":"string","pattern":"^[0-9]+$"}}
+                    ],
+                    "responses": {"200":{"description":"text/event-stream；SSE id 是该任务的 seq，data 为 RunEvent JSON（含 payload）"},"404":{"description":"任务不存在"},"503":{"description":"运行流未配置"}}}
+            },
             "/tasks/{id}/cancel": {
                 "post": {"summary": "取消任务（重复取消安全）",
                     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer", "format": "int64"}}],

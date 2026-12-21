@@ -1,8 +1,9 @@
 # 流式思考 / 工具事件（设计决定，未实现）
 
-> 状态：设计稿。当前 `/api/v1/events` 只推进状态与引用，不携带 token/工具载荷。
+> 状态：**已实现 v1**。运行流写入 `run_events` 表，接口为
+> `GET /api/v1/tasks/{id}/stream?after=<seq>`；现有 `/events` 仍只推进状态。
 
-## 决定
+## 决定（已落地）
 
 **不**给现有 `DomainEvent` 加 `payload`。原因：
 
@@ -11,12 +12,13 @@
 2. `events` 是业务状态日志（task/interaction 状态），会被所有 SSE 客户端消费；
    把 token 级增量塞进去会放大表体积与重放成本。
 
-改为**按任务的运行流**：
+改为**按任务的运行流**（已实现）：
 
-- worker 侧已有 `ActivityStreamer` 在尾随底座 `events.jsonl`；扩展它把解析后的
-  运行事件写入独立的运行流（`run_events` 表或按 run 的环形记录）；
-- 新增 `GET /api/v1/tasks/{id}/stream?after=<seq>` SSE；
-- 现有 `/api/v1/events` 继续只推状态事件，不混入高频道数据。
+- `migrations/010_run_events.sql` / `migrations/postgres/008_run_events.sql` 新表；
+- `ActivityStreamer` 尾随底座 `events.jsonl`，把增量写入 `run_events`；
+- `GET /api/v1/tasks/{id}/stream?after=<seq>` SSE；
+- 每个 task 保留最近 2000 条，避免无限增长；
+- 现有 `/api/v1/events` 继续只推状态事件。
 
 ## 事件形状
 
@@ -26,7 +28,7 @@
 {"kind":"run.tool","task_id":123,"run_id":"run-123-4","seq":12,"payload":{"tool":"read","phase":"start","detail":{"path":"..."}}}
 ```
 
-- `run.thinking` **默认关闭**，由配置开关控制（思考内容可能含敏感上下文）。
+- `run.thinking` **默认关闭**；`RU41_STREAM_THINKING=1` 打开（思考内容可能含敏感上下文）。
 - `run.tool` 的 `phase` 为 `start|end`；`detail` 截断到合理长度。
 - 每个 run 保留最近 N 条（环形覆盖），避免 token 流无限增长。
 - `after` 使用运行流自己的 seq，不复用业务事件游标。

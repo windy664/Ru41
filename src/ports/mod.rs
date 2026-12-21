@@ -7,5 +7,6 @@ pub mod embedding;
 pub mod events;
 pub mod ingress;
 pub mod interaction;
+pub mod run_events;
 pub mod storage;
 pub mod vault;

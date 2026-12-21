@@ -17,6 +17,7 @@ impl AgentBackend for TestBackend {
             contracts: vec![RunContract::AnalysisV1],
             supports_resume: false,
             supports_access_modes: false,
+            access_modes: Vec::new(),
         }
     }
     fn run(
@@ -69,6 +70,7 @@ async fn two_backends_share_worker_but_never_take_each_others_tasks() {
         backends: Arc::new(registry),
         sanitizer: Arc::new(ru41::privacy::RandomSanitizer::default()),
         knowledge: None,
+        run_events: None,
         config: WorkerConfig {
             worker_id: "shared-worker".into(),
             runs_dir: dir.path().join("runs"),

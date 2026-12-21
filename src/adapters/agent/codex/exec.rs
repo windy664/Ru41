@@ -148,6 +148,7 @@ impl AgentBackend for CodexAgent {
             contracts: vec![RunContract::AnalysisV1],
             supports_resume: true,
             supports_access_modes: true,
+            access_modes: super::access_modes(),
         }
     }
     fn run(
@@ -194,8 +195,9 @@ impl CodexAgent {
         cmd.arg("--json").arg("--skip-git-repo-check");
         // WorkspaceWrite 模式下 agent 命令默认无网络：需联网时在 codex 配置
         // `[sandbox_workspace_write] network_access = true`。
-        match self.sandbox {
+        match self.sandbox.for_request(request.access_mode.as_deref()) {
             SandboxMode::Bypass => cmd.arg("--dangerously-bypass-approvals-and-sandbox"),
+            SandboxMode::ReadOnly => cmd.arg("--sandbox").arg("read-only"),
             SandboxMode::WorkspaceWrite => cmd.arg("--sandbox").arg("workspace-write"),
         };
         if caps.ignore_user_config {

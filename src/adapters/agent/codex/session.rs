@@ -25,6 +25,7 @@ impl AgentBackend for CodexSession {
             contracts: vec![RunContract::AnalysisV1],
             supports_resume: false,
             supports_access_modes: true,
+            access_modes: super::access_modes(),
         }
     }
     fn run(
@@ -108,8 +109,9 @@ impl CodexSession {
                     // 会话审批已转发宿主交互（approvalPolicy never + 交互通道），
                     // 沙箱按配置在 workspace-write（越权写/网络触发审批请求）与
                     // danger-full-access（历史行为）之间切换。
-                    let sandbox = match self.sandbox {
+                    let sandbox = match self.sandbox.for_request(request.access_mode.as_deref()) {
                         SandboxMode::Bypass => "danger-full-access",
+                        SandboxMode::ReadOnly => "read-only",
                         SandboxMode::WorkspaceWrite => "workspace-write",
                     };
                     send(&mut writer,json!({"id":2,"method":"thread/start","params":{"model":self.model,"cwd":request.run_dir,"approvalPolicy":"never","sandbox":sandbox,"ephemeral":true}})).await?;

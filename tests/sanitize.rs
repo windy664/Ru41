@@ -152,6 +152,7 @@ impl AgentBackend for CapturingAgent {
             contracts: vec![RunContract::AnalysisV1],
             supports_resume: false,
             supports_access_modes: false,
+            access_modes: Vec::new(),
         }
     }
     fn run(
@@ -189,6 +190,7 @@ async fn agent_sees_masked_prompt_and_store_keeps_restored_result() {
         backends: Arc::new(backends),
         sanitizer: Arc::new(RandomSanitizer::default()),
         knowledge: None,
+        run_events: None,
         config: WorkerConfig {
             worker_id: "test".into(),
             runs_dir: dir.path().join("runs"),

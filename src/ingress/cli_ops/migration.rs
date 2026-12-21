@@ -17,8 +17,8 @@ use std::{
 };
 
 const FORMAT_VERSION: u32 = 1;
-// 与 migrations/ 的最高版本一致（009 = 延后类失败的独立重投预算）。
-const DATABASE_SCHEMA_VERSION: i64 = 9;
+// 与 migrations/ 的最高版本一致（010 = 按任务的运行事件流）。
+const DATABASE_SCHEMA_VERSION: i64 = 10;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

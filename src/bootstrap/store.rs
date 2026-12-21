@@ -49,3 +49,32 @@ pub fn open_store((kind, db, pg_url): &StoreOptions) -> Result<Arc<dyn TaskStore
         other => anyhow::bail!("unknown store backend: {other}"),
     }
 }
+
+/// 打开运行事件流存储（与 TaskStore 共用同一数据库，独立连接）。
+///
+/// 单独开连接是为了让 `RunEventStore` 只存在于宿主侧，不进入插件 ABI。
+pub fn open_run_events(
+    options: &StoreOptions,
+) -> Result<Arc<dyn crate::ports::run_events::RunEventStore>> {
+    match options.0.as_str() {
+        "sqlite" => Ok(Arc::new(SqliteTaskStore::open(&options.1)?)),
+        "postgres" => {
+            #[cfg(not(feature = "postgres"))]
+            {
+                anyhow::bail!(
+                    "本二进制未编译 postgres feature；用 SQLite 或 --features postgres 重编"
+                );
+            }
+            #[cfg(feature = "postgres")]
+            {
+                let url = options.2.as_deref().context(
+                    "--store postgres requires --pg-url, RU41_PG_URL or store.url in config",
+                )?;
+                Ok(Arc::new(tokio::task::block_in_place(|| {
+                    crate::adapters::database::postgres::PostgresTaskStore::open(url)
+                })?))
+            }
+        }
+        other => anyhow::bail!("unknown store backend: {other}"),
+    }
+}

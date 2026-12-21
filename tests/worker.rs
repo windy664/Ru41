@@ -21,6 +21,7 @@ impl AgentBackend for FakeAgent {
             contracts: vec![ru41::domain::RunContract::AnalysisV1],
             supports_resume: false,
             supports_access_modes: false,
+            access_modes: Vec::new(),
         }
     }
     fn run(
@@ -46,10 +47,13 @@ fn worker(dir: &std::path::Path, delay: Duration, summary: &'static str) -> Work
 }
 
 fn worker_with(dir: &std::path::Path, agent: impl AgentBackend + 'static) -> Worker {
+    use ru41::ports::run_events::RunEventStore;
     let mut backends = BackendRegistry::default();
     backends.register(agent).unwrap();
+    let sqlite = Arc::new(SqliteTaskStore::open(&dir.join("state.db")).unwrap());
     Worker {
-        store: Arc::new(SqliteTaskStore::open(&dir.join("state.db")).unwrap()),
+        store: sqlite.clone() as Arc<dyn TaskStore>,
+        run_events: Some(sqlite as Arc<dyn RunEventStore>),
         backends: Arc::new(backends),
         sanitizer: Arc::new(ru41::privacy::RandomSanitizer::default()),
         knowledge: None,
@@ -75,6 +79,7 @@ impl AgentBackend for EventfulAgent {
             contracts: vec![RunContract::AnalysisV1],
             supports_resume: false,
             supports_access_modes: false,
+            access_modes: Vec::new(),
         }
     }
     fn run(
@@ -141,6 +146,22 @@ async fn agent_events_are_streamed_to_activity_chunks() {
             assert!(
                 !text.contains("turn.completed"),
                 "无关事件不应进展示行: {text}"
+            );
+            use ru41::ports::run_events::RunEventStore;
+            let stream = w
+                .run_events
+                .as_ref()
+                .unwrap()
+                .run_events_after(report.task_id, 0, 100)
+                .unwrap();
+            // 思考默认关闭；这里只验证正文/工具出口。
+            assert!(
+                stream.iter().any(|event| event.kind == "run.delta"),
+                "missing run.delta: {stream:?}"
+            );
+            assert!(
+                stream.iter().all(|event| event.kind != "run.thinking"),
+                "thinking should be off by default: {stream:?}"
             );
             return;
         }
@@ -243,6 +264,7 @@ impl AgentBackend for FailingAgent {
             contracts: vec![RunContract::AnalysisV1],
             supports_resume: false,
             supports_access_modes: false,
+            access_modes: Vec::new(),
         }
     }
     fn run(
@@ -268,6 +290,7 @@ fn failing_worker(
         backends: Arc::new(backends),
         sanitizer: Arc::new(NoopSanitizer),
         knowledge: None,
+        run_events: None,
         config: WorkerConfig {
             worker_id: "test".into(),
             runs_dir: dir.join("runs"),
@@ -380,6 +403,7 @@ async fn conversation_session_is_saved_and_resumed() {
                 contracts: vec![RunContract::AnalysisV1],
                 supports_resume: true,
                 supports_access_modes: false,
+                access_modes: Vec::new(),
             }
         }
         fn run(
@@ -430,6 +454,7 @@ async fn conversation_session_is_saved_and_resumed() {
         backends: Arc::new(backends),
         sanitizer: Arc::new(NoopSanitizer),
         knowledge: None,
+        run_events: None,
         config: WorkerConfig {
             worker_id: "test".into(),
             runs_dir: dir.path().join("runs"),
@@ -497,6 +522,7 @@ async fn conversation_resume_requires_matching_model() {
                 contracts: vec![RunContract::AnalysisV1],
                 supports_resume: true,
                 supports_access_modes: false,
+                access_modes: Vec::new(),
             }
         }
         fn run(
@@ -538,6 +564,7 @@ async fn conversation_resume_requires_matching_model() {
         backends: Arc::new(backends),
         sanitizer: Arc::new(NoopSanitizer),
         knowledge: None,
+        run_events: None,
         config: WorkerConfig {
             worker_id: "test".into(),
             runs_dir: dir.path().join("runs"),
@@ -623,6 +650,7 @@ impl AgentBackend for EchoAgent {
             contracts: vec![RunContract::AnalysisV1],
             supports_resume: false,
             supports_access_modes: false,
+            access_modes: Vec::new(),
         }
     }
     fn run(

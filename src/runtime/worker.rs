@@ -99,6 +99,8 @@ pub struct Worker {
     pub knowledge: Option<Arc<crate::app::knowledge::KnowledgeService>>,
     /// 静默来源（后台服务）：这些任务不推活动流（终态通知由 dispatcher 侧同样静默）。
     pub silent_sources: Vec<String>,
+    /// 按任务的运行事件流存储；None 时不提供 /tasks/{id}/stream。
+    pub run_events: Option<Arc<dyn crate::ports::run_events::RunEventStore>>,
     pub config: WorkerConfig,
 }
 
@@ -382,6 +384,12 @@ impl Worker {
             prompt,
             run_dir: run_dir.clone(),
             contract: claim.task.contract,
+            access_mode: self
+                .store
+                .document("task_access_mode", &claim.task.id.to_string())
+                .ok()
+                .flatten()
+                .and_then(|doc| doc.value["mode"].as_str().map(str::to_owned)),
             cancel: None,
         };
         // 活动流推送器：尾随底座的 events.jsonl，把执行过程实时写进 store，
@@ -392,7 +400,7 @@ impl Worker {
             &claim.task.request_key,
             &self.silent_sources,
         );
-        let stream_handle = if silent {
+        let stream_handle = if silent && self.run_events.is_none() {
             None
         } else {
             let streamer = crate::runtime::activity::ActivityStreamer {
@@ -403,6 +411,9 @@ impl Worker {
                 path: run_dir.join("events.jsonl"),
                 interval: Duration::from_secs(4),
                 max_chunks: 40,
+                activity_enabled: !silent,
+                run_events: self.run_events.clone(),
+                stream_thinking: std::env::var("RU41_STREAM_THINKING").as_deref() == Ok("1"),
             };
             Some(tokio::spawn(
                 async move { streamer.run(activity_stop_rx).await },

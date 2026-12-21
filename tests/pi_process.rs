@@ -26,6 +26,7 @@ fn request(dir: &Path) -> AgentRequest {
         run_dir: dir.into(),
         prompt: "测试 Unicode".into(),
         contract: RunContract::AnalysisV1,
+        access_mode: None,
         cancel: None,
     }
 }
@@ -184,6 +185,7 @@ printf '%s\n' '{"id":"ru41-prompt","type":"response","success":true}' '{"type":"
         backends: Arc::new(registry),
         sanitizer: Arc::new(NoopSanitizer),
         knowledge: None,
+        run_events: None,
         config: WorkerConfig {
             worker_id: "test".into(),
             runs_dir: dir.path().join("runs"),

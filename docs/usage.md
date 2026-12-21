@@ -481,6 +481,7 @@ curl -X POST -H "Authorization: Bearer $RU41_API_TOKEN" -H "Content-Type: applic
 | :--- | :--- | :--- |
 | 任务 | `GET /tasks` · `POST /tasks` · `GET /tasks/{id}` | 创建、列表与详情 |
 | 任务控制 | `POST /tasks/{id}/cancel` · `POST /tasks/{id}/retry` | 取消与重试 |
+| 运行流 | `GET /tasks/{id}/stream?after=<seq>` | 按任务 SSE：run.delta / run.thinking / run.tool |
 | 底座与运行 | `GET /backends` · `GET /runs` | 查询底座及运行记录 |
 | 交互 | `GET /interactions` · `POST /interactions/{id}/reply` | 查询与回复底座请求；审批记录带 `task_id` |
 | 待办 | `GET /todos` · `POST /todos` · `GET /todos/overview` | 列表、新建与总览 |
@@ -495,9 +496,10 @@ curl -X POST -H "Authorization: Bearer $RU41_API_TOKEN" -H "Content-Type: applic
 | 接口规范 | `GET /openapi.json` | OpenAPI 文档 |
 
 > **任务访问模式（access_mode）按底座原生能力声明**：`GET /backends` 的每个
-> 底座带 `supports_access_modes`。当前 Codex 为 `true`（sandbox 三种），pi 为
-> `false`（没有沙箱；后续用工具白名单声明）。前端只在 `true` 时显示菜单，
-> 不做跨底座统一的「计划/确认/自主/完全访问」四模式。审批仍走 Interaction。
+> 底座带 `supports_access_modes` 与 `access_modes` 列表。当前 Codex 声明
+> `read_only / workspace_write / full_access`（原生 sandbox），pi 为空。
+> `POST /tasks` 可带 `access_mode`；Codex 会映射到任务级 sandbox，pi 传未知
+> 模式返回 `400 unsupported_access_mode`。审批仍走 Interaction。
 
 [事件与游标 →](events.md) · [可靠消费者与恢复 →](event-consumers.md)
 

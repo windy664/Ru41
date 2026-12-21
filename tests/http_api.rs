@@ -5,6 +5,7 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use chrono::Datelike;
+use futures_util::StreamExt;
 use ru41::{
     adapters::{agent::codex::CodexAgent, database::sqlite::SqliteTaskStore},
     ingress::http::{ApiState, router},
@@ -148,6 +149,11 @@ async fn backends_and_openapi_are_served() {
         .find(|backend| backend["id"] == "codex")
         .unwrap();
     assert_eq!(codex["supports_access_modes"], true);
+    let modes = codex["access_modes"].as_array().unwrap();
+    assert_eq!(modes.len(), 3);
+    assert_eq!(modes[0]["id"], "read_only");
+    assert_eq!(modes[1]["id"], "workspace_write");
+    assert_eq!(modes[2]["id"], "full_access");
     let (status, body) = get(&router, "/api/v1/openapi.json").await;
     assert_eq!(status, StatusCode::OK);
     let spec: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -157,6 +163,7 @@ async fn backends_and_openapi_are_served() {
         "/tasks/{id}",
         "/tasks/{id}/cancel",
         "/tasks/{id}/retry",
+        "/tasks/{id}/stream",
         "/backends",
         "/runs",
         "/interactions",
@@ -523,4 +530,97 @@ async fn timetable_without_snapshot_is_503() {
     let (status, body) = get(&router, "/api/v1/timetable").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(body.contains("timetable_not_synced"), "{body}");
+}
+
+#[tokio::test]
+async fn task_run_stream_emits_events_and_resumes_after_cursor() {
+    use ru41::ports::run_events::{NewRunEvent, RunEventStore};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(SqliteTaskStore::open(&dir.path().join("state.db")).unwrap());
+    let task = store.enqueue("stream:1", "hello").unwrap().task;
+    store
+        .append_run_events(&[
+            NewRunEvent {
+                task_id: task.id,
+                attempt_id: Some(1),
+                run_id: "run-1-1".into(),
+                kind: "run.delta".into(),
+                payload: Some(serde_json::json!({"text":"你"})),
+            },
+            NewRunEvent {
+                task_id: task.id,
+                attempt_id: Some(1),
+                run_id: "run-1-1".into(),
+                kind: "run.delta".into(),
+                payload: Some(serde_json::json!({"text":"好"})),
+            },
+        ])
+        .unwrap();
+    let state = ApiState::new(
+        store.clone() as Arc<dyn TaskStore>,
+        Arc::new(BackendRegistry::default()),
+        "test-token-0123456789abcdef".into(),
+    )
+    .unwrap()
+    .with_run_events(Some(store.clone() as Arc<dyn RunEventStore>));
+    let router = router(state);
+
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/tasks/{}/stream?after=1", task.id))
+                .header(header::AUTHORIZATION, "Bearer test-token-0123456789abcdef")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut stream = response.into_body().into_data_stream();
+    let data = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let text = String::from_utf8(data.to_vec()).unwrap();
+    assert!(text.contains("event: run.delta"), "{text}");
+    assert!(text.contains("\"text\":\"好\""), "{text}");
+    assert!(text.contains("id: 2"), "{text}");
+}
+
+#[tokio::test]
+async fn task_run_stream_without_store_is_503() {
+    let (router, _store) = setup();
+    let (status, body) = get(&router, "/api/v1/tasks/1/stream").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("run_stream_unavailable"), "{body}");
+}
+
+#[tokio::test]
+async fn task_access_mode_is_validated_and_persisted() {
+    let (router, store) = setup();
+    let (status, body) = post_json(
+        &router,
+        "/api/v1/tasks",
+        r#"{"key":"mode:1","prompt":"x","backend":"codex","access_mode":"read_only"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let id = value["id"].as_i64().unwrap();
+    let mode = store
+        .document("task_access_mode", &id.to_string())
+        .unwrap()
+        .unwrap();
+    assert_eq!(mode.value["mode"], "read_only");
+
+    let (status, body) = post_json(
+        &router,
+        "/api/v1/tasks",
+        r#"{"key":"mode:2","prompt":"x","backend":"codex","access_mode":"auto"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("unsupported_access_mode"), "{body}");
 }

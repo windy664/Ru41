@@ -1,6 +1,7 @@
 mod calendar;
 mod consumers;
 mod events;
+mod stream;
 use events::events;
 mod knowledge;
 mod openapi;
@@ -39,6 +40,8 @@ pub struct ApiState {
     pub knowledge: Option<Arc<KnowledgeService>>,
     /// SQLite 路径：`/status` 用它判断是否有 worker 持有租约。
     pub db_path: Option<std::path::PathBuf>,
+    /// 按任务的运行事件流；None 时 `/tasks/{id}/stream` 返回 503。
+    pub run_events: Option<Arc<dyn crate::ports::run_events::RunEventStore>>,
     token: Arc<str>,
 }
 impl ApiState {
@@ -69,6 +72,7 @@ impl ApiState {
             todo_options: TodoOptions::default(),
             knowledge: None,
             db_path: None,
+            run_events: None,
             token: token.into(),
         })
     }
@@ -90,6 +94,15 @@ impl ApiState {
         self.db_path = Some(db_path);
         self
     }
+
+    /// 挂载运行事件流存储（`/tasks/{id}/stream`）。
+    pub fn with_run_events(
+        mut self,
+        run_events: Option<Arc<dyn crate::ports::run_events::RunEventStore>>,
+    ) -> Self {
+        self.run_events = run_events;
+        self
+    }
 }
 /// 构建 `/api/v1` 路由：任务 CRUD、底座、运行、交互回复、SSE、OpenAPI。
 /// 全部经 Bearer 认证；与 CLI/QQ 共用同一应用服务。
@@ -99,6 +112,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/v1/tasks/{id}", get(get_task))
         .route("/api/v1/tasks/{id}/cancel", post(cancel_task))
         .route("/api/v1/tasks/{id}/retry", post(retry_task))
+        .route("/api/v1/tasks/{id}/stream", get(stream::stream))
         .route("/api/v1/status", get(status))
         .route("/api/v1/backends", get(backends))
         .route("/api/v1/runs", get(runs))
@@ -231,6 +245,9 @@ struct CreateTask {
     /// 不写就用配置的默认底座（[agent].default_backend）。
     #[serde(default)]
     backend: Option<String>,
+    /// 底座原生访问模式 id（见 `/backends[].access_modes`）；不写用后端默认。
+    #[serde(default)]
+    access_mode: Option<String>,
 }
 #[derive(Serialize, schemars::JsonSchema)]
 struct TaskDto {
@@ -264,11 +281,36 @@ async fn create_task(
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid_input"));
     }
     let backend = input.backend.unwrap_or_else(|| s.default_backend.clone());
-    if s.backends.get(&backend).is_err() {
-        return Err(ApiError::new(StatusCode::BAD_REQUEST, "unknown_backend"));
+    let descriptor = s
+        .backends
+        .get(&backend)
+        .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "unknown_backend"))?
+        .descriptor();
+    if let Some(mode) = &input.access_mode
+        && !descriptor
+            .access_modes
+            .iter()
+            .any(|option| option.id == *mode)
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "unsupported_access_mode",
+        ));
     }
+    let store = s.store.clone();
+    let mode = input.access_mode.clone();
+    let (key, prompt) = (input.key, input.prompt);
     let result = blocking(move || {
-        TaskService::new(s.store).enqueue_for(&input.key, &input.prompt, &backend)
+        let result = TaskService::new(store.clone()).enqueue_for(&key, &prompt, &backend)?;
+        if let Some(mode) = mode {
+            store.put_document(
+                "task_access_mode",
+                &result.task.id.to_string(),
+                None,
+                &json!({"mode": mode}),
+            )?;
+        }
+        Ok(result)
     })
     .await?;
     Ok((
