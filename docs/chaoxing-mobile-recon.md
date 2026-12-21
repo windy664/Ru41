@@ -481,6 +481,7 @@ POST https://cxfirefly.com/api/chat/stop
 
 ## 6.5 工具与压测记录
 
+- `docs/chaoxing-ai-models.md`：**模型单独笔记**（可选模型、默认模型、token/s、冷启动、坑）。
 - `tools/chaoxing_firefly.py`：萤火虫最小客户端（登录、`/api/auth/me`、模型、技能、
   SSE 对话、压测）。凭证只从 `RU41_XXT_PHONE` / `RU41_XXT_PASSWORD` 读。
 - `tools/chaoxing_schedule_upload.py`：把 `.ru41/state.db` 的课表写进学习通日程；

@@ -1,5 +1,7 @@
 # 萤火虫（cxfirefly.com）模型 / 速率 / Agent 压测（2026-12-21）
 
+模型本身的单独笔记见 `docs/chaoxing-ai-models.md`；本文只放压测原始数据。
+
 对象：超星萤火虫 Web API `https://cxfirefly.com/api/*`（学习通升级版）。
 账号：本人学生账号；只发短提示，避免长上下文和长输出把测试变成额度消耗。
 网络：家用宽带（非校园网），单机 Python `requests`。
