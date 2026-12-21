@@ -151,6 +151,7 @@ impl AgentBackend for CapturingAgent {
             model: None,
             contracts: vec![RunContract::AnalysisV1],
             supports_resume: false,
+            supports_access_modes: false,
         }
     }
     fn run(

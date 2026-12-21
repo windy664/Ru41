@@ -139,6 +139,15 @@ async fn backends_and_openapi_are_served() {
     let (status, body) = get(&router, "/api/v1/backends").await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("codex"));
+    assert!(body.contains("supports_access_modes"));
+    let backends: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let codex = backends
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|backend| backend["id"] == "codex")
+        .unwrap();
+    assert_eq!(codex["supports_access_modes"], true);
     let (status, body) = get(&router, "/api/v1/openapi.json").await;
     assert_eq!(status, StatusCode::OK);
     let spec: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -153,6 +162,9 @@ async fn backends_and_openapi_are_served() {
         "/interactions",
         "/interactions/{id}/reply",
         "/events",
+        "/events/cursor",
+        "/status",
+        "/timetable",
         "/openapi.json",
     ] {
         assert!(spec["paths"][path].is_object(), "missing path {path}");

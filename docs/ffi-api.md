@@ -263,13 +263,14 @@ resp = NULL;
 | `tasks.retry` | `POST /api/v1/tasks/{id}/retry` | `TaskDto` |
 | `interactions.list` | `GET /api/v1/interactions` | `Document[]` |
 | `interactions.reply` | `POST /api/v1/interactions/{id}/reply` | `{}`（HTTP 实现时统一返回空对象，避免空体） |
-| `meta.status` | 无 | `{ "abi_version": 2, "db_path": "...", "todo_offset_minutes": 480, "default_backend": "pi", "worker_active": false }` |
+| `meta.status` | 无 | `{ "abi_version": 2, "db_path": "...", "todo_offset_minutes": 480, "default_backend": "pi", "worker_active": false, "task_running": false }` |
 
 > `tasks.*` 只读写数据库，不执行任务；执行仍由 `ru41 worker` 或远端服务负责。
 > 没有 worker 时任务会停在 `queued`，这是预期行为。
 >
-> `meta.status.worker_active` 的判定：存在 `status='running'` 且 `lease_until > now`
-> 的任务（即当前有活 worker 持有租约）。FFI 不启动 worker，只如实反映共享库的状态；
+> `meta.status.task_running`（兼容字段 `worker_active`）的判定：存在
+> `status='running'` 且 `lease_until > now` 的任务（即当前有任务在跑）。
+> 它**不**代表执行器进程是否存活；空闲时为 false。FFI 不启动 worker，只如实反映共享库的状态；
 > 同一进程内没有 worker 时它表示「另一个进程的 worker 正在跑」。
 
 字段命名、类型、枚举值与 HTTP 完全一致；两者都走同一套 `serde` DTO。

@@ -147,6 +147,7 @@ impl AgentBackend for CodexAgent {
             model: self.model.clone(),
             contracts: vec![RunContract::AnalysisV1],
             supports_resume: true,
+            supports_access_modes: true,
         }
     }
     fn run(

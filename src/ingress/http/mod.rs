@@ -341,7 +341,9 @@ async fn status(State(s): State<ApiState>) -> Result<Json<Value>, ApiError> {
         .map(|path| worker_active(path, crate::util::now()))
         .unwrap_or(false);
     Ok(Json(json!({
+        // worker_active 保留兼容；它实际表示「当前有任务在跑」，不是执行器存活。
         "worker_active": worker_active,
+        "task_running": worker_active,
         "event_cursor": cursor,
         "store": if s.db_path.is_some() { "sqlite" } else { "unknown" },
     })))

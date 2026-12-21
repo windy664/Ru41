@@ -16,6 +16,7 @@ impl AgentBackend for TestBackend {
             model: Some("test-model".into()),
             contracts: vec![RunContract::AnalysisV1],
             supports_resume: false,
+            supports_access_modes: false,
         }
     }
     fn run(

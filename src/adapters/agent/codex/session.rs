@@ -24,6 +24,7 @@ impl AgentBackend for CodexSession {
             model: self.model.clone(),
             contracts: vec![RunContract::AnalysisV1],
             supports_resume: false,
+            supports_access_modes: true,
         }
     }
     fn run(

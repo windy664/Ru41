@@ -490,14 +490,14 @@ curl -X POST -H "Authorization: Bearer $RU41_API_TOKEN" -H "Content-Type: applic
 | 知识库 | `GET /knowledge/search?q=...` | 语义检索（未配置返回 503） |
 | 事件流 | `GET /events` · `GET /events/cursor` | 可续传 SSE；缺省从最新开始，`after=0` 才回放 |
 | 课表 | `GET /timetable?date=&days=` | 缓存课表（某天/连续 N 天） |
-| 状态 | `GET /status` | worker_active + 当前事件游标 |
+| 状态 | `GET /status` | `task_running`（兼容 `worker_active`）+ 当前事件游标 |
 | 消费者 | `GET /consumers/{name}` · `POST /consumers/{name}/retry` | 消费状态与重试 |
 | 接口规范 | `GET /openapi.json` | OpenAPI 文档 |
 
-> **任务访问模式（access_mode）暂不支持**：Pi/Codex 适配器目前没有「按任务切换
-> 权限/沙箱」的契约，审批仍通过 Interaction 通道逐次询问。前端不要暴露
-> 「计划 / 变更前确认 / 自主 / 完全访问」四模式 UI，否则只是装饰；
-> 需要时先补 `AgentRequest` 与适配器的能力声明。
+> **任务访问模式（access_mode）按底座原生能力声明**：`GET /backends` 的每个
+> 底座带 `supports_access_modes`。当前 Codex 为 `true`（sandbox 三种），pi 为
+> `false`（没有沙箱；后续用工具白名单声明）。前端只在 `true` 时显示菜单，
+> 不做跨底座统一的「计划/确认/自主/完全访问」四模式。审批仍走 Interaction。
 
 [事件与游标 →](events.md) · [可靠消费者与恢复 →](event-consumers.md)
 

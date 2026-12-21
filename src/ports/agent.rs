@@ -11,6 +11,12 @@ pub struct BackendDescriptor {
     pub contracts: Vec<RunContract>,
     /// 仅声明适配器支持的能力，不代表底层提供方的全部能力。
     pub supports_resume: bool,
+    /// 是否声明了按任务切换的权限/沙箱控制点。
+    ///
+    /// `true` 时前端才显示权限菜单；具体控制点由底座原生能力决定，
+    /// 不做跨底座统一抽象。当前 Codex 声明 sandbox，pi 尚未声明。
+    #[serde(default)]
+    pub supports_access_modes: bool,
 }
 
 pub struct AgentRequest {

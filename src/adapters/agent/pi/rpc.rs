@@ -153,6 +153,7 @@ impl AgentBackend for PiAgent {
             model: self.model.clone(),
             contracts: vec![RunContract::AnalysisV1],
             supports_resume: self.session,
+            supports_access_modes: false,
         }
     }
     fn run(

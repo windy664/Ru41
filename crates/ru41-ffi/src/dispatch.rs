@@ -199,12 +199,14 @@ fn todo_limit(raw: Option<usize>) -> usize {
 }
 
 fn meta_status(state: &HandleState, _: EmptyParams) -> Result<Value, FfiError> {
+    let running = worker_active(&state.db_path, state.ru41.now());
     Ok(json!({
         "abi_version": crate::ABI_VERSION,
         "db_path": state.db_path.display().to_string(),
         "todo_offset_minutes": state.todo_offset_minutes,
         "default_backend": state.default_backend,
-        "worker_active": worker_active(&state.db_path, state.ru41.now()),
+        "worker_active": running,
+        "task_running": running,
     }))
 }
 

@@ -20,6 +20,7 @@ impl AgentBackend for FakeAgent {
             model: None,
             contracts: vec![ru41::domain::RunContract::AnalysisV1],
             supports_resume: false,
+            supports_access_modes: false,
         }
     }
     fn run(
@@ -73,6 +74,7 @@ impl AgentBackend for EventfulAgent {
             model: None,
             contracts: vec![RunContract::AnalysisV1],
             supports_resume: false,
+            supports_access_modes: false,
         }
     }
     fn run(
@@ -240,6 +242,7 @@ impl AgentBackend for FailingAgent {
             model: None,
             contracts: vec![RunContract::AnalysisV1],
             supports_resume: false,
+            supports_access_modes: false,
         }
     }
     fn run(
@@ -376,6 +379,7 @@ async fn conversation_session_is_saved_and_resumed() {
                 model: self.model.clone(),
                 contracts: vec![RunContract::AnalysisV1],
                 supports_resume: true,
+                supports_access_modes: false,
             }
         }
         fn run(
@@ -492,6 +496,7 @@ async fn conversation_resume_requires_matching_model() {
                 model: Some("glm-4.6".into()),
                 contracts: vec![RunContract::AnalysisV1],
                 supports_resume: true,
+                supports_access_modes: false,
             }
         }
         fn run(
@@ -617,6 +622,7 @@ impl AgentBackend for EchoAgent {
             model: None,
             contracts: vec![RunContract::AnalysisV1],
             supports_resume: false,
+            supports_access_modes: false,
         }
     }
     fn run(
