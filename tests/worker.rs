@@ -839,3 +839,53 @@ async fn deferred_failures_notify_only_once() {
         .count();
     assert_eq!(deferred_notices, 1, "延后类只该提醒一次，不能变成噪音");
 }
+
+struct ModeAgent(Arc<std::sync::Mutex<Option<String>>>);
+impl AgentBackend for ModeAgent {
+    fn descriptor(&self) -> BackendDescriptor {
+        BackendDescriptor {
+            id: "codex".into(),
+            model: None,
+            contracts: vec![RunContract::AnalysisV1],
+            supports_resume: false,
+            supports_access_modes: true,
+            access_modes: ru41::adapters::agent::codex::access_modes(),
+        }
+    }
+    fn run(
+        &self,
+        request: AgentRequest,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<AgentOutput>> + Send + '_>> {
+        *self.0.lock().unwrap() = request.access_mode;
+        Box::pin(async move {
+            Ok(AgentOutput {
+                result: AgentResult {
+                    summary: "done".into(),
+                    ..Default::default()
+                },
+                session_id: None,
+                usage: None,
+                model: None,
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn worker_passes_task_access_mode_to_backend() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(None));
+    let mut w = worker_with(dir.path(), ModeAgent(seen.clone()));
+    let task = w.store.enqueue("mode", "hello").unwrap().task;
+    w.store
+        .put_document(
+            "task_access_mode",
+            &task.id.to_string(),
+            None,
+            &serde_json::json!({"mode":"read_only"}),
+        )
+        .unwrap();
+    let (_sender, receiver) = watch::channel(false);
+    w.run_once(receiver).await.unwrap().unwrap();
+    assert_eq!(seen.lock().unwrap().as_deref(), Some("read_only"));
+}
