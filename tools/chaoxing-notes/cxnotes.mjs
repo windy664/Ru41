@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { connect, createNote, updateNote } from './lib.mjs';
-import { encryptText, decryptText, isEncrypted, opaqueTitle } from './enc.mjs';
+import { encryptText, decryptText, isEncrypted, opaqueTitle, encodeName, decodeName, isEncodedName } from './enc.mjs';
 
 const argv = process.argv.slice(2);
 const flags = {};
@@ -44,6 +44,16 @@ function decodeEntities(s) {
     .replace(/&#39;/g, "'")
     .replace(/&nbsp;/g, ' ')
     .replace(/&amp;/g, '&');
+}
+
+/** 乱码模式下把文件名/标题还原；不认识的保持原样。 */
+function maybeDecode(s) {
+  if (!isEncodedName(s)) return s;
+  try {
+    return decodeName(s);
+  } catch {
+    return s;
+  }
 }
 
 function loadState() {
@@ -157,11 +167,12 @@ async function main() {
     const dir = pos[1];
     if (!dir || !fs.existsSync(dir)) die('用法: push <dir> [--name 根文件夹名] [--state state.json]');
     const rootName = flags.name || path.basename(path.resolve(dir));
+    const display = (s) => (flags.moji ? encodeName(s) : s);
     const state = loadState();
-    const rootCid = await ensureFolder(rootName, 'root', { state, rel: rootName });
+    const rootCid = await ensureFolder(display(rootName), 'root', { state, rel: rootName });
     state.folders[rootName] = rootCid;
     saveState(state);
-    console.log('根文件夹:', rootName, rootCid);
+    console.log('根文件夹:', rootName, '->', display(rootName), rootCid);
 
     const files = walk(dir).sort();
     // 先建目录树（父目录先于子目录）
@@ -177,7 +188,7 @@ async function main() {
           parent = state.folders[rel];
           continue;
         }
-        parent = await ensureFolder(parts[i], parent, { state, rel });
+        parent = await ensureFolder(display(parts[i]), parent, { state, rel });
         saveState(state);
         console.log('目录:', rel, parent);
         await sleep(200);
@@ -193,7 +204,8 @@ async function main() {
       const body = stripFrontmatter(fs.readFileSync(f, 'utf8')).slice(0, 120000);
       const hash = crypto.createHash('sha1').update(body).digest('hex');
       let title = sanitizeTitle(path.basename(f, '.md'));
-      if (flags.opaque) title = opaqueTitle(title);
+      if (flags.moji) title = encodeName(title.slice(0, 40));
+      else if (flags.opaque) title = opaqueTitle(title);
       let payload = body;
       const encMode = flags.encrypt ? (flags.cjk ? 'cjk' : 'gcm') : false;
       if (encMode) {
@@ -254,14 +266,14 @@ async function main() {
         const d = await apiGet(`/pc/note_note/getNoteDetail?cid=${n.cid}&needCoopResource=0`);
         const note = d.msg?.note;
         if (!note) continue;
-        const name = sanitizeTitle(note.title) + '.md';
+        const name = sanitizeTitle(maybeDecode(note.title)) + '.md';
         const raw = note.content || '';
         fs.writeFileSync(path.join(dir, name), isEncrypted(raw) ? decryptText(raw) : decodeEntities(raw));
         console.log('saved', path.join(dir, name));
         await sleep(120);
       }
       for (const f of await listFolders(folderCid)) {
-        const sub = path.join(dir, sanitizeTitle(f.name));
+        const sub = path.join(dir, sanitizeTitle(maybeDecode(f.name)));
         fs.mkdirSync(sub, { recursive: true });
         await rec(f.cid, sub);
       }

@@ -138,6 +138,8 @@ https://pan-yz.cldisk.com/v2/external/resourceDetail.html
 - 实测：Markdown → 加密 → 上传 → 读回 → 解密，除 frontmatter 外**逐字节一致**；
   4KB 笔记在乱码模式下 3/3 往返成功；
 - 平台侧 `content` 只有密文/乱码；标题可用 `--opaque` 换成 HMAC 哈希；
+- `--moji` 让**文件夹名和标题**也变成乱码：确定性 nonce（HMAC 派生）+ AES-GCM + GBK 映射，
+  同一明文稳定得到同一串，`pull` 自动还原；实测目录/标题/正文三层都是乱码且可逆；
 - 只保护正文，标题/文件夹名/时间戳仍是元数据。
 
 ### 乱码模式的两个坑（已踩）

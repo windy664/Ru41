@@ -59,6 +59,7 @@ node cxnotes.mjs --cookies cookies.json ls                    # 根目录（会�
 node cxnotes.mjs --cookies cookies.json tree --depth 3
 node cxnotes.mjs --cookies cookies.json push ~/notes/math --name 数学
 node cxnotes.mjs --cookies cookies.json push ~/notes/math --name 数学 --encrypt --opaque
+node cxnotes.mjs --cookies cookies.json push ~/notes/math --name 数学 --encrypt --cjk --moji
 node cxnotes.mjs --cookies cookies.json pull <文件夹cid> --out ./export
 node cxnotes.mjs --cookies cookies.json note <笔记cid>
 node cxnotes.mjs --cookies cookies.json share <笔记cid>
@@ -80,6 +81,9 @@ node cxnotes.mjs --cookies cookies.json rm-folder <cid...>
   仍是同一套 AES-256-GCM，只是多一层编码，**不增加安全性**；`note/pull` 会自动识别并解密。
   注意：GBK 字符集里有私有区字符，个别客户端可能显示成方框；4KB 笔记实测 3/3 可往返。
   （旧的「字节 → U+4E00」生僻字方案已弃用：生僻字会被编辑器规范化，>2KB 会损坏。）
+- `--moji`：**文件夹名和笔记标题也乱码**——用 HMAC 派生 nonce 做确定性 AES-GCM，再按 GBK
+  映射成乱码（前缀 `锟名`）。同一明文永远得到同一串（push 幂等/复用文件夹），`pull` 会自动
+  还原成中文目录名/文件名；标题编码前截到 40 字符，避免超长。
 - 加密后单篇上限受笔记 400KB 限制，当前限制在 ~300KB 密文，超出会跳过；
 - 已验证：明文 → 加密上传 → 读回解密，除 frontmatter 外**逐字节一致**；
 - 只保护正文；标题/文件夹/时间戳是平台可见的元数据。

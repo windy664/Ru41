@@ -122,6 +122,65 @@ export function isEncrypted(blob) {
   return flat.startsWith(MAGIC) || flat.startsWith(MAGIC_MOJI);
 }
 
+// ── 文件名 / 标题的确定性乱码（同一明文永远得到同一乱码，便于幂等） ──
+const MAGIC_NAME = '锟名';
+
+function nameNonce(plain, key) {
+  return crypto.createHmac('sha256', key).update('ru41-name:' + plain).digest().subarray(0, 12);
+}
+
+function gbkEncodePayload(payload, magic) {
+  const { arr } = gbk();
+  const N = arr.length;
+  const pad = (3 - (payload.length % 3)) % 3;
+  const b = Buffer.concat([payload, Buffer.alloc(pad)]);
+  let s = magic + String(pad);
+  for (let i = 0; i < b.length; i += 3) {
+    const v = b[i] * 65536 + b[i + 1] * 256 + b[i + 2];
+    s += arr[v % N] + arr[Math.floor(v / N)];
+  }
+  return s;
+}
+
+function gbkDecodePayload(str, magic) {
+  const { arr, map } = gbk();
+  const N = arr.length;
+  const s = str.replace(/\s+/g, '');
+  if (!s.startsWith(magic)) throw new Error('不是合法的乱码密文');
+  const pad = Number(s[magic.length]);
+  const body = s.slice(magic.length + 1);
+  const out = [];
+  for (let i = 0; i < body.length; i += 2) {
+    const a = map.get(body[i]);
+    const c = map.get(body[i + 1]);
+    if (a === undefined || c === undefined) throw new Error('乱码密文里有未知字符');
+    const v = a + c * N;
+    out.push((v >> 16) & 255, (v >> 8) & 255, v & 255);
+  }
+  let buf = Buffer.from(out);
+  if (pad) buf = buf.subarray(0, buf.length - pad);
+  return buf;
+}
+
+/** 文件夹名/标题：确定性加密 + GBK 乱码，同一明文稳定得到同一串。 */
+export function encodeName(plain, key = loadKey()) {
+  const nonce = nameNonce(plain, key);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);
+  const ct = Buffer.concat([cipher.update(String(plain), 'utf8'), cipher.final()]);
+  return gbkEncodePayload(Buffer.concat([nonce, cipher.getAuthTag(), ct]), MAGIC_NAME);
+}
+
+export function isEncodedName(s) {
+  return String(s).replace(/\s+/g, '').startsWith(MAGIC_NAME);
+}
+
+export function decodeName(str, key = loadKey()) {
+  const buf = gbkDecodePayload(str, MAGIC_NAME);
+  const d = crypto.createDecipheriv('aes-256-gcm', key, buf.subarray(0, 12));
+  d.setAuthTag(buf.subarray(12, 28));
+  return Buffer.concat([d.update(buf.subarray(28)), d.final()]).toString('utf8');
+}
+
 /** 标题脱敏：HMAC(key, 明文标题) 前 16 个 hex，稳定且不泄露标题。 */
 export function opaqueTitle(title, key = loadKey()) {
   return 'n-' + crypto.createHmac('sha256', key).update(title).digest('hex').slice(0, 16);
