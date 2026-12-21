@@ -494,6 +494,11 @@ curl -X POST -H "Authorization: Bearer $RU41_API_TOKEN" -H "Content-Type: applic
 | 消费者 | `GET /consumers/{name}` · `POST /consumers/{name}/retry` | 消费状态与重试 |
 | 接口规范 | `GET /openapi.json` | OpenAPI 文档 |
 
+> **任务访问模式（access_mode）暂不支持**：Pi/Codex 适配器目前没有「按任务切换
+> 权限/沙箱」的契约，审批仍通过 Interaction 通道逐次询问。前端不要暴露
+> 「计划 / 变更前确认 / 自主 / 完全访问」四模式 UI，否则只是装饰；
+> 需要时先补 `AgentRequest` 与适配器的能力声明。
+
 [事件与游标 →](events.md) · [可靠消费者与恢复 →](event-consumers.md)
 
 ## 文档导航
