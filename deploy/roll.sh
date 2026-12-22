@@ -133,6 +133,12 @@ for name in "${NAMES[@]}"; do
   ENTRYPOINT="$(jq -r '.[0].Config.Entrypoint // empty | if type == "array" then .[0] else . end' "$BACKUP/$name.json")"
   mapfile -t CMD < <(jq -r '.[0].Config.Cmd[]?' "$BACKUP/$name.json")
 
+  # 流式思考默认关闭；worker 容器统一打开（前端有折叠块，不打扰）。
+  if printf '%s\n' "${CMD[@]}" | grep -qx "worker" \
+     && ! printf '%s\n' "${ARGS[@]}" | grep -q '^RU41_STREAM_THINKING='; then
+    ARGS+=(--env "RU41_STREAM_THINKING=1")
+  fi
+
   # 技能包挂载：宿主目录盖住镜像里的 /usr/share/ru41/plugins，
   # 这样改技能包也能热更（只 scp 技能目录，不用重建镜像）。
   # 宿主目录首次由镜像内容初始化（docker cp 镜像里的 /usr/share/ru41/plugins/.）。

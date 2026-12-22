@@ -28,7 +28,8 @@
 {"kind":"run.tool","task_id":123,"run_id":"run-123-4","seq":12,"payload":{"tool":"read","phase":"start","detail":{"path":"..."}}}
 ```
 
-- `run.thinking` **默认关闭**；`RU41_STREAM_THINKING=1` 打开（思考内容可能含敏感上下文）。
+- `run.thinking` **默认关闭**；worker 容器由 `deploy/roll.sh` 自动注入
+  `RU41_STREAM_THINKING=1`（本地手动启动需自己设）。思考内容可能含敏感上下文。
 - `run.tool` 的 `phase` 为 `start|end`；`detail` 截断到合理长度。
 - 每个 run 保留最近 N 条（环形覆盖），避免 token 流无限增长。
 - `after` 使用运行流自己的 seq，不复用业务事件游标。

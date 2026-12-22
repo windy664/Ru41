@@ -108,6 +108,7 @@ async fn main() -> Result<()> {
                     .unwrap_or_else(|| "127.0.0.1:4141".into());
                 let listen: std::net::SocketAddr =
                     listen.parse().context("invalid api listen address")?;
+                let run_events = open_run_events_logged(&store_config).await;
                 let state = ru41::ingress::http::ApiState::with_default_backend(
                     open_store(&store_config)?,
                     Arc::new(registry(&config.agent, AgentOverrides::default())?),
@@ -117,7 +118,7 @@ async fn main() -> Result<()> {
                 .with_todo_options(config.todo.options()?)
                 .with_knowledge(knowledge_service(&config).ok().flatten())
                 .with_db_path(store_config.1.clone())
-                .with_run_events(open_run_events(&store_config).ok());
+                .with_run_events(run_events);
                 let listener = tokio::net::TcpListener::bind(listen).await?;
                 let mut shutdown = shutdown_channel()?;
                 axum::serve(listener, ru41::ingress::http::router(state))
@@ -171,6 +172,7 @@ async fn main() -> Result<()> {
             } else {
                 Arc::new(NoopSanitizer)
             };
+            let run_events = open_run_events_logged(&store_config).await;
             let mut worker = Worker {
                 store: open_store(&store_config)?,
                 backends: Arc::new(backends),
@@ -181,7 +183,7 @@ async fn main() -> Result<()> {
                     None
                 }),
                 silent_sources: config.notify.silent_sources.clone().unwrap_or_default(),
-                run_events: open_run_events(&store_config).ok(),
+                run_events,
                 config: WorkerConfig {
                     worker_id: format!("worker-{}", std::process::id()),
                     runs_dir: runs_dir
@@ -798,6 +800,27 @@ async fn run_todo_remind_loop(
 }
 
 /// SIGINT/SIGTERM 触发的优雅关闭信号。
+async fn open_run_events_logged(
+    options: &ru41::bootstrap::store::StoreOptions,
+) -> Option<std::sync::Arc<dyn ru41::ports::run_events::RunEventStore>> {
+    let mut last_error = None;
+    for attempt in 1..=5 {
+        match open_run_events(options) {
+            Ok(store) => return Some(store),
+            Err(error) => {
+                eprintln!("[stream] open_run_events failed (attempt {attempt}/5): {error:#}");
+                last_error = Some(error);
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    }
+    eprintln!(
+        "[stream] run_events disabled; /tasks/{{id}}/stream will be 503: {:#}",
+        last_error.expect("at least one attempt")
+    );
+    None
+}
+
 fn shutdown_channel() -> Result<watch::Receiver<bool>> {
     let (shutdown, receiver) = watch::channel(false);
     tokio::spawn(async move {

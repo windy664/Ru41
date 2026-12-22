@@ -149,6 +149,10 @@ ssh <server> 'RU41_IMAGE=ghcr.io/windy664/ru41:latest bash ~/ru41-roll.sh \
   && bash ~/roll-set-env.sh <容器名> <参考容器名> <KEY...>'
 ```
 
+> **流式思考**：`roll.sh` 给 CMD 为 `worker` 的容器自动注入
+> `RU41_STREAM_THINKING=1`，让 `/tasks/{id}/stream` 带 `run.thinking`；
+> 其他容器不注入。
+>
 > **端口映射**：`roll.sh` 从 `HostConfig.PortBindings` 逐条恢复 `--publish`，
 > 重建后不会丢 `-p 4141:4141`；`PublishAllPorts` 也会恢复 `--publish-all`。
 > 2026-12-21 曾因脚本没处理 PortBindings，重建后 API 端口丢失。

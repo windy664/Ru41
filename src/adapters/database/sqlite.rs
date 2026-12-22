@@ -17,7 +17,7 @@ fn is_sqlite_busy(err: &anyhow::Error) -> bool {
     matches!(
         err.downcast_ref::<rusqlite::Error>(),
         Some(rusqlite::Error::SqliteFailure(failure, _))
-            if failure.code == ErrorCode::DatabaseBusy
+            if matches!(failure.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
     )
 }
 
