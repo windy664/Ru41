@@ -235,7 +235,25 @@ fn stream_events(event: &Value) -> Vec<StreamEvent> {
             }
         }
         Some("message_update") => {
-            if let Some(text) = message_update_text(event) {
+            // pi 的真实形态：assistantMessageEvent = {type:"text_delta"|"thinking_delta", delta}
+            if let Some(assistant) = event.get("assistantMessageEvent") {
+                let delta = assistant.get("delta").and_then(Value::as_str);
+                match (assistant.get("type").and_then(Value::as_str), delta) {
+                    (Some("text_delta"), Some(text)) if !text.is_empty() => {
+                        out.push(StreamEvent {
+                            kind: "run.delta",
+                            payload: json!({ "text": text }),
+                        });
+                    }
+                    (Some("thinking_delta"), Some(text)) if !text.is_empty() => {
+                        out.push(StreamEvent {
+                            kind: "run.thinking",
+                            payload: json!({ "text": text }),
+                        });
+                    }
+                    _ => {}
+                }
+            } else if let Some(text) = message_update_text(event) {
                 out.push(StreamEvent {
                     kind: "run.delta",
                     payload: json!({ "text": text }),
@@ -651,5 +669,19 @@ mod run_stream_tests {
         let delta = json!({"type":"message_update","delta":"hi"});
         assert_eq!(stream_events(&delta)[0].kind, "run.delta");
         assert_eq!(stream_events(&delta)[0].payload["text"], "hi");
+    }
+
+    #[test]
+    fn pi_real_assistant_message_event_is_mapped() {
+        let text = json!({
+            "type":"message_update",
+            "assistantMessageEvent":{"type":"text_delta","delta":"你"}
+        });
+        assert_eq!(stream_events(&text)[0].kind, "run.delta");
+        let thinking = json!({
+            "type":"message_update",
+            "assistantMessageEvent":{"type":"thinking_delta","delta":"想"}
+        });
+        assert_eq!(stream_events(&thinking)[0].kind, "run.thinking");
     }
 }
