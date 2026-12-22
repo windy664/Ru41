@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 
 const MAGIC = 'RU41ENC1:';
 const MAGIC_MOJI = '锟斤'; // 真·乱码模式：密文按 GBK 双字节字符编码（看起来像「浣犲ソ/鏁板」）
@@ -51,7 +52,7 @@ function encodeMojibake(buf) {
 function decodeMojibake(str) {
   const { arr, map } = gbk();
   const N = arr.length;
-  const s = str.replace(/\s+/g, '');
+  const s = str.replace(/[\r\n\t]/g, '');
   if (!s.startsWith(MAGIC_MOJI)) throw new Error('不是合法的乱码密文');
   const pad = Number(s[2]);
   const body = s.slice(3);
@@ -87,10 +88,17 @@ export function loadKey({ create = true } = {}) {
   }
 }
 
-export function encryptText(plain, key = loadKey(), { cjk = false } = {}) {
+export function encryptText(plain, key = loadKey(), { cjk = false, gzip = false } = {}) {
   const nonce = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);
-  const ct = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  let data = Buffer.from(String(plain), 'utf8');
+  let flag = 0;
+  if (gzip) {
+    data = zlib.gzipSync(data);
+    flag = 1;
+  }
+  const body = Buffer.concat([Buffer.from([flag]), data]);
+  const ct = Buffer.concat([cipher.update(body), cipher.final()]);
   const tag = cipher.getAuthTag();
   const payload = Buffer.concat([nonce, tag, ct]);
   if (cjk) return encodeMojibake(payload);
@@ -102,10 +110,10 @@ export function encryptText(plain, key = loadKey(), { cjk = false } = {}) {
 export function decryptText(blob, key = loadKey()) {
   const s = String(blob);
   let buf;
-  if (s.replace(/\s+/g, '').startsWith(MAGIC_MOJI)) {
+  if (s.replace(/[\r\n\t]/g, '').startsWith(MAGIC_MOJI)) {
     buf = decodeMojibake(s);
   } else {
-    const flat = s.replace(/\s+/g, '');
+    const flat = s.replace(/[\r\n\t]/g, '');
     if (!flat.startsWith(MAGIC)) throw new Error('不是 ru41 加密笔记');
     buf = Buffer.from(flat.slice(MAGIC.length), 'base64url');
   }
@@ -114,11 +122,17 @@ export function decryptText(blob, key = loadKey()) {
   const ct = buf.subarray(28);
   const d = crypto.createDecipheriv('aes-256-gcm', key, nonce);
   d.setAuthTag(tag);
-  return Buffer.concat([d.update(ct), d.final()]).toString('utf8');
+  const plainBuf = Buffer.concat([d.update(ct), d.final()]);
+  if (plainBuf.length && plainBuf[0] <= 1) {
+    const flag = plainBuf[0];
+    const rest = plainBuf.subarray(1);
+    return (flag === 1 ? zlib.gunzipSync(rest) : rest).toString('utf8');
+  }
+  return plainBuf.toString('utf8'); // 兼容旧格式（无 flag 字节）
 }
 
 export function isEncrypted(blob) {
-  const flat = String(blob).replace(/\s+/g, '');
+  const flat = String(blob).replace(/[\r\n\t]/g, '');
   return flat.startsWith(MAGIC) || flat.startsWith(MAGIC_MOJI);
 }
 
@@ -145,7 +159,7 @@ function gbkEncodePayload(payload, magic) {
 function gbkDecodePayload(str, magic) {
   const { arr, map } = gbk();
   const N = arr.length;
-  const s = str.replace(/\s+/g, '');
+  const s = str.replace(/[\r\n\t]/g, '');
   if (!s.startsWith(magic)) throw new Error('不是合法的乱码密文');
   const pad = Number(s[magic.length]);
   const body = s.slice(magic.length + 1);
@@ -171,7 +185,7 @@ export function encodeName(plain, key = loadKey()) {
 }
 
 export function isEncodedName(s) {
-  return String(s).replace(/\s+/g, '').startsWith(MAGIC_NAME);
+  return String(s).replace(/[\r\n\t]/g, '').startsWith(MAGIC_NAME);
 }
 
 export function decodeName(str, key = loadKey()) {

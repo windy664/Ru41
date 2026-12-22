@@ -60,6 +60,9 @@ node cxnotes.mjs --cookies cookies.json tree --depth 3
 node cxnotes.mjs --cookies cookies.json push ~/notes/math --name 数学
 node cxnotes.mjs --cookies cookies.json push ~/notes/math --name 数学 --encrypt --opaque
 node cxnotes.mjs --cookies cookies.json push ~/notes/math --name 数学 --encrypt --cjk --moji
+node cxnotes.mjs --cookies cookies.json push ~/notes/math --name Vault --plain-root \
+  --encrypt --cjk --moji --concurrency 4        # 4 个独立标签页并发（实测最稳）
+node cxnotes.mjs --cookies cookies.json push ~/notes/math --name Sub --parent <父文件夹cid>
 node cxnotes.mjs --cookies cookies.json pull <文件夹cid> --out ./export
 node cxnotes.mjs --cookies cookies.json note <笔记cid>
 node cxnotes.mjs --cookies cookies.json share <笔记cid>
@@ -113,14 +116,27 @@ node recon.mjs --cookies cookies.json note-rate --n 10
 `states/` 存 `push` 的路径 → cid 映射（增量同步用），说明见 `states/README.md`。
 换账号或云端被删后映射失效，重新 `push` 即可；不要把 cookies/密钥放进仓库。
 
+## 图片（加密，第一阶段）
+
+```bash
+node images.mjs --cookies cookies.json push <vaultDir>
+```
+
+- 扫描 md 里的 `![[x.png]]` / `![](x.png)`；
+- 图片 **AES-256-GCM**（`RU41IMG1|nonce|tag|密文`）后传云盘，文件名 `ru41img-<HMAC(id)>.bin`；
+- manifest 在 `~/.local/state/ru41/chaoxing-images.json`（objectId/encryptedId/sha256）；
+- 待做：md 改写为 `ru41-img:<id>`、manifest 加密成笔记、pull 下载并解密还原。
+
 ## 实测限制
 
 | 项 | 值 |
 |---|---|
 | 读接口 | 20 并发 ≈ 67 req/s，无限流 |
 | 文件夹写 | ~32 次 / 30s，超出 `操作过于频繁`，约 30s 恢复 |
-| 笔记写 | ~8.4s/篇（编辑器往返），实测 15 篇/2min、58 篇/10min 未限流 |
-| 单篇正文 | 400KB（`rtf_content` 上限），脚本按 120KB 明文截断 |
+| 笔记写 | ~8.4s/篇（编辑器往返）；`--concurrency 4` 实测约 4 倍速（~15-20 篇/分钟），未触发笔记侧限流 |
+| 单篇正文 | **实测 20000 字符硬上限**（超出会被服务端截断）；超出自动分片成 `标题~i/N`，`pull` 会合并回一篇 |
+| 大文件 | 加密默认 gzip；320KB 明文压缩后 ~192KB，仍可能超 20000 字符，靠分片解决 |
+| 笔记存储 | 不占云盘 10GB（644 篇笔记后云盘 used 仍只有 366KB，全是图片/测试文件） |
 
 ## 已知坑
 

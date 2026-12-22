@@ -57,8 +57,8 @@ AES-128-CBC（key=iv=`u2oh6Vu^HWe4_AES`，PKCS7，base64）加密，
 
 - `content` 是纯文本，`>` 等会变成 `&gt;`；表格/加粗不渲染，回读要反转义；
 - `rtf_content` 是每行一个 `<paragraph>` 的 XML；
-- 单篇上限 400KB（`rtf_content`）；
-- 附件/图片走 `attachment` + 云盘 objectId。
+- 单篇上限 **实测 20000 字符**（`rtf_content` 名义 400KB，但服务端在 20000 字符处截断）；超出需分片成 `标题~i/N`，脚本会自动切分并在 `pull` 时合并；
+- 附件/图片走 `attachment` + 云盘 objectId；加密图片第一阶段已实现（AES-256-GCM + `ru41img-<HMAC>.bin`），md 占位与拉取解密待做。
 
 ## 限流实测
 
@@ -66,7 +66,7 @@ AES-128-CBC（key=iv=`u2oh6Vu^HWe4_AES`，PKCS7，base64）加密，
 |---|---|
 | 读 | 串行 p50 62ms；并发 5/10/20 的 p95 分别 239/456/1030ms；80 次 20 并发（~67 req/s）0 失败 |
 | 文件夹写 | 满速 32 次 / 4.5s 通过，第 33 次 `操作过于频繁，请稍后再试`；约 30s 恢复；每 2s 一对可持续 |
-| 笔记写 | 15 篇 / 125s（8.4s/篇）、58 篇 / 10min，均未触发限流 |
+| 笔记写 | 15 篇 / 125s（8.4s/篇）、58 篇 / 10min，均未触发限流；`--concurrency 4` ≈ 15-20 篇/分钟，6 页在空载时 ~30 篇/分钟，8 页会全部超时（本机 8 核） |
 
 ## 云盘（pan）
 
@@ -81,8 +81,9 @@ AES-128-CBC（key=iv=`u2oh6Vu^HWe4_AES`，PKCS7，base64）加密，
 | 下载 | `/download?objectId=`→404；`p.ananas.chaoxing.com/star3/origin/<objectId>`→按类型跳转 | 需正确扩展名/类型 |
 | 管理（列表/删除等） | 在 `pan-yz.cldisk.com`：`/pcuserpan/opt/listres`、`opt/delres`、`move`、`rename`、`createFolder`、`shareScope` | 需要入口 `s`/`p_auth_token`，过期会提示「链接已失效，请从原入口重新打开」 |
 
-注意：上传后容量仍显示 0 B（计数可能延迟或与 cldisk 命名空间不同），20MB 上传成功说明
-单文件上限至少 20MB；完整云盘 UI 的入口 token 由个人空间下发，失效需重新登录空间。
+注意：上传图片/文件会占云盘配额，但**笔记不占**——传完 644 篇加密笔记后，云盘
+`getCapacityInfo` 仍是 `used ≈ 366KB / 10GB`（366KB 全是图片/测试文件）。20MB 上传成功
+说明单文件上限至少 20MB；完整云盘 UI 的入口 token 由个人空间下发，失效需重新登录空间。
 
 ### 分享与公开访问（实测）
 

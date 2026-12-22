@@ -70,8 +70,8 @@ function saveState(s) {
 async function listFolders(parentCid) {
   const q =
     parentCid === 'root'
-      ? '/pc/note_notebook/getNotebooksLatest?querySubFolder=0&pageSize=200'
-      : `/pc/note_notebook/getNotebooksLatest?querySubFolder=1&notebookCid=${parentCid}&pageSize=200`;
+      ? '/pc/note_notebook/getNotebooksLatest?querySubFolder=0&pageSize=1000'
+      : `/pc/note_notebook/getNotebooksLatest?querySubFolder=1&notebookCid=${parentCid}&pageSize=1000`;
   const j = await apiGet(q);
   return j.msg?.list || [];
 }
@@ -85,7 +85,7 @@ async function ensureFolder(name, parentCid, { state, rel } = {}) {
   }
   const cid = crypto.randomUUID();
   let j = null;
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 0; attempt < 6; attempt++) {
     j = await apiPost('/pc/note_notebook/createNotebookLatest', {
       name: encodeURIComponent(name),
       notebookPCid: parentCid,
@@ -94,11 +94,20 @@ async function ensureFolder(name, parentCid, { state, rel } = {}) {
       _t: String(Date.now()),
     });
     if (j.result) break;
-    if (!/父文件夹不存在/.test(JSON.stringify(j))) break;
-    await sleep(2500); // 父文件夹刚建好时服务端可能还没索引到
+    const msg = JSON.stringify(j);
+    if (/父文件夹不存在/.test(msg)) {
+      await sleep(2500); // 父文件夹刚建好时服务端可能还没索引到
+      continue;
+    }
+    if (/频繁/.test(msg)) {
+      console.log('  (文件夹写入被限流，等 30s)');
+      await sleep(30000);
+      continue;
+    }
+    break;
   }
   if (!j || !j.result) throw new Error(`建文件夹失败 ${name}: ${JSON.stringify(j)}`);
-  await sleep(500);
+  await sleep(1200);
   const again = await listFolders(parentCid);
   const found = again.find((x) => x.name === name);
   const finalCid = found ? found.cid : cid;
@@ -166,13 +175,34 @@ async function main() {
   if (cmd === 'push') {
     const dir = pos[1];
     if (!dir || !fs.existsSync(dir)) die('用法: push <dir> [--name 根文件夹名] [--state state.json]');
+    const lockFile = stateFile + '.lock';
+    let lockPid = 0;
+    try {
+      lockPid = Number(fs.readFileSync(lockFile, 'utf8'));
+    } catch {}
+    if (lockPid) {
+      try {
+        process.kill(lockPid, 0);
+        die(`已有进程在跑 (pid ${lockPid})，先停掉它，或删除 ${lockFile}`);
+      } catch (e) {
+        if (e.code !== 'ESRCH') throw e;
+      }
+    }
+    fs.writeFileSync(lockFile, String(process.pid));
+    process.on('exit', () => {
+      try {
+        fs.unlinkSync(lockFile);
+      } catch {}
+    });
     const rootName = flags.name || path.basename(path.resolve(dir));
     const display = (s) => (flags.moji ? encodeName(s) : s);
+    const parentCid = flags.parent || 'root';
+    const rootDisplay = flags['plain-root'] ? rootName : display(rootName);
     const state = loadState();
-    const rootCid = await ensureFolder(display(rootName), 'root', { state, rel: rootName });
+    const rootCid = await ensureFolder(rootDisplay, parentCid, { state, rel: rootName });
     state.folders[rootName] = rootCid;
     saveState(state);
-    console.log('根文件夹:', rootName, '->', display(rootName), rootCid);
+    console.log('根文件夹:', rootName, '->', rootDisplay, rootCid);
 
     const files = walk(dir).sort();
     // 先建目录树（父目录先于子目录）
@@ -191,64 +221,158 @@ async function main() {
         parent = await ensureFolder(display(parts[i]), parent, { state, rel });
         saveState(state);
         console.log('目录:', rel, parent);
-        await sleep(200);
+        await sleep(1200);
       }
     }
 
     let i = 0;
+    const jobs = [];
     for (const f of files) {
       i++;
       const relLocal = path.relative(dir, f);
       const rel = [rootName, ...relLocal.split(path.sep)].join('/');
       const notebookCid = state.folders[[rootName, path.dirname(relLocal)].join('/')] || rootCid;
-      const body = stripFrontmatter(fs.readFileSync(f, 'utf8')).slice(0, 120000);
-      const hash = crypto.createHash('sha1').update(body).digest('hex');
-      let title = sanitizeTitle(path.basename(f, '.md'));
-      if (flags.moji) title = encodeName(title.slice(0, 40));
-      else if (flags.opaque) title = opaqueTitle(title);
-      let payload = body;
+      const body = stripFrontmatter(fs.readFileSync(f, 'utf8'));
       const encMode = flags.encrypt ? (flags.cjk ? 'cjk' : 'gcm') : false;
-      if (encMode) {
-        payload = encryptText(body, undefined, { cjk: encMode === 'cjk' });
+      const useGzip = !!flags.encrypt && !flags['no-gzip'];
+      const encText = (t) =>
+        encMode ? encryptText(t, undefined, { cjk: encMode === 'cjk', gzip: useGzip }) : t;
+      // 单篇笔记正文上限实测 20000 字符；按行二分到安全长度
+      const fit = (t) => {
+        if (encText(t).length <= 19000) return [t];
+        const mid = Math.floor(t.length / 2);
+        let cut = t.lastIndexOf('\n', mid);
+        if (cut < 1000) cut = t.indexOf('\n', mid);
+        if (cut < 0) cut = mid;
+        return [...fit(t.slice(0, cut)), ...fit(t.slice(cut))];
+      };
+      const parts = fit(body);
+      const n = parts.length;
+      const stem = sanitizeTitle(path.basename(f, '.md'));
+      for (let pi = 0; pi < n; pi++) {
+        const partBody = parts[pi];
+        const partRel = pi === 0 ? rel : `${rel}#${pi + 1}`;
+        const hash = crypto.createHash('sha1').update(partBody).digest('hex');
+        let title = n > 1 ? `${stem.slice(0, 24)}~${pi + 1}/${n}` : stem;
+        if (flags.moji) title = encodeName(title.slice(0, 30));
+        else if (flags.opaque) title = opaqueTitle(title);
+        const payload = encText(partBody);
         if (payload.length > 300000) {
-          console.log(`[${i}/${files.length}] FAIL`, rel, '加密后超出单笔记长度限制，需分片');
+          console.log(`[${i}/${files.length}] FAIL`, rel, '分片后仍超出单笔记长度限制');
           continue;
         }
+        const prev = state.notes[partRel];
+        const prevMode = prev ? (prev.enc === true ? 'gcm' : prev.enc || false) : false;
+        const prevGz = prev ? !!prev.gz : false;
+        if (prev && prev.hash === hash && prevMode === encMode && prevGz === useGzip) {
+          console.log(`[${i}/${files.length}] skip`, partRel);
+          continue;
+        }
+        jobs.push({
+          rel: partRel,
+          baseRel: rel,
+          part: pi + 1,
+          parts: n,
+          notebookCid,
+          title,
+          payload,
+          encMode,
+          useGzip,
+          hash,
+          prev,
+          seq: i,
+        });
       }
-      const prev = state.notes[rel];
-      const prevMode = prev ? (prev.enc === true ? 'gcm' : prev.enc || false) : false;
-      if (prev && prev.hash === hash && prevMode === encMode) {
-        console.log(`[${i}/${files.length}] skip`, rel);
-        continue;
-      }
+    }
+
+    async function processJob(job, wcx, wid) {
+      const tag = `[w${wid} ${job.seq}/${files.length}]`;
       let res;
       try {
-        if (prev && prev.cid) {
-          res = await updateNote(cx, prev.cid, title, payload);
-          if (!res.err) res = { cid: prev.cid, updated: true };
+        if (job.prev && job.prev.cid) {
+          res = await updateNote(wcx, job.prev.cid, job.title, job.payload);
+          if (!res.err) res = { cid: job.prev.cid, updated: true };
         } else {
-          res = await createNote(cx, notebookCid, title, payload);
+          res = await createNote(wcx, job.notebookCid, job.title, job.payload);
           if (res.err) {
             await sleep(1500);
-            res = await createNote(cx, notebookCid, title, payload);
+            res = await createNote(wcx, job.notebookCid, job.title, job.payload);
           }
         }
       } catch (e) {
         res = { err: String(e) };
         try {
-          await nav('https://noteyd.chaoxing.com/pc/note_notebook/myNotebooksLatest', 2500);
+          await wcx.nav('https://noteyd.chaoxing.com/pc/note_notebook/myNotebooksLatest', 2500);
         } catch {}
       }
       if (!res.cid) {
-        console.log(`[${i}/${files.length}] FAIL`, rel, JSON.stringify(res));
+        console.log(tag, 'FAIL', job.rel, JSON.stringify(res));
         state.failed = state.failed || [];
-        state.failed.push({ rel, at: Date.now(), err: res });
+        state.failed.push({ rel: job.rel, at: Date.now(), err: res });
       } else {
-        state.notes[rel] = { cid: res.cid, title, notebook: notebookCid, hash, enc: encMode, at: Date.now() };
-        console.log(`[${i}/${files.length}]`, res.updated ? 'UPD ' : 'OK  ', rel, res.cid);
+        state.notes[job.rel] = {
+          cid: res.cid,
+          title: job.title,
+          notebook: job.notebookCid,
+          hash: job.hash,
+          enc: job.encMode,
+          gz: job.useGzip,
+          baseRel: job.baseRel,
+          part: job.part,
+          parts: job.parts,
+          at: Date.now(),
+        };
+        const suffix = job.parts > 1 ? ` (${job.part}/${job.parts})` : '';
+        console.log(tag, res.updated ? 'UPD ' : 'OK  ', job.rel + suffix, res.cid);
       }
       saveState(state);
-      await sleep(300);
+    }
+
+    const conc = Math.max(1, Number(flags.concurrency || 1));
+    if (!jobs.length) {
+      console.log('没有需要上传的笔记');
+      return;
+    }
+    if (conc === 1) {
+      for (const job of jobs) await processJob(job, cx, 0);
+      return;
+    }
+
+    // 多 target 并发：为每个 worker 新建独立标签页，避免共享 target 造成的 cid 串号
+    const cdp = flags.cdp || 'http://127.0.0.1:9222';
+    const clean = (o) => JSON.parse(JSON.stringify(o));
+    const created = [];
+    for (let w = 0; w < conc; w++) {
+      const t = await (
+        await fetch(cdp + '/json/new?' + encodeURIComponent('about:blank'), { method: 'PUT' })
+      ).json();
+      created.push(clean(t));
+    }
+    const workers = [];
+    for (const t of created) {
+      const c = await connect({ cdp, cookies: flags.cookies, target: t });
+      workers.push({ cx: c, close: c.close });
+    }
+    let next = 0;
+    async function run(wid, wcx) {
+      while (true) {
+        const k = next++;
+        if (k >= jobs.length) break;
+        await processJob(jobs[k], wcx, wid);
+        await sleep(200);
+      }
+    }
+    console.log(`并发上传：${conc} 个独立页面，${jobs.length} 篇`);
+    await Promise.all(workers.map((w, idx) => run(idx, w.cx)));
+    for (const w of workers) {
+      try {
+        w.close();
+      } catch {}
+    }
+    for (const t of created) {
+      try {
+        await fetch(cdp + '/json/close/' + t.id);
+      } catch {}
     }
     return;
   }
@@ -262,15 +386,37 @@ async function main() {
       const notes = await apiGet(
         `/pc/note_note/myNotesLatest?notebookCid=${folderCid}&kw=&offsetValue=&top=0&maxW=80&pageSize=200&showCollection=0&searchType=0&_t=1`,
       );
-      for (const n of notes.msg?.list || []) {
-        const d = await apiGet(`/pc/note_note/getNoteDetail?cid=${n.cid}&needCoopResource=0`);
-        const note = d.msg?.note;
-        if (!note) continue;
-        const name = sanitizeTitle(maybeDecode(note.title)) + '.md';
-        const raw = note.content || '';
-        fs.writeFileSync(path.join(dir, name), isEncrypted(raw) ? decryptText(raw) : decodeEntities(raw));
-        console.log('saved', path.join(dir, name));
-        await sleep(120);
+      const items = (notes.msg?.list || []).map((n) => {
+        const title = maybeDecode(n.title || '');
+        const m = title.match(/^(.*)~(\d+)\/(\d+)$/);
+        return {
+          cid: n.cid,
+          content: n.content || '',
+          base: m ? m[1] : title,
+          part: m ? Number(m[2]) : 1,
+          parts: m ? Number(m[3]) : 1,
+        };
+      });
+      const groups = new Map();
+      for (const it of items) {
+        if (!groups.has(it.base)) groups.set(it.base, []);
+        groups.get(it.base).push(it);
+      }
+      for (const [base, arr] of groups) {
+        arr.sort((a, b) => a.part - b.part);
+        let text = '';
+        for (const it of arr) {
+          let raw = it.content;
+          if (!raw) {
+            const d = await apiGet(`/pc/note_note/getNoteDetail?cid=${it.cid}&needCoopResource=0`);
+            raw = d.msg?.note?.content || '';
+          }
+          text += isEncrypted(raw) ? decryptText(raw) : decodeEntities(raw);
+          await sleep(80);
+        }
+        const name = sanitizeTitle(base) + '.md';
+        fs.writeFileSync(path.join(dir, name), text);
+        console.log('saved', path.join(dir, name), arr.length > 1 ? `(${arr.length} parts)` : '');
       }
       for (const f of await listFolders(folderCid)) {
         const sub = path.join(dir, sanitizeTitle(maybeDecode(f.name)));

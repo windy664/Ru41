@@ -11,9 +11,9 @@ import fs from 'node:fs';
 export const UA =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 
-export async function connect({ cdp = 'http://127.0.0.1:9222', cookies } = {}) {
+export async function connect({ cdp = 'http://127.0.0.1:9222', cookies, target } = {}) {
   const list = await (await fetch(cdp + '/json/list')).json();
-  const page = list.find((t) => t.type === 'page');
+  const page = target || list.find((t) => t.type === 'page');
   if (!page) throw new Error('没有可用的 CDP page target');
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((r, j) => {
@@ -125,7 +125,7 @@ export async function createNote(cx, notebookCid, title, text, { editorWait = 65
   }
   await sleep(1800);
   await js(`document.querySelector('#y-finish')?.click()`);
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 50; i++) {
     await sleep(400);
     const m = (await js('location.href')).match(/\/pc\/([0-9a-f-]{36})/);
     if (m) return { cid: m[1], ms: Date.now() - t0 };

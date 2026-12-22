@@ -12,6 +12,7 @@
 | 文件 | 说明 |
 |---|---|
 | `math-enc-2026-12-20.json` | 数学知识库 58 篇的加密版映射（根目录 `Mathematics-数学`，`--encrypt --opaque`） |
+| （不入库）`~/.local/state/ru41/chaoxing-vault.state.json` | 整个 Vault 的映射：621 个 md → 644 篇笔记（含分片、文件夹 cid）。路径敏感，**只留本机** |
 
 注意：
 
