@@ -38,11 +38,11 @@ pub async fn run(cdp: &str, cmd: &NotesCommand) -> Result<Value> {
         NotesCommand::Pull { folder, out, depth } => {
             let key = crypto::load_key()?;
             let mut manifest = images::load_local();
-            if manifest.images.is_empty() {
-                if let Some(m) = images::load_cloud(&mut cx, folder).await? {
-                    manifest = m;
-                    let _ = images::save_local(&manifest);
-                }
+            if manifest.images.is_empty()
+                && let Some(m) = images::load_cloud(&mut cx, folder).await?
+            {
+                manifest = m;
+                let _ = images::save_local(&manifest);
             }
             if !manifest.images.is_empty() {
                 cx.ensure_cldisk().await?;
@@ -145,10 +145,10 @@ async fn pull_folder(
 fn split_part(title: &str) -> (String, usize) {
     if let Some(idx) = title.rfind('~') {
         let rest = &title[idx + 1..];
-        if let Some((p, _n)) = rest.split_once('/') {
-            if let Ok(part) = p.parse::<usize>() {
-                return (title[..idx].to_string(), part);
-            }
+        if let Some((p, _n)) = rest.split_once('/')
+            && let Ok(part) = p.parse::<usize>()
+        {
+            return (title[..idx].to_string(), part);
         }
     }
     (title.to_string(), 1)

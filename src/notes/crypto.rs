@@ -96,11 +96,12 @@ fn gbk_table() -> &'static (Vec<char>, HashMap<char, usize>) {
                     continue;
                 }
                 let mut it = s.chars();
-                if let (Some(c), None) = (it.next(), it.next()) {
-                    if c as u32 >= 0x80 && !map.contains_key(&c) {
-                        map.insert(c, chars.len());
-                        chars.push(c);
-                    }
+                if let (Some(c), None) = (it.next(), it.next())
+                    && c as u32 >= 0x80
+                    && !map.contains_key(&c)
+                {
+                    map.insert(c, chars.len());
+                    chars.push(c);
                 }
             }
         }
@@ -113,7 +114,7 @@ fn gbk_encode_payload(payload: &[u8], magic: &str) -> String {
     let n = chars.len();
     let pad = (3 - payload.len() % 3) % 3;
     let mut buf = payload.to_vec();
-    buf.extend(std::iter::repeat(0).take(pad));
+    buf.extend(std::iter::repeat_n(0, pad));
     let mut out = String::with_capacity(magic.len() + 1 + buf.len() / 3 * 2);
     out.push_str(magic);
     out.push(char::from_digit(pad as u32, 10).unwrap());
@@ -141,7 +142,7 @@ fn gbk_decode_payload(s: &str, magic: &str) -> Result<Vec<u8>> {
         .and_then(|c| c.to_digit(10))
         .ok_or_else(|| anyhow!("缺少补齐位"))? as usize;
     let body: Vec<char> = it.collect();
-    if body.len() % 2 != 0 {
+    if !body.len().is_multiple_of(2) {
         bail!("乱码长度不是偶数");
     }
     let mut out = Vec::with_capacity(body.len() / 2 * 3);

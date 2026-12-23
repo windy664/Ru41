@@ -393,14 +393,14 @@ pub fn uuid() -> String {
 }
 
 pub fn strip_frontmatter(s: &str) -> String {
-    if s.starts_with("---") {
-        if let Some(i) = s[3..].find("\n---") {
-            let start = 3 + i;
-            if let Some(j) = s[start + 4..].find('\n') {
-                return s[start + 4 + j + 1..].to_string();
-            }
-            return s[start + 4..].to_string();
+    if s.starts_with("---")
+        && let Some(i) = s[3..].find("\n---")
+    {
+        let start = 3 + i;
+        if let Some(j) = s[start + 4..].find('\n') {
+            return s[start + 4 + j + 1..].to_string();
         }
+        return s[start + 4..].to_string();
     }
     s.to_string()
 }

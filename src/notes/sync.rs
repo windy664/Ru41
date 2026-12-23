@@ -78,10 +78,10 @@ fn walk_md(root: &Path) -> Vec<String> {
             }
             if p.is_dir() {
                 rec(&p, base, out);
-            } else if name.ends_with(".md") {
-                if let Ok(rel) = p.strip_prefix(base) {
-                    out.push(rel.to_string_lossy().replace('\\', "/"));
-                }
+            } else if name.ends_with(".md")
+                && let Ok(rel) = p.strip_prefix(base)
+            {
+                out.push(rel.to_string_lossy().replace('\\', "/"));
             }
         }
     }
@@ -175,11 +175,11 @@ pub async fn run(
 ) -> Result<serde_json::Value> {
     let key = crypto::load_key()?;
     let mut manifest = images::load_local();
-    if manifest.images.is_empty() {
-        if let Some(m) = images::load_cloud(cx, vault_cid).await? {
-            manifest = m;
-            let _ = images::save_local(&manifest);
-        }
+    if manifest.images.is_empty()
+        && let Some(m) = images::load_cloud(cx, vault_cid).await?
+    {
+        manifest = m;
+        let _ = images::save_local(&manifest);
     }
     let mut manifest_changed = false;
     let mut state = load_state();
@@ -277,7 +277,7 @@ pub async fn run(
         let state_title = crypto::encode_name(&base_stem, &key)?;
         let mut titles = Vec::with_capacity(n);
         let mut payloads = Vec::with_capacity(n);
-        for i in 0..n {
+        for (i, part) in parts.iter().enumerate() {
             let plain = if n > 1 {
                 format!(
                     "{}~{}/{}",
@@ -289,7 +289,7 @@ pub async fn run(
                 base_stem.clone()
             };
             titles.push(crypto::encode_name(&plain, &key)?);
-            payloads.push(crypto::encrypt_text(&parts[i], true, true)?);
+            payloads.push(crypto::encrypt_text(part, true, true)?);
         }
         let cids = if let Some(p) = &prev {
             if p.parts == n {
@@ -382,10 +382,10 @@ pub async fn run(
         }
         // 本地有 frontmatter 且正文一致时保留（云端只存正文）
         let mut content = text.clone();
-        if let Ok(existing) = std::fs::read_to_string(&path) {
-            if strip_frontmatter(&existing) == text {
-                content = format!("{}{}", frontmatter_prefix(&existing), text);
-            }
+        if let Ok(existing) = std::fs::read_to_string(&path)
+            && strip_frontmatter(&existing) == text
+        {
+            content = format!("{}{}", frontmatter_prefix(&existing), text);
         }
         std::fs::write(&path, &content)?;
         state.files.insert(
@@ -572,10 +572,10 @@ fn chrono_stamp() -> String {
 fn split_part(title: &str) -> (String, usize) {
     if let Some(idx) = title.rfind('~') {
         let rest = &title[idx + 1..];
-        if let Some((p, _n)) = rest.split_once('/') {
-            if let Ok(part) = p.parse::<usize>() {
-                return (title[..idx].to_string(), part);
-            }
+        if let Some((p, _n)) = rest.split_once('/')
+            && let Ok(part) = p.parse::<usize>()
+        {
+            return (title[..idx].to_string(), part);
         }
     }
     (title.to_string(), 1)
