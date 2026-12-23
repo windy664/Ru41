@@ -550,11 +550,15 @@ async fn main() -> Result<()> {
                             &service, &deliverer, &route, options,
                         )
                         .await?;
-                        let events = ScheduleService::new(service.store().clone(), options);
-                        ru41::app::schedule::send_event_reminders(
-                            &events, &deliverer, &route, options,
-                        )
-                        .await?;
+                        // 本地日程提醒默认关闭；日程已镜像到学习通，提醒交给学习通 App。
+                        // 回滚：RU41_LOCAL_SCHEDULE_REMINDERS=1。
+                        if ru41::app::schedule::local_schedule_reminders_enabled() {
+                            let events = ScheduleService::new(service.store().clone(), options);
+                            ru41::app::schedule::send_event_reminders(
+                                &events, &deliverer, &route, options,
+                            )
+                            .await?;
+                        }
                         println!("{}", serde_json::to_string_pretty(&report)?);
                     } else {
                         run_todo_remind_loop(&config, &service, interval_secs, channel, target)
@@ -770,7 +774,8 @@ async fn run_todo_remind_loop(
         ru41::bootstrap::assembly::proactive_dispatcher(config, service.store().clone())?;
 
     // 启动补发：进程停机期间错过的课程提醒，合并成一条消息发出。
-    {
+    // 本地日程提醒默认关闭（日程已镜像到学习通）；回滚：RU41_LOCAL_SCHEDULE_REMINDERS=1。
+    if ru41::app::schedule::local_schedule_reminders_enabled() {
         let events = ScheduleService::new(service.store().clone(), options);
         match ru41::app::schedule::send_missed_class_reminders(&events, &deliverer, &route, options)
             .await

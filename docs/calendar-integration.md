@@ -163,6 +163,11 @@ value = {
 - 登录：复用 `ChaoxingClient::ensure_session`，再 GET 一次 office 首页拿 `oa_*` Cookie。
 - 失败：登录失效 → 走现有 `chaoxing_alert/login:{date}` 告警；
   office 接口失败 → 本轮报错，下一轮重试；不写半截 link。
+- **本地提醒默认关闭**（2026-12-23）：日程已镜像到学习通，提醒交给学习通 App。
+  `todo-remind` 仍发待办，但不再发日程提醒；`class-remind` 任务在 `schedule list`
+  显示禁用。回滚：`RU41_LOCAL_SCHEDULE_REMINDERS=1`。
+  ⚠️ Ru41 只镜像日程**事件**，不读取学习通的通知；学习通自己的提醒要在
+  App/网页里开启。
 
 ---
 

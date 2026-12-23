@@ -82,11 +82,15 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
                 ..ru41::modules::JobSchedule::simple(
                     "class-remind",
                     60, // 兜底轮询；精准睡眠按 fire_at 计算
-                    jwxt.is_ready() && todo_route_ready,
+                    jwxt.is_ready()
+                        && todo_route_ready
+                        && ru41::app::schedule::local_schedule_reminders_enabled(),
                     if !jwxt.is_ready() {
                         Some("需 sources.jwxt 凭证（随 jwxt 启用）".into())
                     } else if !todo_route_ready {
                         Some("需 [notify] 默认出口，或 schedule run --target 显式指定".into())
+                    } else if !ru41::app::schedule::local_schedule_reminders_enabled() {
+                        Some("本地日程提醒已归档（学习通云端负责提醒）；回滚设 RU41_LOCAL_SCHEDULE_REMINDERS=1".into())
                     } else {
                         Some("课前 20 分钟提醒；启动时补发停机期间错过的课".into())
                     },
@@ -108,6 +112,11 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
                 ))))
             }
             "class-remind" => {
+                if !ru41::app::schedule::local_schedule_reminders_enabled() {
+                    anyhow::bail!(
+                        "本地日程提醒已归档（学习通云端负责提醒）；回滚请设 RU41_LOCAL_SCHEDULE_REMINDERS=1"
+                    );
+                }
                 jwxt.is_ready().then_some(()).context(
                     "class-remind requires sources.jwxt credentials (RU41_JWXT_USERNAME/RU41_JWXT_PASSWORD)",
                 )?;

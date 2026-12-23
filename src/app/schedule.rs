@@ -23,6 +23,17 @@ use crate::{
     ports::{channel::ProactiveChannel, storage::TaskStore},
 };
 
+/// 本地日程/课表提醒是否启用。
+///
+/// 2026-12-23 起默认关闭：日程已镜像到学习通，提醒交给学习通 App；
+/// 本地提醒代码保留用于回滚，设 `RU41_LOCAL_SCHEDULE_REMINDERS=1` 可重新启用。
+pub fn local_schedule_reminders_enabled() -> bool {
+    matches!(
+        std::env::var("RU41_LOCAL_SCHEDULE_REMINDERS").as_deref(),
+        Ok("1") | Ok("true") | Ok("yes")
+    )
+}
+
 pub struct ScheduleService {
     store: Arc<dyn TaskStore>,
     options: TodoOptions,
@@ -407,6 +418,9 @@ fn new_event_id(now: i64) -> String {
 }
 
 /// 课程提醒的 PollJob 实现：按 fire_at 精准触发，启动时补发错过的提醒。
+///
+/// LEGACY（2026-12-23）：本地日程提醒默认停用，提醒交给学习通 App；
+/// 本类型保留用于回滚（`RU41_LOCAL_SCHEDULE_REMINDERS=1`），不要删除。
 ///
 /// 与其它 tracker 不同，它不是固定间隔轮询，而是"睡到下一个该提醒的课"。
 /// 固定低频轮询作为兜底，防止精准睡眠因事件增删而失效。
