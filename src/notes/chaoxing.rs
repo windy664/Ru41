@@ -1,9 +1,9 @@
 //! 学习通云笔记（noteyd）读写：列表/详情/编辑器驱动。
 use super::cdp::Cdp;
 use super::crypto;
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use serde_json::Value;
-use tokio::time::{sleep, Duration};
+use tokio::time::{Duration, sleep};
 
 pub const NOTE_BASE: &str = "https://noteyd.chaoxing.com/pc/note_notebook/myNotebooksLatest";
 
@@ -58,6 +58,21 @@ impl Chaoxing {
         self.cdp.eval(&js).await
     }
 
+    /// 打开一次云盘（cldisk），让浏览器拿到 cldisk 域 cookie（下载图片要用）。
+    pub async fn ensure_cldisk(&mut self) -> Result<()> {
+        self.cdp.nav("https://i.chaoxing.com/base?ws=1", 5000).await?;
+        let pan = self
+            .cdp
+            .eval_str(
+                r"(()=>{const e=[...document.querySelectorAll('[onclick*=setUrl]')].find(x=>/云盘/.test(x.getAttribute('name')||x.innerText));if(!e)return '';const m=(e.getAttribute('onclick')||'').match(/setUrl\('[^']*','([^']+)'/);return m?m[1]:''})()",
+            )
+            .await?;
+        if pan.starts_with("http") {
+            self.cdp.nav(&pan, 6000).await?;
+        }
+        Ok(())
+    }
+
     pub async fn list_folders(&mut self, parent: &str) -> Result<Vec<Folder>> {
         let path = if parent == "root" {
             "/pc/note_notebook/getNotebooksLatest?querySubFolder=0&pageSize=1000".to_string()
@@ -94,7 +109,9 @@ impl Chaoxing {
     }
 
     pub async fn notebook_count(&mut self, cid: &str) -> Result<i64> {
-        let v = self.api_get(&format!("/pc/note_notebook/getNotebook?cid={cid}")).await?;
+        let v = self
+            .api_get(&format!("/pc/note_notebook/getNotebook?cid={cid}"))
+            .await?;
         Ok(v["msg"]["notebook"]["note_count"].as_i64().unwrap_or(0))
     }
 
@@ -122,9 +139,14 @@ impl Chaoxing {
 
     pub async fn note_content(&mut self, cid: &str) -> Result<String> {
         let v = self
-            .api_get(&format!("/pc/note_note/getNoteDetail?cid={cid}&needCoopResource=0"))
+            .api_get(&format!(
+                "/pc/note_note/getNoteDetail?cid={cid}&needCoopResource=0"
+            ))
             .await?;
-        Ok(v["msg"]["note"]["content"].as_str().unwrap_or("").to_string())
+        Ok(v["msg"]["note"]["content"]
+            .as_str()
+            .unwrap_or("")
+            .to_string())
     }
 
     pub async fn create_folder(&mut self, parent: &str, name: &str) -> Result<String> {
@@ -161,7 +183,10 @@ impl Chaoxing {
         let v = self
             .api_post(
                 "/pc/note_notebook/deleteNotebookInBulk",
-                &[("notebookCids", cid.to_string()), ("_t", now_ms().to_string())],
+                &[
+                    ("notebookCids", cid.to_string()),
+                    ("_t", now_ms().to_string()),
+                ],
             )
             .await?;
         if v["result"].as_i64() != Some(1) {
@@ -176,7 +201,10 @@ impl Chaoxing {
         for _ in 0..3 {
             self.cdp.nav(&url, 5000).await?;
             for _ in 0..20 {
-                let has = self.cdp.eval("!!document.querySelector('.ProseMirror')").await?;
+                let has = self
+                    .cdp
+                    .eval("!!document.querySelector('.ProseMirror')")
+                    .await?;
                 if has.as_bool() == Some(true) {
                     ready = true;
                     break;
@@ -266,14 +294,25 @@ impl Chaoxing {
             sleep(Duration::from_millis(400)).await;
             let u = self.cdp.url().await?;
             if let Some(rest) = u.split("/pc/").nth(1) {
-                let cid: String = rest.chars().take_while(|c| *c != '?' && *c != '/').collect();
+                let cid: String = rest
+                    .chars()
+                    .take_while(|c| *c != '?' && *c != '/')
+                    .collect();
                 if cid.len() == 36 {
                     return Ok(cid);
                 }
             }
         }
-        let body = self.cdp.eval_str("document.body.innerText").await.unwrap_or_default();
-        bail!("创建笔记超时 url={} body={}", self.cdp.url().await.unwrap_or_default(), body.chars().take(120).collect::<String>());
+        let body = self
+            .cdp
+            .eval_str("document.body.innerText")
+            .await
+            .unwrap_or_default();
+        bail!(
+            "创建笔记超时 url={} body={}",
+            self.cdp.url().await.unwrap_or_default(),
+            body.chars().take(120).collect::<String>()
+        );
     }
 }
 
@@ -281,8 +320,18 @@ pub fn encode_component(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*'
-            | b'\'' | b'(' | b')' => out.push(b as char),
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => out.push(b as char),
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -304,7 +353,22 @@ pub fn uuid() -> String {
     b[8] = (b[8] & 0x3f) | 0x80;
     format!(
         "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7],b[8],b[9],b[10],b[11],b[12],b[13],b[14],b[15]
+        b[0],
+        b[1],
+        b[2],
+        b[3],
+        b[4],
+        b[5],
+        b[6],
+        b[7],
+        b[8],
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15]
     )
 }
 
@@ -324,7 +388,13 @@ pub fn strip_frontmatter(s: &str) -> String {
 pub fn sanitize_title(s: &str) -> String {
     let t: String = s
         .chars()
-        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
+        .map(|c| {
+            if c == '\n' || c == '\r' || c == '\t' {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect();
     let t = t.trim();
     if t.is_empty() {

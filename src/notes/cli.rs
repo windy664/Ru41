@@ -1,9 +1,9 @@
 //! `ru41 notes ...` 子命令实现。
-use super::chaoxing::{decode_note_text, sanitize_title, strip_frontmatter, Chaoxing};
-use super::{crypto, sync};
+use super::chaoxing::{Chaoxing, decode_note_text, sanitize_title, strip_frontmatter};
+use super::{crypto, images, sync};
 use crate::ingress::cli::NotesCommand;
 use anyhow::Result;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -30,12 +30,21 @@ pub async fn run(cdp: &str, cmd: &NotesCommand) -> Result<Value> {
             vault,
             depth,
         } => sync::run(&mut cx, folder, vault, *depth).await?,
-        NotesCommand::Pull {
-            folder,
-            out,
-            depth,
-        } => {
-            let (pulled, folders) = pull_folder(&mut cx, folder, out, *depth).await?;
+        NotesCommand::Pull { folder, out, depth } => {
+            let key = crypto::load_key()?;
+            let mut manifest = images::load_local();
+            if manifest.images.is_empty() {
+                if let Some(m) = images::load_cloud(&mut cx, folder).await? {
+                    manifest = m;
+                    let _ = images::save_local(&manifest);
+                }
+            }
+            if !manifest.images.is_empty() {
+                cx.ensure_cldisk().await?;
+                cx.cdp.nav(super::chaoxing::NOTE_BASE, 4000).await?;
+            }
+            let (pulled, folders) =
+                pull_folder(&mut cx, folder, out, *depth, &manifest, &key).await?;
             json!({"ok": true, "pulled": pulled, "folders": folders})
         }
         NotesCommand::Push {
@@ -58,7 +67,12 @@ pub async fn run(cdp: &str, cmd: &NotesCommand) -> Result<Value> {
             let mut cids = Vec::new();
             for (i, part) in parts.iter().enumerate() {
                 let t = if n > 1 {
-                    format!("{}~{}/{}", base.chars().take(24).collect::<String>(), i + 1, n)
+                    format!(
+                        "{}~{}/{}",
+                        base.chars().take(24).collect::<String>(),
+                        i + 1,
+                        n
+                    )
                 } else {
                     base.clone()
                 };
@@ -85,6 +99,8 @@ async fn pull_folder(
     folder: &str,
     out: &Path,
     depth: u32,
+    manifest: &images::Manifest,
+    key: &[u8; 32],
 ) -> Result<(usize, usize)> {
     std::fs::create_dir_all(out)?;
     let notes = cx.list_notes(folder).await?;
@@ -95,6 +111,9 @@ async fn pull_folder(
     }
     let mut pulled = 0;
     for (base, mut arr) in groups {
+        if base == "_manifest" {
+            continue;
+        }
         arr.sort_by_key(|(p, _)| *p);
         let mut text = String::new();
         for (_, cid) in &arr {
@@ -102,6 +121,7 @@ async fn pull_folder(
             text.push_str(&decode_note_text(&raw)?);
             tokio::time::sleep(std::time::Duration::from_millis(80)).await;
         }
+        let text = images::restore_images(cx, out, &text, manifest, key).await?;
         std::fs::write(out.join(format!("{}.md", sanitize_title(&base))), text)?;
         pulled += 1;
     }
@@ -109,7 +129,7 @@ async fn pull_folder(
     if depth > 0 {
         for f in cx.list_folders(folder).await? {
             let sub = out.join(sanitize_title(&f.name));
-            let (p, s) = Box::pin(pull_folder(cx, &f.cid, &sub, depth - 1)).await?;
+            let (p, s) = Box::pin(pull_folder(cx, &f.cid, &sub, depth - 1, manifest, key)).await?;
             pulled += p;
             subdirs += 1 + s;
         }

@@ -3,13 +3,13 @@
 //! - 名称：HMAC 派生 nonce 的确定性加密 + GBK 乱码 (`锟名`)
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
-use anyhow::{anyhow, bail, Context, Result};
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use encoding_rs::GBK;
+use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
-use flate2::Compression;
 use hmac::{Hmac, Mac};
 use rand::RngCore;
 use sha2::Sha256;
@@ -126,7 +126,10 @@ fn gbk_encode_payload(payload: &[u8], magic: &str) -> String {
 }
 
 fn gbk_decode_payload(s: &str, magic: &str) -> Result<Vec<u8>> {
-    let flat: String = s.chars().filter(|c| !matches!(c, '\r' | '\n' | '\t')).collect();
+    let flat: String = s
+        .chars()
+        .filter(|c| !matches!(c, '\r' | '\n' | '\t'))
+        .collect();
     if !flat.starts_with(magic) {
         bail!("不是乱码密文");
     }
@@ -173,10 +176,7 @@ pub fn encrypt_text(plain: &str, cjk: bool, gzip: bool) -> Result<String> {
     if cjk {
         Ok(gbk_encode_payload(&sealed, MAGIC_CJK))
     } else {
-        Ok(format!(
-            "{MAGIC_B64}{}",
-            URL_SAFE_NO_PAD.encode(sealed)
-        ))
+        Ok(format!("{MAGIC_B64}{}", URL_SAFE_NO_PAD.encode(sealed)))
     }
 }
 

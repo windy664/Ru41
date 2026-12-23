@@ -29,6 +29,15 @@ Chromium（`--cdp`，默认 `http://127.0.0.1:9222`）。
 命令面板「立即同步 / 同步 Vault / 推送当前文件 / 查看状态」，spawn `ru41 notes ...`。
 插件不碰浏览器、cookie、密钥。
 
+## 图片（已实现）
+
+- push：`![[x.png]]` / `![](x.png)` → AES-256-GCM（`RU41IMG1`）→ 云盘 `ru41img-<id>.bin`，
+  正文改成 `![[ru41-img:<id>]]`；
+- manifest：本地 `~/.local/state/ru41-notes/images.json` + 云端加密笔记 `_manifest`（拉取时自动跳过）；
+- pull：manifest（本地优先，缺失从云端解密）→ 下载（cldisk `downloadFileV2` 302 到 d0 签名 URL）
+  → 解密 → 写 `attachments/<name>` → 正文还原 `![[<name>]]`；
+- 实测：2 张 PNG，push 上传、拉回解密后**逐字节一致**；图片占云盘 10GB（笔记不占）。
+
 ## 加密
 
 - 正文：`RU41ENC1:` base64 或 `锟斤` GBK 乱码，gzip 可选；

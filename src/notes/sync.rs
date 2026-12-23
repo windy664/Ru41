@@ -1,6 +1,6 @@
 //! 双向同步：本地 vault ↔ 学习通 Vault 文件夹。
-use super::chaoxing::{sanitize_title, strip_frontmatter, Chaoxing};
-use super::crypto;
+use super::chaoxing::{sanitize_title, strip_frontmatter, Chaoxing, NOTE_BASE};
+use super::{crypto, images};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -50,7 +50,9 @@ fn sha_hex(s: &str) -> String {
 
 fn walk_md(root: &Path) -> Vec<String> {
     fn rec(dir: &Path, base: &Path, out: &mut Vec<String>) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
         for e in rd.flatten() {
             let p = e.path();
             let name = e.file_name().to_string_lossy().to_string();
@@ -86,7 +88,15 @@ async fn remote_index(
     let mut folders = HashMap::new();
     let mut notes = Vec::new();
     folders.insert(String::new(), root_cid.to_string());
-    Box::pin(rec_remote(cx, root_cid, "", depth, &mut folders, &mut notes)).await?;
+    Box::pin(rec_remote(
+        cx,
+        root_cid,
+        "",
+        depth,
+        &mut folders,
+        &mut notes,
+    ))
+    .await?;
     Ok((folders, notes))
 }
 
@@ -106,6 +116,9 @@ fn rec_remote<'a>(
             groups.entry(base).or_default().push((part, n.cid));
         }
         for (base, mut parts) in groups {
+            if base == "_manifest" {
+                continue;
+            }
             parts.sort_by_key(|(p, _)| *p);
             let rel = if path.is_empty() {
                 format!("{base}.md")
@@ -138,6 +151,14 @@ pub async fn run(
     depth: u32,
 ) -> Result<serde_json::Value> {
     let key = crypto::load_key()?;
+    let mut manifest = images::load_local();
+    if manifest.images.is_empty() {
+        if let Some(m) = images::load_cloud(cx, vault_cid).await? {
+            manifest = m;
+            let _ = images::save_local(&manifest);
+        }
+    }
+    let mut manifest_changed = false;
     let mut state = load_state();
     let (_remote_folders, remote_notes) = remote_index(cx, vault_cid, depth).await?;
     let local = walk_md(vault);
@@ -166,6 +187,9 @@ pub async fn run(
         }
         let text = std::fs::read_to_string(vault.join(rel))?;
         let body = strip_frontmatter(&text);
+        let (body, img_changed) =
+            images::rewrite_images(cx, vault, rel, &body, &mut manifest, &key).await?;
+        manifest_changed |= img_changed;
         let parts = crypto::split_for_limit(&body, true, true)?;
         let stem = sanitize_title(
             Path::new(rel)
@@ -201,7 +225,12 @@ pub async fn run(
         let mut cids = Vec::new();
         for (i, part) in parts.iter().enumerate() {
             let plain_title = if n > 1 {
-                format!("{}~{}/{}", stem.chars().take(24).collect::<String>(), i + 1, n)
+                format!(
+                    "{}~{}/{}",
+                    stem.chars().take(24).collect::<String>(),
+                    i + 1,
+                    n
+                )
             } else {
                 stem.clone()
             };
@@ -220,6 +249,11 @@ pub async fn run(
             },
         );
         pushed += 1;
+    }
+
+    if !manifest.images.is_empty() {
+        cx.ensure_cldisk().await?;
+        cx.cdp.nav(NOTE_BASE, 4000).await?;
     }
 
     // 2) 拉取远端（跳过本轮推过的和本地脏的）
@@ -246,6 +280,7 @@ pub async fn run(
             let raw = cx.note_content(cid).await?;
             text.push_str(&super::chaoxing::decode_note_text(&raw)?);
         }
+        let text = images::restore_images(cx, vault, &text, &manifest, &key).await?;
         let remote_h = sha_hex(&strip_frontmatter(&text));
         if local_dirty && state_h.as_deref() != Some(remote_h.as_str()) {
             let stamp = chrono_stamp();
@@ -267,7 +302,11 @@ pub async fn run(
                 hash: remote_h,
                 title: crypto::encode_name(
                     &if rn.parts.len() > 1 {
-                        format!("{}~1/{}", rn.base.chars().take(24).collect::<String>(), rn.parts.len())
+                        format!(
+                            "{}~1/{}",
+                            rn.base.chars().take(24).collect::<String>(),
+                            rn.parts.len()
+                        )
                     } else {
                         rn.base.clone()
                     },
@@ -280,6 +319,10 @@ pub async fn run(
     }
 
     save_state(&state)?;
+    if manifest_changed {
+        images::save_local(&manifest)?;
+        images::save_cloud(cx, vault_cid, &manifest).await?;
+    }
     Ok(serde_json::json!({
         "outcome": if conflicts.is_empty() { "synced" } else { "pending" },
         "label": if conflicts.is_empty() { "已同步" } else { "有冲突" },

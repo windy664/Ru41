@@ -1,11 +1,11 @@
 //! 极简 CDP 客户端：连接一个已登录的 Chromium，顺序执行命令。
-use anyhow::{anyhow, bail, Result};
+use anyhow::{Result, anyhow, bail};
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{json, Value};
-use tokio::time::{sleep, Duration};
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
+use serde_json::{Value, json};
 use tokio::net::TcpStream;
+use tokio::time::{Duration, sleep};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 pub struct Cdp {
     ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
@@ -28,9 +28,14 @@ impl Cdp {
             .ok_or_else(|| anyhow!("target 缺少 webSocketDebuggerUrl"))?;
         let target_id = page["id"].as_str().unwrap_or_default().to_string();
         let (ws, _) = connect_async(url).await?;
-        let mut c = Self { ws, next: 0, target_id };
+        let mut c = Self {
+            ws,
+            next: 0,
+            target_id,
+        };
         c.send("Page.enable", json!({})).await?;
         c.send("Runtime.enable", json!({})).await?;
+        c.send("Network.enable", json!({})).await?;
         Ok(c)
     }
 
@@ -38,9 +43,7 @@ impl Cdp {
         self.next += 1;
         let id = self.next;
         let msg = json!({"id": id, "method": method, "params": params});
-        self.ws
-            .send(Message::Text(msg.to_string().into()))
-            .await?;
+        self.ws.send(Message::Text(msg.to_string().into())).await?;
         loop {
             let m = self
                 .ws
@@ -77,7 +80,10 @@ impl Cdp {
         if let Some(ex) = r.get("exceptionDetails") {
             bail!("JS 异常: {ex}");
         }
-        Ok(r.get("result").and_then(|x| x.get("value")).cloned().unwrap_or(Value::Null))
+        Ok(r.get("result")
+            .and_then(|x| x.get("value"))
+            .cloned()
+            .unwrap_or(Value::Null))
     }
 
     pub async fn eval_str(&mut self, expr: &str) -> Result<String> {
@@ -101,7 +107,11 @@ impl Cdp {
     }
 
     pub async fn click_js(&mut self, expr: &str) -> Result<bool> {
-        let v = self.eval(&format!("(()=>{{const e={expr}; if(!e) return false; e.click(); return true;}})()")).await?;
+        let v = self
+            .eval(&format!(
+                "(()=>{{const e={expr}; if(!e) return false; e.click(); return true;}})()"
+            ))
+            .await?;
         Ok(v.as_bool().unwrap_or(false))
     }
 
@@ -109,12 +119,23 @@ impl Cdp {
         self.eval_str("location.href").await
     }
 
+    /// 返回浏览器里所有 cookie：(name, value, domain)
+    pub async fn cookies(&mut self) -> Result<Vec<(String, String, String)>> {
+        let v = self.send("Network.getAllCookies", json!({})).await?;
+        let mut out = Vec::new();
+        for c in v["cookies"].as_array().cloned().unwrap_or_default() {
+            out.push((
+                c["name"].as_str().unwrap_or("").to_string(),
+                c["value"].as_str().unwrap_or("").to_string(),
+                c["domain"].as_str().unwrap_or("").to_string(),
+            ));
+        }
+        Ok(out)
+    }
+
     pub async fn close(&mut self) {
         let _ = self
-            .send(
-                "Target.closeTarget",
-                json!({"targetId": self.target_id}),
-            )
+            .send("Target.closeTarget", json!({"targetId": self.target_id}))
             .await;
     }
 }
