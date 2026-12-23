@@ -337,6 +337,16 @@ mod tests {
 
     #[test]
     fn split_large_text() {
+        // 隔离密钥文件：CI 上没有 ~/.config/ru41/chaoxing-notes.key。
+        let dir = tempfile::tempdir().unwrap();
+        let key_file = dir.path().join("notes.key");
+        std::fs::write(
+            &key_file,
+            base64::engine::general_purpose::STANDARD.encode([7u8; 32]),
+        )
+        .unwrap();
+        // SAFETY: 测试进程内串行使用；值在测试结束后仍存在，路径有效。
+        unsafe { std::env::set_var("CXNOTES_KEY_FILE", &key_file) };
         // 伪随机字母，gzip 压不下去，确保会分片
         let mut body = String::new();
         let mut x = 123456789u64;
