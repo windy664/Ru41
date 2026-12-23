@@ -49,8 +49,8 @@ ru41 notes bootstrap --folder <Vault cid> --vault "$VAULT" --depth 20
 
 ## 插件
 
-独立仓库：[windy664/ru41-notes-plugin](https://github.com/windy664/ru41-notes-plugin)（Obsidian 薄壳）：
-命令面板「立即同步 / 同步 Vault / 推送当前文件 / 查看状态」，spawn `ru41 notes ...`。
+独立项目：[windy664/chaoxing-notes](https://github.com/windy664/chaoxing-notes)（Rust 引擎 + `obsidian-plugin/`，与 git-sync 同构）：
+命令面板「立即同步 / 同步 Vault / 推送当前文件 / 查看状态」，spawn 独立引擎 `chaoxing-notes ...`。
 插件不碰浏览器、cookie、密钥。
 
 ## 图片（已实现）
