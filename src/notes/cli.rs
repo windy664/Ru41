@@ -25,6 +25,11 @@ pub async fn run(cdp: &str, cmd: &NotesCommand) -> Result<Value> {
             }
             None => json!({"ok": true, "folder": null}),
         },
+        NotesCommand::Bootstrap {
+            folder,
+            vault,
+            depth,
+        } => sync::bootstrap(&mut cx, folder, vault, *depth).await?,
         NotesCommand::Run {
             folder,
             vault,

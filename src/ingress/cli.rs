@@ -551,6 +551,15 @@ pub enum NotesCommand {
     },
     /// 查看 Vault 状态
     Status,
+    /// 从云端现有笔记重建 path↔cid state（不上传、不改云端）
+    Bootstrap {
+        #[arg(long)]
+        folder: String,
+        #[arg(long)]
+        vault: std::path::PathBuf,
+        #[arg(long, default_value_t = 10)]
+        depth: u32,
+    },
     /// 同步一轮：先推本地改动，再拉远端
     Run {
         #[arg(long)]

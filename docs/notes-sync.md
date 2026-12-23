@@ -7,6 +7,7 @@
 
 ```bash
 ru41 notes status
+ru41 notes bootstrap --folder <Vault cid> --vault "$VAULT" --depth 20
 ru41 notes folders [--parent root]
 ru41 notes run  --folder <Vault cid> --vault "$VAULT" --depth 10
 ru41 notes pull --folder <cid> --out ./export --depth 2
@@ -15,6 +16,19 @@ ru41 notes push --folder <cid> --file note.md
 
 `notes` 在 `cli_ops` 里提前处理，不加载配置/数据库；只依赖一个已登录学习通的
 Chromium（`--cdp`，默认 `http://127.0.0.1:9222`）。
+
+## Bootstrap（接管已有云端笔记）
+
+已有云端笔记时，先重建 state，否则 `run` 会把本地文件当新笔记重复上传：
+
+```bash
+ru41 notes bootstrap --folder <Vault cid> --vault "$VAULT" --depth 20
+```
+
+- 解密云端全部笔记，先按同一相对路径匹配，再按「同目录 + 正文 hash」匹配；
+- 分片笔记按拼接后的正文计算 hash；
+- `ok=false` 表示有 `mismatched`/`ambiguous`，先人工处理再 `run`；
+- 实测真实 Vault：621 篇全部匹配，`mismatched=0 / missing=0 / ambiguous=0`。
 
 ## 同步语义
 
@@ -30,7 +44,8 @@ Chromium（`--cdp`，默认 `http://127.0.0.1:9222`）。
 - 云端删笔记：state 里的记录忘掉；本地若还有文件，会重新上传（不静默删本地）；
 - 删除是**幂等**的：云端已不存在也算成功；
 - state 记录首次同步的 vault 绝对路径；换 vault 路径时**不执行本地删除 → 删云端**，只拉取；
-- 重命名 = 删除 + 新建（还没有 move 优化）。
+- 重命名 = 删除 + 新建（还没有 move 优化）；
+- 拉取覆盖本地时，如果本地有 YAML frontmatter 且正文一致，会保留 frontmatter（云端只存正文）。
 
 ## 插件
 

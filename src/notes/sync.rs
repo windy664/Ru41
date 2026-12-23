@@ -1,5 +1,5 @@
 //! 双向同步：本地 vault ↔ 学习通 Vault 文件夹。
-use super::chaoxing::{sanitize_title, strip_frontmatter, Chaoxing, NOTE_BASE};
+use super::chaoxing::{Chaoxing, NOTE_BASE, sanitize_title, strip_frontmatter};
 use super::{crypto, images};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -45,6 +45,20 @@ fn save_state(s: &State) -> Result<()> {
     Ok(())
 }
 
+fn frontmatter_prefix(s: &str) -> String {
+    if !s.starts_with("---") {
+        return String::new();
+    }
+    if let Some(i) = s[3..].find("\n---") {
+        let end = 3 + i + 4;
+        if let Some(j) = s[end..].find('\n') {
+            return s[..end + j + 1].to_string();
+        }
+        return s[..end].to_string();
+    }
+    String::new()
+}
+
 fn sha_hex(s: &str) -> String {
     let mut h = Sha256::new();
     h.update(s.as_bytes());
@@ -81,6 +95,7 @@ struct RemoteNote {
     rel: String,
     base: String,
     parts: Vec<(usize, String)>,
+    folder_path: String,
 }
 
 async fn remote_index(
@@ -128,7 +143,12 @@ fn rec_remote<'a>(
             } else {
                 format!("{path}/{base}.md")
             };
-            notes.push(RemoteNote { rel, base, parts });
+            notes.push(RemoteNote {
+                rel,
+                base,
+                parts,
+                folder_path: path.to_string(),
+            });
         }
         if depth > 0 {
             let subs = cx.list_folders(cid).await?;
@@ -282,14 +302,20 @@ pub async fn run(
                 cx.delete_notes(&p.cids).await?;
                 let mut cids = Vec::with_capacity(n);
                 for i in 0..n {
-                    cids.push(cx.create_note(&folder_cid, &titles[i], &payloads[i]).await?);
+                    cids.push(
+                        cx.create_note(&folder_cid, &titles[i], &payloads[i])
+                            .await?,
+                    );
                 }
                 cids
             }
         } else {
             let mut cids = Vec::with_capacity(n);
             for i in 0..n {
-                cids.push(cx.create_note(&folder_cid, &titles[i], &payloads[i]).await?);
+                cids.push(
+                    cx.create_note(&folder_cid, &titles[i], &payloads[i])
+                        .await?,
+                );
             }
             cids
         };
@@ -354,7 +380,14 @@ pub async fn run(
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(&path, &text)?;
+        // 本地有 frontmatter 且正文一致时保留（云端只存正文）
+        let mut content = text.clone();
+        if let Ok(existing) = std::fs::read_to_string(&path) {
+            if strip_frontmatter(&existing) == text {
+                content = format!("{}{}", frontmatter_prefix(&existing), text);
+            }
+        }
+        std::fs::write(&path, &content)?;
         state.files.insert(
             rel.clone(),
             FileState {
@@ -391,6 +424,111 @@ pub async fn run(
         "deleted": deleted,
         "forgotten": forgotten,
         "conflicts": conflicts,
+    }))
+}
+
+/// 从云端现有笔记重建 path↔cid state，不上传、不改云端。
+pub async fn bootstrap(
+    cx: &mut Chaoxing,
+    vault_cid: &str,
+    vault: &Path,
+    depth: u32,
+) -> Result<serde_json::Value> {
+    let key = crypto::load_key()?;
+    let mut state = load_state();
+    let (folders, remote_notes) = remote_index(cx, vault_cid, depth).await?;
+    for (path, cid) in folders {
+        state.folders.insert(path, cid);
+    }
+
+    // 本地 hash
+    let mut local: HashMap<String, String> = HashMap::new();
+    for rel in walk_md(vault) {
+        let text = std::fs::read_to_string(vault.join(&rel))?;
+        local.insert(rel, sha_hex(&strip_frontmatter(&text)));
+    }
+
+    // 远端 hash（解密每篇）
+    let mut remote_hash: HashMap<String, String> = HashMap::new();
+    let mut by_folder_hash: HashMap<(String, String), Vec<String>> = HashMap::new();
+    for rn in &remote_notes {
+        let mut text = String::new();
+        for (_, cid) in &rn.parts {
+            let raw = cx.note_content(cid).await?;
+            text.push_str(&crate::notes::chaoxing::decode_note_text(&raw)?);
+        }
+        let h = sha_hex(&strip_frontmatter(&text));
+        remote_hash.insert(rn.rel.clone(), h.clone());
+        by_folder_hash
+            .entry((rn.folder_path.clone(), h))
+            .or_default()
+            .push(rn.rel.clone());
+    }
+
+    let mut matched = 0;
+    let mut mismatched = Vec::new();
+    let mut ambiguous = Vec::new();
+    let mut missing = Vec::new();
+    for (rel, h) in &local {
+        let folder = Path::new(rel)
+            .parent()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        let exact = remote_notes.iter().find(|rn| &rn.rel == rel);
+        let candidate = if let Some(rn) = exact {
+            if remote_hash.get(&rn.rel) == Some(h) {
+                Some(rn)
+            } else {
+                mismatched.push(rel.clone());
+                None
+            }
+        } else if let Some(list) = by_folder_hash.get(&(folder, h.clone())) {
+            if list.len() == 1 {
+                remote_notes.iter().find(|rn| rn.rel == list[0])
+            } else {
+                ambiguous.push(rel.clone());
+                None
+            }
+        } else {
+            None
+        };
+        match candidate {
+            Some(rn) => {
+                state.files.insert(
+                    rel.clone(),
+                    FileState {
+                        cids: rn.parts.iter().map(|(_, c)| c.clone()).collect(),
+                        hash: h.clone(),
+                        title: crypto::encode_name(&rn.base, &key)?,
+                        parts: rn.parts.len(),
+                    },
+                );
+                matched += 1;
+            }
+            None => {
+                if !mismatched.contains(rel) && !ambiguous.contains(rel) {
+                    missing.push(rel.clone());
+                }
+            }
+        }
+    }
+
+    let vault_abs = std::fs::canonicalize(vault)
+        .unwrap_or_else(|_| vault.to_path_buf())
+        .to_string_lossy()
+        .to_string();
+    state.vault = Some(vault_abs);
+    save_state(&state)?;
+
+    Ok(serde_json::json!({
+        "ok": mismatched.is_empty() && ambiguous.is_empty(),
+        "matched": matched,
+        "missing": missing.len(),
+        "mismatched": mismatched.len(),
+        "ambiguous": ambiguous.len(),
+        "remote_notes": remote_notes.len(),
+        "missing_sample": missing.iter().take(5).collect::<Vec<_>>(),
+        "mismatched_sample": mismatched.iter().take(5).collect::<Vec<_>>(),
     }))
 }
 
