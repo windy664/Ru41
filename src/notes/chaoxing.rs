@@ -60,7 +60,9 @@ impl Chaoxing {
 
     /// 打开一次云盘（cldisk），让浏览器拿到 cldisk 域 cookie（下载图片要用）。
     pub async fn ensure_cldisk(&mut self) -> Result<()> {
-        self.cdp.nav("https://i.chaoxing.com/base?ws=1", 5000).await?;
+        self.cdp
+            .nav("https://i.chaoxing.com/base?ws=1", 5000)
+            .await?;
         let pan = self
             .cdp
             .eval_str(
@@ -186,10 +188,7 @@ impl Chaoxing {
         let v = self
             .api_post(
                 "/pc/note_note/deleteNoteInBulk",
-                &[
-                    ("noteCids", cids.join(",")),
-                    ("_t", now_ms().to_string()),
-                ],
+                &[("noteCids", cids.join(",")), ("_t", now_ms().to_string())],
             )
             .await?;
         let ok = v["result"].as_i64() == Some(1)

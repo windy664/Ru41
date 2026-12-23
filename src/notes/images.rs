@@ -1,7 +1,7 @@
 //! 加密图片闭环：md 占位 ↔ 云盘密文对象 + 加密 manifest。
 use super::chaoxing::Chaoxing;
-use super::{crypto, chaoxing};
-use anyhow::{anyhow, bail, Context, Result};
+use super::{chaoxing, crypto};
+use anyhow::{Context, Result, anyhow, bail};
 use hmac::{Hmac, Mac};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -175,7 +175,10 @@ pub async fn upload(
     let raw = resp.text().await?;
     let v: serde_json::Value = serde_json::from_str(&raw).context("上传响应不是 JSON")?;
     if v["result"].as_bool() != Some(true) {
-        bail!("图片上传失败: {}", raw.chars().take(200).collect::<String>());
+        bail!(
+            "图片上传失败: {}",
+            raw.chars().take(200).collect::<String>()
+        );
     }
     Ok(ImageEntry {
         id: id.to_string(),
@@ -269,7 +272,10 @@ fn resolve_image(vault: &Path, note_rel: &str, reference: &str) -> Option<PathBu
     if root.is_file() {
         return Some(root);
     }
-    let target = Path::new(reference).file_name()?.to_string_lossy().to_string();
+    let target = Path::new(reference)
+        .file_name()?
+        .to_string_lossy()
+        .to_string();
     fn find(dir: &Path, target: &str) -> Option<PathBuf> {
         for e in std::fs::read_dir(dir).ok()?.flatten() {
             let p = e.path();
@@ -309,7 +315,11 @@ pub async fn rewrite_images(
                 let data = std::fs::read(&p)?;
                 let id = image_id(&data, key);
                 if !manifest.images.contains_key(&id) {
-                    let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                    let name = p
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
                     let entry = upload(cx, &data, &name, &id, key).await?;
                     manifest.images.insert(id.clone(), entry);
                     changed = true;
@@ -319,19 +329,15 @@ pub async fn rewrite_images(
         }
     }
     let mut out = wiki
-        .replace_all(body, |c: &regex::Captures| {
-            match id_by_ref.get(&c[1]) {
-                Some(id) => format!("![[ru41-img:{id}]]"),
-                None => c[0].to_string(),
-            }
+        .replace_all(body, |c: &regex::Captures| match id_by_ref.get(&c[1]) {
+            Some(id) => format!("![[ru41-img:{id}]]"),
+            None => c[0].to_string(),
         })
         .to_string();
     out = md
-        .replace_all(&out, |c: &regex::Captures| {
-            match id_by_ref.get(&c[1]) {
-                Some(id) => format!("![[ru41-img:{id}]]"),
-                None => c[0].to_string(),
-            }
+        .replace_all(&out, |c: &regex::Captures| match id_by_ref.get(&c[1]) {
+            Some(id) => format!("![[ru41-img:{id}]]"),
+            None => c[0].to_string(),
         })
         .to_string();
     Ok((out, changed))
@@ -349,7 +355,9 @@ pub async fn restore_images(
     let mut out = body.to_string();
     for cap in re.captures_iter(body) {
         let id = cap[1].to_string();
-        let Some(entry) = manifest.images.get(&id) else { continue };
+        let Some(entry) = manifest.images.get(&id) else {
+            continue;
+        };
         let data = download(cx, entry, key).await?;
         let attach = vault.join("attachments");
         std::fs::create_dir_all(&attach)?;
