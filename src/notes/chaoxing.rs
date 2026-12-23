@@ -179,6 +179,27 @@ impl Chaoxing {
         Ok(cid)
     }
 
+    pub async fn delete_notes(&mut self, cids: &[String]) -> Result<()> {
+        if cids.is_empty() {
+            return Ok(());
+        }
+        let v = self
+            .api_post(
+                "/pc/note_note/deleteNoteInBulk",
+                &[
+                    ("noteCids", cids.join(",")),
+                    ("_t", now_ms().to_string()),
+                ],
+            )
+            .await?;
+        let ok = v["result"].as_i64() == Some(1)
+            || v["msg"].as_str().unwrap_or("").contains("不存在或已删除");
+        if !ok {
+            bail!("删除笔记失败: {v}");
+        }
+        Ok(())
+    }
+
     pub async fn delete_folder(&mut self, cid: &str) -> Result<()> {
         let v = self
             .api_post(

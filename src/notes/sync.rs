@@ -4,13 +4,16 @@ use super::{crypto, images};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Serialize, Deserialize, Default)]
 pub struct State {
     pub files: HashMap<String, FileState>,
     pub folders: HashMap<String, String>,
+    /// 首次同步时的 vault 绝对路径；换机器/换目录时不执行「本地删除 → 删云端」。
+    #[serde(default)]
+    pub vault: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -168,6 +171,50 @@ pub async fn run(
     for rel in &local {
         let text = std::fs::read_to_string(vault.join(rel))?;
         local_hash.insert(rel.clone(), sha_hex(&strip_frontmatter(&text)));
+    }
+
+    // 0) 删除/重命名 tombstone
+    let vault_abs = std::fs::canonicalize(vault)
+        .unwrap_or_else(|_| vault.to_path_buf())
+        .to_string_lossy()
+        .to_string();
+    let same_vault = state.vault.as_deref() == Some(vault_abs.as_str());
+    if state.vault.is_none() {
+        state.vault = Some(vault_abs.clone());
+    }
+    let local_set: HashSet<&String> = local.iter().collect();
+    let remote_cids: HashSet<&str> = remote_notes
+        .iter()
+        .flat_map(|n| n.parts.iter().map(|(_, c)| c.as_str()))
+        .collect();
+    let mut deleted = 0;
+    let mut forgotten = 0;
+    if same_vault {
+        let mut to_delete = Vec::new();
+        let mut remove = Vec::new();
+        for (rel, fs) in &state.files {
+            if !local_set.contains(rel) {
+                to_delete.extend(fs.cids.iter().cloned());
+                remove.push(rel.clone());
+            }
+        }
+        if !to_delete.is_empty() {
+            cx.delete_notes(&to_delete).await?;
+            deleted = remove.len();
+            for rel in remove {
+                state.files.remove(&rel);
+            }
+        }
+        let mut gone = Vec::new();
+        for (rel, fs) in &state.files {
+            if !fs.cids.iter().any(|c| remote_cids.contains(c.as_str())) {
+                gone.push(rel.clone());
+            }
+        }
+        forgotten = gone.len();
+        for rel in gone {
+            state.files.remove(&rel);
+        }
     }
 
     let mut pushed = 0;
@@ -328,6 +375,8 @@ pub async fn run(
         "label": if conflicts.is_empty() { "已同步" } else { "有冲突" },
         "pushed": pushed,
         "pulled": pulled,
+        "deleted": deleted,
+        "forgotten": forgotten,
         "conflicts": conflicts,
     }))
 }
