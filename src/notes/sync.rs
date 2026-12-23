@@ -249,54 +249,64 @@ pub async fn run(
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_default();
         let folder_cid = ensure_folder(cx, vault_cid, &dir, &mut state).await?;
-        if let Some(p) = &prev {
-            if p.parts != parts.len() || parts.len() != 1 {
-                eprintln!("[skip] 分片数变化，暂不自动更新: {rel}");
-                continue;
-            }
-            let payload = crypto::encrypt_text(&parts[0], true, true)?;
-            cx.update_note(&p.cids[0], &p.title, &payload).await?;
-            state.files.insert(
-                rel.clone(),
-                FileState {
-                    cids: p.cids.clone(),
-                    hash,
-                    title: p.title.clone(),
-                    parts: 1,
-                },
-            );
-            pushed += 1;
-            continue;
-        }
         let n = parts.len();
-        let mut cids = Vec::new();
-        for (i, part) in parts.iter().enumerate() {
-            let plain_title = if n > 1 {
+        let base_stem = match &prev {
+            Some(p) => crypto::decode_name(&p.title, &key).unwrap_or_else(|_| stem.clone()),
+            None => stem.clone(),
+        };
+        let state_title = crypto::encode_name(&base_stem, &key)?;
+        let mut titles = Vec::with_capacity(n);
+        let mut payloads = Vec::with_capacity(n);
+        for i in 0..n {
+            let plain = if n > 1 {
                 format!(
                     "{}~{}/{}",
-                    stem.chars().take(24).collect::<String>(),
+                    base_stem.chars().take(24).collect::<String>(),
                     i + 1,
                     n
                 )
             } else {
-                stem.clone()
+                base_stem.clone()
             };
-            let title = crypto::encode_name(&plain_title, &key)?;
-            let payload = crypto::encrypt_text(part, true, true)?;
-            let cid = cx.create_note(&folder_cid, &title, &payload).await?;
-            cids.push(cid);
+            titles.push(crypto::encode_name(&plain, &key)?);
+            payloads.push(crypto::encrypt_text(&parts[i], true, true)?);
         }
+        let cids = if let Some(p) = &prev {
+            if p.parts == n {
+                for i in 0..n {
+                    cx.update_note(&p.cids[i], &titles[i], &payloads[i]).await?;
+                }
+                p.cids.clone()
+            } else {
+                // 分片数变了：删掉旧分片，整篇重新上传
+                cx.delete_notes(&p.cids).await?;
+                let mut cids = Vec::with_capacity(n);
+                for i in 0..n {
+                    cids.push(cx.create_note(&folder_cid, &titles[i], &payloads[i]).await?);
+                }
+                cids
+            }
+        } else {
+            let mut cids = Vec::with_capacity(n);
+            for i in 0..n {
+                cids.push(cx.create_note(&folder_cid, &titles[i], &payloads[i]).await?);
+            }
+            cids
+        };
         state.files.insert(
             rel.clone(),
             FileState {
                 cids,
                 hash,
-                title: crypto::encode_name(&stem, &key)?,
+                title: state_title,
                 parts: n,
             },
         );
         pushed += 1;
     }
+
+    // 推送可能删除/重建了分片，重新拉一次远端索引，避免用旧 cid 拉回空内容
+    let (_rf2, remote_notes) = remote_index(cx, vault_cid, depth).await?;
 
     if !manifest.images.is_empty() {
         cx.ensure_cldisk().await?;
@@ -326,6 +336,9 @@ pub async fn run(
         for (_, cid) in &rn.parts {
             let raw = cx.note_content(cid).await?;
             text.push_str(&super::chaoxing::decode_note_text(&raw)?);
+        }
+        if text.is_empty() {
+            continue;
         }
         let text = images::restore_images(cx, vault, &text, &manifest, &key).await?;
         let remote_h = sha_hex(&strip_frontmatter(&text));
