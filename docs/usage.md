@@ -479,7 +479,7 @@ curl -X POST -H "Authorization: Bearer $RU41_API_TOKEN" -H "Content-Type: applic
 
 | 资源 | 方法与路径 | 用途 |
 | :--- | :--- | :--- |
-| 任务 | `GET /tasks` · `POST /tasks` · `GET /tasks/{id}` | 创建、列表与详情 |
+| 任务 | `GET /tasks` · `POST /tasks` · `GET /tasks/{id}` | 创建、列表（不含 prompt）与详情（含 prompt） |
 | 任务控制 | `POST /tasks/{id}/cancel` · `POST /tasks/{id}/retry` | 取消与重试 |
 | 运行流 | `GET /tasks/{id}/stream?after=<seq>` | 按任务 SSE：run.delta / run.thinking / run.tool |
 | 底座与运行 | `GET /backends` · `GET /runs` | 查询底座及运行记录 |
@@ -491,15 +491,17 @@ curl -X POST -H "Authorization: Bearer $RU41_API_TOKEN" -H "Content-Type: applic
 | 知识库 | `GET /knowledge/search?q=...` | 语义检索（未配置返回 503） |
 | 事件流 | `GET /events` · `GET /events/cursor` | 可续传 SSE；缺省从最新开始，`after=0` 才回放 |
 | 课表 | `GET /timetable?date=&days=` | 缓存课表（某天/连续 N 天） |
-| 状态 | `GET /status` | `task_running`（兼容 `worker_active`）+ 当前事件游标 |
+| 状态 | `GET /status` | `default_backend` + `task_running`（兼容 `worker_active`）+ 事件游标 |
 | 消费者 | `GET /consumers/{name}` · `POST /consumers/{name}/retry` | 消费状态与重试 |
 | 接口规范 | `GET /openapi.json` | OpenAPI 文档 |
 
 > **任务访问模式（access_mode）按底座原生能力声明**：`GET /backends` 的每个
 > 底座带 `supports_access_modes` 与 `access_modes` 列表。当前 Codex 声明
-> `read_only / workspace_write / full_access`（原生 sandbox），pi 为空。
-> `POST /tasks` 可带 `access_mode`；Codex 会映射到任务级 sandbox，pi 传未知
-> 模式返回 `400 unsupported_access_mode`。审批仍走 Interaction。
+> `read_only / workspace_write / full_access`（原生 sandbox，`plan_is_sandboxed=true`）；
+> pi 声明 `read_only / standard`（工具白名单，`plan_is_sandboxed=false`，read_only
+> 不加载显式扩展，但不是 OS 沙箱）。
+> `POST /tasks` 可带 `access_mode`；未知模式返回 `400 unsupported_access_mode`。
+> 审批仍走 Interaction。
 
 [事件与游标 →](events.md) · [可靠消费者与恢复 →](event-consumers.md)
 
