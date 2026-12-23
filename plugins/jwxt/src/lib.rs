@@ -90,7 +90,7 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
                     } else if !todo_route_ready {
                         Some("需 [notify] 默认出口，或 schedule run --target 显式指定".into())
                     } else if !ru41::app::schedule::local_schedule_reminders_enabled() {
-                        Some("本地日程提醒已归档（学习通云端负责提醒）；回滚设 RU41_LOCAL_SCHEDULE_REMINDERS=1".into())
+                        Some("本地提醒被 RU41_LOCAL_SCHEDULE_REMINDERS=0 关闭".into())
                     } else {
                         Some("课前 20 分钟提醒；启动时补发停机期间错过的课".into())
                     },
@@ -114,7 +114,7 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
             "class-remind" => {
                 if !ru41::app::schedule::local_schedule_reminders_enabled() {
                     anyhow::bail!(
-                        "本地日程提醒已归档（学习通云端负责提醒）；回滚请设 RU41_LOCAL_SCHEDULE_REMINDERS=1"
+                        "本地提醒被 RU41_LOCAL_SCHEDULE_REMINDERS=0 关闭；去掉该环境变量即可恢复"
                     );
                 }
                 jwxt.is_ready().then_some(()).context(

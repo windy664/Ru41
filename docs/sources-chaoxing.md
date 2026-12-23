@@ -101,10 +101,10 @@ ru41 schedule run chaoxing-schedule    # 常驻（compose 有 chaoxing-schedule 
 - 学习通没有 update：改时间 = delete + save；`save` 不返回 id，必须再 load 找 id。
 - 云端直读/直写接口：`/api/v1/calendar/cloud`（见 `docs/calendar-integration.md`）。
 - 隐私：开启后个人行程标题/地点会进学习通；默认开，介意就设 `schedule_sync = false`。
-- **本地提醒默认关闭**：Ru41 只镜像日程事件，提醒交给学习通 App；
-  `class-remind` 任务默认禁用，`todo-remind` 只发待办。回滚：
-  `RU41_LOCAL_SCHEDULE_REMINDERS=1`。
-  ⚠️ 学习通自己的提醒需在 App/网页开启，Ru41 不读取它的通知。
+- **本地提醒默认开启**：学习通只是云端日程数据库，通知仍由 Ru41 发；
+  反向镜像把云端手建日程写成本地 `event`，同样会被提醒。
+  临时关闭：`RU41_LOCAL_SCHEDULE_REMINDERS=0`。
+  ⚠️ Ru41 不读学习通的通知；学习通 App 自己的提醒是另一条通道。
 
 ## 数据模型与幂等键
 
