@@ -31,6 +31,9 @@ pub struct BackendDescriptor {
     /// 底座声明的原生访问选项；空数组表示不显示菜单。
     #[serde(default)]
     pub access_modes: Vec<AccessModeOption>,
+    /// `read_only` 是否是 OS 沙箱级隔离；pi 为 false（只是工具白名单）。
+    #[serde(default)]
+    pub plan_is_sandboxed: bool,
 }
 
 pub struct AgentRequest {

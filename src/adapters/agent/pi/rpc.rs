@@ -153,8 +153,20 @@ impl AgentBackend for PiAgent {
             model: self.model.clone(),
             contracts: vec![RunContract::AnalysisV1],
             supports_resume: self.session,
-            supports_access_modes: false,
-            access_modes: Vec::new(),
+            supports_access_modes: true,
+            access_modes: vec![
+                crate::ports::agent::AccessModeOption {
+                    id: "read_only".into(),
+                    label: "只读工具".into(),
+                    native: "tools=read,grep".into(),
+                },
+                crate::ports::agent::AccessModeOption {
+                    id: "standard".into(),
+                    label: "标准工具".into(),
+                    native: "tools=read,write,edit,bash".into(),
+                },
+            ],
+            plan_is_sandboxed: false,
         }
     }
     fn run(
@@ -263,10 +275,14 @@ impl PiAgent {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        // 任务级权限：pi 没有沙箱，read_only 只是工具白名单（不加载显式扩展）。
+        let access_mode = request.access_mode.as_deref();
         // 扩展：只加载配置里显式写下的那几个。
         // --no-extensions 保留（不做扩展发现），但 Pi 允许显式 -e 覆盖它。
-        for extension in &self.extensions {
-            command.arg("--extension").arg(extension);
+        if access_mode != Some("read_only") {
+            for extension in &self.extensions {
+                command.arg("--extension").arg(extension);
+            }
         }
         if let Some(extension) = &fallback_extension {
             command.arg("--extension").arg(extension);
@@ -274,9 +290,14 @@ impl PiAgent {
         for (key, value) in &self.extra_env {
             command.env(key, value);
         }
+        let effective_tools = match access_mode {
+            Some("read_only") => Some("read,grep".to_owned()),
+            Some("standard") => Some("read,write,edit,bash".to_owned()),
+            _ => self.tools.clone(),
+        };
         // 工具：给了白名单就按白名单开放，否则禁用全部工具（只做文本分析）。
         // 带工具时不能用「只输出 JSON summary」的分析用系统提示。
-        match self.tools.as_deref().filter(|t| !t.trim().is_empty()) {
+        match effective_tools.as_deref().filter(|t| !t.trim().is_empty()) {
             Some(tools) => {
                 // 带工具时仍要满足 analysis_v1 的结果契约：最后一条消息是 JSON summary。
                 command.args([

@@ -26,6 +26,7 @@ impl AgentBackend for CodexSession {
             supports_resume: false,
             supports_access_modes: true,
             access_modes: super::access_modes(),
+            plan_is_sandboxed: true,
         }
     }
     fn run(

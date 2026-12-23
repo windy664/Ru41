@@ -135,6 +135,25 @@ struct InteractionReplyParams {
 }
 
 #[derive(Serialize)]
+struct TaskSummaryDto {
+    id: i64,
+    backend: String,
+    status: ru41::domain::TaskStatus,
+    summary: Option<String>,
+}
+
+impl From<Task> for TaskSummaryDto {
+    fn from(task: Task) -> Self {
+        Self {
+            id: task.id,
+            backend: task.backend_id,
+            status: task.status,
+            summary: task.result.map(|result| result.summary),
+        }
+    }
+}
+
+#[derive(Serialize)]
 struct TaskDto {
     id: i64,
     backend: String,
@@ -386,7 +405,7 @@ fn tasks_list(state: &HandleState, params: TaskListParams) -> Result<Value, FfiE
         .tasks()
         .list(limit)
         .map_err(FfiError::from_anyhow)?;
-    let tasks: Vec<TaskDto> = tasks.into_iter().map(TaskDto::from).collect();
+    let tasks: Vec<TaskSummaryDto> = tasks.into_iter().map(TaskSummaryDto::from).collect();
     serde_json::to_value(tasks).map_err(json_error)
 }
 

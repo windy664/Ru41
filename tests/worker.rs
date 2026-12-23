@@ -22,6 +22,7 @@ impl AgentBackend for FakeAgent {
             supports_resume: false,
             supports_access_modes: false,
             access_modes: Vec::new(),
+            plan_is_sandboxed: false,
         }
     }
     fn run(
@@ -80,6 +81,7 @@ impl AgentBackend for EventfulAgent {
             supports_resume: false,
             supports_access_modes: false,
             access_modes: Vec::new(),
+            plan_is_sandboxed: false,
         }
     }
     fn run(
@@ -265,6 +267,7 @@ impl AgentBackend for FailingAgent {
             supports_resume: false,
             supports_access_modes: false,
             access_modes: Vec::new(),
+            plan_is_sandboxed: false,
         }
     }
     fn run(
@@ -404,6 +407,7 @@ async fn conversation_session_is_saved_and_resumed() {
                 supports_resume: true,
                 supports_access_modes: false,
                 access_modes: Vec::new(),
+                plan_is_sandboxed: false,
             }
         }
         fn run(
@@ -523,6 +527,7 @@ async fn conversation_resume_requires_matching_model() {
                 supports_resume: true,
                 supports_access_modes: false,
                 access_modes: Vec::new(),
+                plan_is_sandboxed: false,
             }
         }
         fn run(
@@ -651,6 +656,7 @@ impl AgentBackend for EchoAgent {
             supports_resume: false,
             supports_access_modes: false,
             access_modes: Vec::new(),
+            plan_is_sandboxed: false,
         }
     }
     fn run(
@@ -850,6 +856,7 @@ impl AgentBackend for ModeAgent {
             supports_resume: false,
             supports_access_modes: true,
             access_modes: ru41::adapters::agent::codex::access_modes(),
+            plan_is_sandboxed: true,
         }
     }
     fn run(

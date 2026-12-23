@@ -1,4 +1,4 @@
-use super::{CreateTask, TaskDto};
+use super::{CreateTask, TaskDto, TaskSummaryDto};
 use serde_json::{Value, json};
 
 pub(super) fn openapi_spec() -> Value {
@@ -17,7 +17,8 @@ pub(super) fn openapi_spec() -> Value {
             }
         }
     });
-    let task_array = json!({"type": "array", "items": {"$ref": "#/components/schemas/Task"}});
+    let task_array =
+        json!({"type": "array", "items": {"$ref": "#/components/schemas/TaskSummary"}});
     let mut spec = json!({
         "openapi": "3.1.0",
         "info": {
@@ -33,6 +34,7 @@ pub(super) fn openapi_spec() -> Value {
             "schemas": {
                 "Error": err,
                 "Task": component_schema::<TaskDto>(),
+                "TaskSummary": component_schema::<TaskSummaryDto>(),
                 "TaskStatus": component_schema::<crate::domain::TaskStatus>(),
                 "CreateTaskRequest": component_schema::<CreateTask>(),
                 "Backend": component_schema::<crate::ports::agent::BackendDescriptor>(),

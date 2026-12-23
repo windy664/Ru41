@@ -18,6 +18,7 @@ impl AgentBackend for TestBackend {
             supports_resume: false,
             supports_access_modes: false,
             access_modes: Vec::new(),
+            plan_is_sandboxed: false,
         }
     }
     fn run(

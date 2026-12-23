@@ -149,6 +149,7 @@ impl AgentBackend for CodexAgent {
             supports_resume: true,
             supports_access_modes: true,
             access_modes: super::access_modes(),
+            plan_is_sandboxed: true,
         }
     }
     fn run(

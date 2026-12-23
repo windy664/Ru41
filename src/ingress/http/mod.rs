@@ -280,6 +280,24 @@ struct TaskDto {
     prompt: String,
     summary: Option<String>,
 }
+#[derive(Serialize, schemars::JsonSchema)]
+struct TaskSummaryDto {
+    id: i64,
+    backend: String,
+    status: crate::domain::TaskStatus,
+    summary: Option<String>,
+}
+impl From<crate::domain::Task> for TaskSummaryDto {
+    fn from(t: crate::domain::Task) -> Self {
+        Self {
+            id: t.id,
+            backend: t.backend_id,
+            status: t.status,
+            summary: t.result.map(|r| r.summary),
+        }
+    }
+}
+
 impl From<crate::domain::Task> for TaskDto {
     fn from(t: crate::domain::Task) -> Self {
         Self {
@@ -355,7 +373,7 @@ fn default_limit() -> u32 {
 async fn list_tasks(
     State(s): State<ApiState>,
     Query(page): Query<Page>,
-) -> Result<Json<Vec<TaskDto>>, ApiError> {
+) -> Result<Json<Vec<TaskSummaryDto>>, ApiError> {
     if !(1..=1000).contains(&page.limit) {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid_limit"));
     }
@@ -409,6 +427,7 @@ async fn status(State(s): State<ApiState>) -> Result<Json<Value>, ApiError> {
         "worker_active": worker_active,
         "task_running": worker_active,
         "event_cursor": cursor,
+        "default_backend": s.default_backend,
         "store": if s.db_path.is_some() { "sqlite" } else { "unknown" },
     })))
 }

@@ -103,11 +103,17 @@ async fn task_lifecycle_over_http() {
     assert_eq!(status, StatusCode::OK);
     let list: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(list.as_array().unwrap().len(), 1);
+    assert!(
+        list[0].get("prompt").is_none(),
+        "list must not include full prompt: {list}"
+    );
+    assert_eq!(list[0]["summary"], serde_json::Value::Null);
 
     let id = body_list_id(&list);
     let (status, body) = get(&router, &format!("/api/v1/tasks/{id}")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("queued"));
+    assert!(body.contains("\"prompt\":\"你好\""), "{body}");
     // 存储侧同样可见：HTTP 与 CLI/QQ 共用同一应用服务。
     assert!(store.get(id).unwrap().is_some());
 
