@@ -106,6 +106,14 @@ pub enum Command {
         #[command(subcommand)]
         command: ScheduleCommand,
     },
+    /// 学习通笔记同步：Vault(Obsidian) ↔ 学习通笔记本（加密、分片、图片）。
+    Notes {
+        /// 已登录学习通的 Chromium CDP 端点
+        #[arg(long, default_value = "http://127.0.0.1:9222")]
+        cdp: String,
+        #[command(subcommand)]
+        command: NotesCommand,
+    },
     /// 知识库向量检索：索引 Obsidian vault，语义搜索笔记内容。
     Knowledge {
         #[command(subcommand)]
@@ -532,4 +540,54 @@ impl TodoPriorityArg {
             Self::High => crate::domain::todo::TodoPriority::High,
         }
     }
+}
+
+#[derive(Subcommand)]
+pub enum NotesCommand {
+    /// 列出文件夹
+    Folders {
+        #[arg(long, default_value = "root")]
+        parent: String,
+    },
+    /// 查看 Vault 状态
+    Status,
+    /// 同步一轮：先推本地改动，再拉远端
+    Run {
+        #[arg(long)]
+        folder: String,
+        #[arg(long)]
+        vault: std::path::PathBuf,
+        #[arg(long, default_value_t = 10)]
+        depth: u32,
+    },
+    /// 拉取一个文件夹（递归）
+    Pull {
+        #[arg(long)]
+        folder: String,
+        #[arg(long)]
+        out: std::path::PathBuf,
+        #[arg(long, default_value_t = 0)]
+        depth: u32,
+    },
+    /// 上传一个 Markdown 文件
+    Push {
+        #[arg(long)]
+        folder: String,
+        #[arg(long)]
+        file: std::path::PathBuf,
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// 建文件夹
+    Mkfolder {
+        #[arg(long, default_value = "root")]
+        parent: String,
+        #[arg(long)]
+        name: String,
+    },
+    /// 删文件夹
+    Rmfolder {
+        #[arg(long)]
+        cid: String,
+    },
 }

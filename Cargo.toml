@@ -49,6 +49,10 @@ serde = { version = "1", features = ["derive"] }
 schemars = { version = "0.8", features = ["derive"] }
 serde_json = "1"
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-native-roots"] }
+flate2 = "1"
+encoding_rs = "0.8"
+hmac = "0.12"
+sha2 = "0.10"
 thiserror = "2"
 toml = "0.9"
 futures-util = "0.3"

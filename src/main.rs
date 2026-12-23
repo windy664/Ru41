@@ -140,6 +140,7 @@ async fn main() -> Result<()> {
         | Command::Doctor { .. }
         | Command::Config { .. }
         | Command::Vault { .. }
+        | Command::Notes { .. }
         | Command::Status
         | Command::Dump => {
             unreachable!("handled by cli_ops")

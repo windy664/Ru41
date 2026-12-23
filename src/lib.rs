@@ -10,6 +10,7 @@ pub mod ingress;
 pub mod interactive;
 pub mod markdown;
 pub mod modules;
+pub mod notes;
 pub mod plugins;
 pub mod ports;
 pub mod privacy;

@@ -73,6 +73,9 @@ pub async fn try_run(cli: &Cli) -> Result<Option<OpsOutcome>> {
         Command::Status => Ok(Some(status::run(cli, false).await)),
         Command::Dump => Ok(Some(status::run(cli, true).await)),
         Command::Vault { command } => Ok(Some(vault::run(cli, command).await)),
+        Command::Notes { cdp, command } => Ok(Some(OpsOutcome::success(
+            crate::notes::cli::run(cdp, command).await?,
+        ))),
         _ => Ok(None),
     }
 }
