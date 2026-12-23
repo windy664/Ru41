@@ -1,8 +1,10 @@
 pub mod config;
+pub mod schedule_sync;
 pub mod service;
 pub mod source;
 
 pub use config::ChaoxingSection;
+pub use schedule_sync::{ChaoxingScheduleTracker, ScheduleSyncReport};
 pub use service::{
     ChaoxingConfig, ChaoxingPollReport, ChaoxingQrSigner, ChaoxingTracker, ChaoxingWorkPollReport,
     ChaoxingWorkTracker, sign_type_name,
@@ -55,6 +57,27 @@ pub fn build_work_tracker(
     ))
 }
 
+/// 日程镜像 tracker：本地事件/课表 → 学习通云端（复用核心 adapter 的 blocking client）。
+pub fn build_schedule_tracker(
+    config: &Config,
+    store: Arc<dyn TaskStore>,
+) -> Result<ChaoxingScheduleTracker> {
+    let chaoxing = config.sources.get::<crate::ChaoxingSection>("chaoxing")?;
+    let resolved = chaoxing.resolved(String::new())?;
+    let client = ru41::adapters::chaoxing::calendar::ChaoxingCalendarClient::new(
+        resolved.phone.clone(),
+        resolved.password.clone(),
+        resolved.cookie_path.clone(),
+    );
+    Ok(ChaoxingScheduleTracker::new(
+        store,
+        client,
+        config.todo.options()?,
+        resolved.schedule_sync_secs,
+        resolved.schedule_horizon_days,
+    ))
+}
+
 /// 注册表定义：chaoxing 的调度清单、两个 tracker（签到/作业）都在本模块内闭环。
 pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
     name: "chaoxing",
@@ -89,11 +112,28 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
                     }),
                 )
             },
+            ru41::modules::JobSchedule {
+                poll_command: Some("chaoxing schedule"),
+                run_command: Some("schedule run chaoxing-schedule"),
+                ..ru41::modules::JobSchedule::simple(
+                    "chaoxing-schedule",
+                    chaoxing
+                        .schedule_sync_secs
+                        .unwrap_or(config::ChaoxingSection::DEFAULT_SCHEDULE_SYNC_SECS),
+                    chaoxing.is_ready() && chaoxing.schedule_sync.unwrap_or(true),
+                    if !chaoxing.is_ready() {
+                        Some("需 sources.chaoxing 手机号与密码（或 RU41_XXT_PHONE/RU41_XXT_PASSWORD）".into())
+                    } else {
+                        Some("schedule_sync = false，日程镜像已关闭".into())
+                    },
+                )
+            },
         ]
     },
     tracker: |config, store, name| match name {
         "chaoxing" => Ok(Some(Box::new(build_tracker(config, store)?))),
         "chaoxing-work" => Ok(Some(Box::new(build_work_tracker(config, store)?))),
+        "chaoxing-schedule" => Ok(Some(Box::new(build_schedule_tracker(config, store)?))),
         _ => Ok(None),
     },
     qq_handlers: |_, _| Ok(Vec::new()),
@@ -131,6 +171,7 @@ fn chaoxing_cli(
     use anyhow::Context as _;
     enum Job {
         Work(ChaoxingWorkTracker),
+        Schedule(ChaoxingScheduleTracker),
         Sign(
             ChaoxingTracker,
             String,
@@ -144,6 +185,10 @@ fn chaoxing_cli(
     let prepared = (|| -> anyhow::Result<Job> {
         match args.first().map(String::as_str) {
             Some("work") => Ok(Job::Work(build_work_tracker(config, store.clone())?)),
+            Some("schedule") => Ok(Job::Schedule(build_schedule_tracker(
+                config,
+                store.clone(),
+            )?)),
             Some("sign") => {
                 let activity_id = args
                     .get(1)
@@ -208,13 +253,14 @@ fn chaoxing_cli(
                 ))
             }
             _ => anyhow::bail!(
-                "用法: ru41 chaoxing work|sign <活动ID> [--lat x] [--lon y] [--addr t] [--enc e] [--photo p]"
+                "用法: ru41 chaoxing work|schedule|sign <活动ID> [--lat x] [--lon y] [--addr t] [--enc e] [--photo p]"
             ),
         }
     })();
     Box::pin(ru41::plugins::bridge(async move {
         let value = match prepared? {
             Job::Work(tracker) => serde_json::to_value(tracker.poll_once().await?)?,
+            Job::Schedule(tracker) => serde_json::to_value(tracker.poll_once().await?)?,
             Job::Sign(tracker, activity_id, lat, lon, addr, enc, photo) => serde_json::to_value(
                 tracker
                     .sign_manual(

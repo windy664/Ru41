@@ -69,6 +69,36 @@ stucoursemiddle（进课）→ 提取 enc/openc/workEnc 三件套
 ru41 chaoxing work     # 采集一轮作业并按需提醒/同步（cron 友好）
 ```
 
+## 日程镜像（chaoxing-schedule，2026-12-23）
+
+把本地 `event`（个人行程 + jwxt 课表生成的事件）单向镜像到学习通「我的日程」。
+独立低频任务，与签到/作业互不影响。
+
+```toml
+[chaoxing]
+# 默认 true；false 关闭镜像
+schedule_sync = true
+# 轮询间隔（秒），默认 600
+schedule_sync_secs = 600
+# 向前看多少天，默认 14
+schedule_horizon_days = 14
+```
+
+```bash
+ru41 chaoxing schedule                 # 手动跑一轮
+ru41 schedule run chaoxing-schedule    # 常驻（compose 有 chaoxing-schedule 服务）
+```
+
+- 幂等键：`event_id@occurrence_starts_at`，映射存
+  `chaoxing_schedule_state/links`（整份文档 + revision CAS）。
+- 周期事件先展开成 occurrence 再推（学习通没有 weekly 重复）。
+- 标题带地点：`课程 @教室`。
+- 跳过 `source.channel="chaoxing"`，防止反向镜像成环。
+- 只删**未来**的外部条目；过去只删映射，不抹历史。
+- 学习通没有 update：改时间 = delete + save；`save` 不返回 id，必须再 load 找 id。
+- 云端直读/直写接口：`/api/v1/calendar/cloud`（见 `docs/calendar-integration.md`）。
+- 隐私：开启后个人行程标题/地点会进学习通；默认开，介意就设 `schedule_sync = false`。
+
 ## 数据模型与幂等键
 
 - records kind `chaoxing_sign`，key `{courseId}#{activityId}`：活动快照

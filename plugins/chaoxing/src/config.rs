@@ -40,6 +40,12 @@ pub struct ChaoxingConfig {
     /// enc 样本库路径（科研线：QR 窗口探测 + 照片解码样本的 JSONL 落盘）；
     /// None 关闭采集。缺省 /data/chaoxing/enc-samples.jsonl。
     pub enc_sample_path: Option<std::path::PathBuf>,
+    /// 把本地行程/课表镜像到学习通日程；默认开。
+    pub schedule_sync: bool,
+    /// 日程镜像轮询间隔（秒），默认 600。
+    pub schedule_sync_secs: u64,
+    /// 日程镜像向前看多少天，默认 14。
+    pub schedule_horizon_days: i64,
 }
 
 /// 学习通签到监控配置；chaoxing poll/run/sign 使用。
@@ -88,6 +94,12 @@ pub struct ChaoxingSection {
     pub work_vault_task_dirs: Option<String>,
     /// enc 样本库路径（科研线）；缺省开在 /data。
     pub enc_sample_path: Option<String>,
+    /// 把本地行程/课表镜像到学习通日程；默认 true。
+    pub schedule_sync: Option<bool>,
+    /// 日程镜像轮询间隔（秒），默认 600。
+    pub schedule_sync_secs: Option<u64>,
+    /// 日程镜像向前看多少天，默认 14。
+    pub schedule_horizon_days: Option<i64>,
 }
 
 impl ChaoxingSection {
@@ -97,6 +109,10 @@ impl ChaoxingSection {
     pub const DEFAULT_WORK_POLL_SECS: u64 = 1800;
     /// 临期提醒窗口（天）默认值。
     pub const DEFAULT_WORK_DUE_DAYS: i64 = 3;
+    /// 日程镜像间隔（秒）默认值。
+    pub const DEFAULT_SCHEDULE_SYNC_SECS: u64 = 600;
+    /// 日程镜像向前看（天）默认值。
+    pub const DEFAULT_SCHEDULE_HORIZON_DAYS: i64 = 14;
     /// cookie 持久化路径默认值。
     pub const DEFAULT_COOKIE_PATH: &str = ".ru41/chaoxing/cookies.json";
     /// Vault 学期目录默认值——必须与 sources.zhihuishu 的缺省一致，
@@ -165,6 +181,13 @@ impl ChaoxingSection {
                     .unwrap_or_else(|| "/data/chaoxing/enc-samples.jsonl".into())
                     .into(),
             ),
+            schedule_sync: self.schedule_sync.unwrap_or(true),
+            schedule_sync_secs: self
+                .schedule_sync_secs
+                .unwrap_or(Self::DEFAULT_SCHEDULE_SYNC_SECS),
+            schedule_horizon_days: self
+                .schedule_horizon_days
+                .unwrap_or(Self::DEFAULT_SCHEDULE_HORIZON_DAYS),
         })
     }
 

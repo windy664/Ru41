@@ -236,21 +236,31 @@ FFI 不新增云端方法：iOS 静态库没有网络/插件能力；外部日�
 - 冒烟：`examples/calendar_cloud_smoke.rs`（真实云端读取未来 7 天）。
 - 验证：真实账号 create → reload 拿到 id → delete → 复查为空；未留测试数据。
 
-### Phase 1：本地 → 云端单向镜像（下一步）
+### Phase 1：本地 → 云端单向镜像（已落地）
 
-1. `plugins/chaoxing/src/source/client.rs` 加 office schedule 方法
-   （ensure/load/save/delete）。
-2. `plugins/chaoxing/src/schedule_sync.rs`：本地事件 → 外部，状态文档 + 幂等 + link。
-3. `ChaoxingSection` 加 `schedule_sync` / `schedule_sync_secs` / `schedule_horizon_days`。
-4. `DEF.schedule` 注册 `chaoxing-schedule`；`DEF.tracker` 装配；CLI `chaoxing schedule`。
-5. 测试：mock office 服务（save/load/delete）+ 幂等/取消/改时间用例；真机 smoke。
-6. 文档：`docs/sources-chaoxing.md` 补同步章节；`config.example.toml` 补字段。
+- `plugins/chaoxing/src/schedule_sync.rs`：本地 `event` → 学习通，
+  状态文档 `chaoxing_schedule_state/links`，幂等 + adopt + 未来删除。
+- `ChaoxingSection` 新增 `schedule_sync`（默认 true）/ `schedule_sync_secs`（600）/
+  `schedule_horizon_days`（14）。
+- `DEF.schedule` 注册 `chaoxing-schedule`，`DEF.tracker` 装配；
+  CLI `ru41 chaoxing schedule`；compose 增加 `chaoxing-schedule` 服务。
+- 实测（真实账号）：
+  - 第一轮 `desired=14, adopted=13, created=1, links=14`；
+  - 第二轮 `desired=14, unchanged=14, created=0`（幂等通过）；
+  - 本地课表事件与云端已上传条目按 `(title,start)` 认领，没有重复。
+- 仍保留：本地 `event` 与提醒（LEGACY 注释），`/api/v1/calendar` 默认读本地。
 
-### Phase 2：反向镜像
+### Phase 2：反向镜像（下一步）
 
 - 拉外部事件 → 本地 `event`（`source.channel="chaoxing"`）；
 - `GET /api/v1/calendar/sync` + SDK 状态；
 - 冲突/删除策略；避免回流循环。
+
+### Phase 3：切换默认来源 / 停本地
+
+- 把 `/api/v1/calendar` 默认切到云端（或加 `?source=cloud` 迁移开关）；
+- 本地 `ScheduleService`/提醒加配置开关停用，代码保留；
+- 切换前先做反向镜像，否则学习通里手建的日程在 Ru41 看不到。
 
 ### Phase 3：核心统一源（只在需要时）
 
@@ -272,7 +282,8 @@ FFI 不新增云端方法：iOS 静态库没有网络/插件能力；外部日�
 6. **时区**：统一用 `TodoOptions.offset_seconds` 的本地墙钟；不要用 UTC 直接格式化。
 7. **节假日/调课**：课表原样同步；元旦等假期需要人工删或后续加校历。
 8. **凭证/限流**：复用插件登录，频率 10 分钟；不要每次同步重新登录。
-9. **隐私**：课程名/教室/个人行程标题会进学习通；开关默认关，开启时在配置里写清楚。
+9. **隐私**：课程名/教室/个人行程标题会进学习通；`schedule_sync` 默认开，
+   介意就设 `schedule_sync = false`。
 10. **不要同步 `source.channel="chaoxing"` 的事件**：Phase 2 反向镜像后否则会成环。
 
 ---
@@ -290,10 +301,6 @@ FFI 不新增云端方法：iOS 静态库没有网络/插件能力；外部日�
 
 ## 10. 建议
 
-云端读写已经可用（`/api/v1/calendar/cloud` + SDK）。下一步建议按 **方案 B + Phase 1**
-在插件里做单向镜像：本地事件/课表 → 学习通；跑稳之后再切换
-`/api/v1/calendar` 的默认来源，并把本地 `ScheduleService`/提醒标记为 LEGACY
-（代码保留、配置开关停用）。
-
-这样风险最小、上线最快，也符合「附属功能进插件、核心只留稳定接口」的仓库纪律。
-等真的需要「多来源统一读」时，再把 `CalendarSource` 抽象搬进核心。
+云端读写 + 本地→云端单向镜像都已落地并实测幂等。下一步优先做 **Phase 2 反向镜像**，
+再切换 `/api/v1/calendar` 默认来源并停本地提醒（代码保留）。这样学习通里手建的日程
+也能在 Ru41/FFI 看到，切换才不会丢数据。

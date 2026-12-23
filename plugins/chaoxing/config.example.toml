@@ -12,6 +12,12 @@ auto_sign = false
 # photo_path = "/data/sign.jpg"
 work_poll_secs = 1800
 work_due_days = 3
+# 把本地行程/课表镜像到学习通日程；默认 true，false 可关闭
+schedule_sync = true
+# 日程镜像轮询间隔（秒），默认 600
+schedule_sync_secs = 600
+# 日程镜像向前看多少天，默认 14
+schedule_horizon_days = 14
 work_todo_sync = true
 work_vault_sync = true
 vault_course_dir = "01-Courses-课程/2026-Fall-大一上"

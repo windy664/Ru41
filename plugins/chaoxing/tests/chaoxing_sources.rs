@@ -511,6 +511,9 @@ fn make_tracker_full_with_password(
             vault_courses: Default::default(),
             work_vault_task_dirs: ru41::ports::vault::VaultTaskDirs::All,
             enc_sample_path: None,
+            schedule_sync: false,
+            schedule_sync_secs: 600,
+            schedule_horizon_days: 14,
         },
     )
 }
@@ -1442,6 +1445,9 @@ fn make_work_tracker(
             vault_courses: Default::default(),
             work_vault_task_dirs: ru41::ports::vault::VaultTaskDirs::All,
             enc_sample_path: None,
+            schedule_sync: false,
+            schedule_sync_secs: 600,
+            schedule_horizon_days: 14,
         },
         ru41::domain::todo::TodoOptions {
             offset_seconds: 28_800,

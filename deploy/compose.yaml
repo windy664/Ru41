@@ -118,6 +118,13 @@ services:
     volumes: *ru41-volumes
     command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "schedule", "run", "chaoxing-work"]
 
+  # 本地行程/课表 → 学习通日程的单向镜像（默认 10 分钟一轮）。
+  chaoxing-schedule:
+    <<: *ru41-common
+    profiles: [chaoxing]
+    volumes: *ru41-volumes
+    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "schedule", "run", "chaoxing-schedule"]
+
   todo:
     <<: *ru41-common
     profiles: [todo]
