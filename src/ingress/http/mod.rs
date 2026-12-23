@@ -1,4 +1,5 @@
 mod calendar;
+mod calendar_cloud;
 mod consumers;
 mod events;
 mod stream;
@@ -8,6 +9,7 @@ mod openapi;
 mod timetable;
 mod todos;
 use crate::{
+    app::calendar_cloud::CalendarCloudService,
     app::interactions::InteractionService,
     app::knowledge::KnowledgeService,
     app::task::TaskService,
@@ -38,6 +40,8 @@ pub struct ApiState {
     pub todo_options: TodoOptions,
     /// 知识库服务；未配置时为 None（检索接口返回 503）。
     pub knowledge: Option<Arc<KnowledgeService>>,
+    /// 学习通云端日程；未配置 chaoxing 凭证/Cookie 时为 None。
+    pub calendar_cloud: Option<Arc<CalendarCloudService>>,
     /// SQLite 路径：`/status` 用它判断是否有 worker 持有租约。
     pub db_path: Option<std::path::PathBuf>,
     /// 按任务的运行事件流；None 时 `/tasks/{id}/stream` 返回 503。
@@ -71,6 +75,7 @@ impl ApiState {
             default_backend,
             todo_options: TodoOptions::default(),
             knowledge: None,
+            calendar_cloud: None,
             db_path: None,
             run_events: None,
             token: token.into(),
@@ -86,6 +91,15 @@ impl ApiState {
     /// 挂载知识库服务（`ru41 serve` 从 `[knowledge]` 配置注入）。
     pub fn with_knowledge(mut self, knowledge: Option<Arc<KnowledgeService>>) -> Self {
         self.knowledge = knowledge;
+        self
+    }
+
+    /// 挂载学习通云端日程（`ru41 serve` 从 `[sources.chaoxing]` 注入）。
+    pub fn with_calendar_cloud(
+        mut self,
+        calendar_cloud: Option<Arc<CalendarCloudService>>,
+    ) -> Self {
+        self.calendar_cloud = calendar_cloud;
         self
     }
 
@@ -134,6 +148,14 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/v1/calendar/today", get(calendar::today))
         .route("/api/v1/calendar/conflicts", get(calendar::conflicts))
         .route("/api/v1/calendar/{id}/cancel", post(calendar::cancel))
+        .route(
+            "/api/v1/calendar/cloud",
+            get(calendar_cloud::list).post(calendar_cloud::create),
+        )
+        .route(
+            "/api/v1/calendar/cloud/{id}/cancel",
+            post(calendar_cloud::cancel),
+        )
         .route("/api/v1/knowledge/search", get(knowledge::search))
         .route("/api/v1/timetable", get(timetable::show))
         .route("/api/v1/consumers/{name}", get(consumers::get_consumer))

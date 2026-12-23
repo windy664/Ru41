@@ -2,6 +2,9 @@
 //!
 //! 复用 `app::schedule::ScheduleService`；与 `/api/v1/events`（持久化事件流 SSE）
 //! 不是同一件事，路径刻意分开。
+//!
+//! LEGACY / 迁移期：学习通云端读写已接入 `/api/v1/calendar/cloud`；
+//! 本组接口保留用于兼容与回滚，**不要删除**。
 
 use super::{ApiError, ApiState, blocking, blocking_input};
 use crate::{

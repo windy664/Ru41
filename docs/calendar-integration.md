@@ -177,63 +177,66 @@ value = {
 | SDK | `Ru41::events()` / `add_event` / `upcoming_events` | 同服务 |
 | FFI | `calendar.list/today/conflicts/create/cancel` | 薄核心 SQLite |
 
-**这些就是「日程接口」的主体**。同步是写入侧的后台任务，不需要新读接口。
+**这些是本地日程接口**；迁移期继续可用。
 
-### 6.2 建议新增：同步状态（Phase 1 可选）
+### 6.2 已实现：学习通云端日程读写
 
-```
-GET /api/v1/calendar/sync
-→ {
-  "sources": [
-    {
-      "source": "chaoxing",
-      "enabled": true,
-      "last_sync": 1797830000,
-      "created": 3,
-      "adopted": 12,
-      "deleted": 1,
-      "failed": 0,
-      "horizon_days": 14
-    }
-  ]
-}
-```
+| 面 | 接口 | 说明 |
+|---|---|---|
+| HTTP | `GET /api/v1/calendar/cloud?days=7&limit=200` | 未来 N 天云端日程 |
+| HTTP | `GET /api/v1/calendar/cloud?year=2026&month=12` | 某月（office load 窗口，按时间过滤） |
+| HTTP | `POST /api/v1/calendar/cloud` | 新建云端日程：`{title, starts_at, ends_at}` |
+| HTTP | `POST /api/v1/calendar/cloud/{id}/cancel` | 删除云端日程 |
+| SDK | `Ru41::calendar_cloud()` | → `Option<CalendarCloudService>` |
+| SDK | `Ru41::upcoming_cloud_events(days, limit)` | → `Vec<CloudEvent>` |
+| SDK | `CalendarCloudService::{list_month,list_range,create,delete}` | 阻塞 HTTP（SDK 同步风格） |
+| CLI | `cargo run --example calendar_cloud_smoke` | 冒烟读取未来 7 天 |
 
-- 插件写完一轮后把状态写进 `kind="calendar_sync"`、`id="chaoxing"` 的文档；
-- 核心 HTTP 只做通用读取（不认识学习通细节）；
-- SDK 对应 `Ru41::calendar_sync_status()`。
+- 响应 `CloudEvent`：`id/title/start_time/end_time/starts_at/ends_at`
+  （原始墙钟 + Unix 秒都给）。
+- 鉴权复用 `[sources.chaoxing]` 的 `phone/password/cookie_path`
+  （`RU41_XXT_PHONE` / `RU41_XXT_PASSWORD` 优先）；没有凭证且没有 Cookie 时
+  云端接口返回 `503 calendar_cloud_not_configured`。
+- 只支持 **create / delete**；改时间 = delete + create（学习通没有 update）。
+- HTTP 内部走 `spawn_blocking`；不要在云端接口上做高频轮询。
 
-### 6.3 建议新增：手动触发（可选）
+### 6.3 未实现：手动触发同步
 
-- CLI：`ru41 chaoxing schedule` 最直接（插件已有 CLI 钩子）。
-- HTTP `POST /api/v1/calendar/sync`：先写 `calendar_sync_request` 文档，插件下一轮看到后执行；
-  返回 `202`。不建议在 HTTP 请求里同步做网络同步（超时/阻塞）。
-- 若不做 HTTP 触发，状态接口 + CLI 已够用。
+- CLI：`ru41 chaoxing schedule`（插件单向同步落地时再加）。
+- HTTP `POST /api/v1/calendar/sync`：需要插件轮询请求文档，当前未做。
+- 当前云端读写是**直接同步**的，不需要后台任务；后台任务只用于“本地 → 云端镜像”。
 
-### 6.4 类型草图（只为对齐，不急着落代码）
+### 6.4 类型
 
 ```rust
-// 插件状态文档的形态（核心只做 serde_json 透传）
-pub struct CalendarSyncStatus {
-    pub source: String,
-    pub enabled: bool,
-    pub last_sync: Option<i64>,
-    pub created: u32,
-    pub adopted: u32,
-    pub deleted: u32,
-    pub failed: u32,
-    pub horizon_days: i64,
+pub struct CloudEvent {
+    pub id: String,
+    pub title: String,
+    pub start_time: String, // 本地墙钟
+    pub end_time: String,
+    pub starts_at: i64,     // Unix 秒
+    pub ends_at: i64,
 }
 ```
 
-FFI 不新增同步方法：iOS 静态库没有网络/插件能力，外部日程通过反向镜像进本地
+FFI 不新增云端方法：iOS 静态库没有网络/插件能力；外部日程通过反向镜像进本地
 `event` 后，`calendar.list` 自然可见。
 
 ---
 
 ## 7. 实施计划
 
-### Phase 1：单向同步（推荐先做）
+### 本轮已落地：云端读写接口
+
+- `src/adapters/chaoxing/calendar.rs`：登录/Cookie、office load/save/delete、
+  时间解析（3 个单测）。
+- `src/app/calendar_cloud.rs`：`CalendarCloudService`、`CloudEvent`。
+- `src/ingress/http/calendar_cloud.rs`：`/api/v1/calendar/cloud` 读写。
+- SDK：`Ru41::calendar_cloud()`、`upcoming_cloud_events()`。
+- 冒烟：`examples/calendar_cloud_smoke.rs`（真实云端读取未来 7 天）。
+- 验证：真实账号 create → reload 拿到 id → delete → 复查为空；未留测试数据。
+
+### Phase 1：本地 → 云端单向镜像（下一步）
 
 1. `plugins/chaoxing/src/source/client.rs` 加 office schedule 方法
    （ensure/load/save/delete）。
@@ -287,6 +290,10 @@ FFI 不新增同步方法：iOS 静态库没有网络/插件能力，外部日�
 
 ## 10. 建议
 
-先按 **方案 B + Phase 1** 落地：插件里做单向同步，核心接口保持现状。
+云端读写已经可用（`/api/v1/calendar/cloud` + SDK）。下一步建议按 **方案 B + Phase 1**
+在插件里做单向镜像：本地事件/课表 → 学习通；跑稳之后再切换
+`/api/v1/calendar` 的默认来源，并把本地 `ScheduleService`/提醒标记为 LEGACY
+（代码保留、配置开关停用）。
+
 这样风险最小、上线最快，也符合「附属功能进插件、核心只留稳定接口」的仓库纪律。
 等真的需要「多来源统一读」时，再把 `CalendarSource` 抽象搬进核心。

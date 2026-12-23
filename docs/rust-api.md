@@ -69,7 +69,8 @@ let ru41 = Ru41::builder()
 |---|---|---|
 | `tasks()` | `TaskService` | 入队、查询、取消、重试、attempts |
 | `todos()` | `TodoService` | 待办增删查改、提醒 |
-| `events()` | `ScheduleService` | 日程增删、周期展开、冲突、提醒 |
+| `events()` | `ScheduleService` | 本地日程增删、周期展开、冲突、提醒（迁移期保留） |
+| `calendar_cloud()` | `Option<CalendarCloudService>` | 学习通云端日程读写（未配置凭证/Cookie 返回 `None`） |
 | `secrets()` | `SecretService` | 凭据增删查、解封、`exec` / `exec_blocking`、审计 |
 | `interactions()` | `InteractionService` | 交互请求与答复 |
 | `knowledge()` | `Option<Arc<KnowledgeService>>` | 知识库索引与检索（未配置返回 `None`） |
@@ -79,10 +80,28 @@ let ru41 = Ru41::builder()
 
 - `add_todo` / `list_todos`
 - `add_event` / `upcoming_events`
+- `upcoming_cloud_events`（学习通云端；未配置返回空）
 - `enqueue_task` / `list_tasks`
 
 需要更细的参数（如 `TodoOptions`、`NotifyRoute`）时直接用服务本身的公开方法；
 服务方法仍然是 `anyhow::Result`，SDK 便利方法会映射成 [`ApiError`]。
+
+### 学习通云端日程
+
+```rust
+let Some(cloud) = ru41.calendar_cloud()? else {
+    return Ok(()); // 未配置 [sources.chaoxing] 凭证/Cookie
+};
+let now = ru41.now();
+let events = cloud.list_range(now, now + 7 * 86400)?;   // 未来 7 天
+let item = cloud.create("例会", now + 3600, now + 7200)?;
+cloud.delete(&item.id)?;
+```
+
+- 方法内部是阻塞 HTTP（与 SDK 同步风格一致），适合 CLI/后台工具；
+- HTTP 入口是 `/api/v1/calendar/cloud`（内部 `spawn_blocking`）；
+- 学习通没有 update，改时间 = delete + create；
+- 返回 `CloudEvent`：`id/title/start_time/end_time/starts_at/ends_at`。
 
 ## 凭据安全
 

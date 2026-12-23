@@ -37,6 +37,7 @@ pub use error::{ApiError, ApiErrorKind};
 
 use crate::{
     app::{
+        calendar_cloud::{CalendarCloudService, CloudEvent},
         interactions::InteractionService,
         knowledge::KnowledgeService,
         obsidian::{ObsidianSectionExt, ObsidianService},
@@ -158,6 +159,31 @@ impl Ru41 {
 
     pub fn events(&self) -> ScheduleService {
         ScheduleService::new(self.store.clone(), self.todo_options)
+    }
+
+    /// 学习通云端日程；未配置 chaoxing 凭证/Cookie 时返回 `None`。
+    ///
+    /// 方法本身是阻塞 HTTP（与 SDK 的同步风格一致），适合 CLI/后台工具；
+    /// HTTP 入口请走 `/api/v1/calendar/cloud`（内部 `spawn_blocking`）。
+    pub fn calendar_cloud(&self) -> Result<Option<CalendarCloudService>, ApiError> {
+        CalendarCloudService::from_config(&self.config, self.todo_options).map_err(ApiError::from)
+    }
+
+    /// 云端未来 `days` 天的日程；未配置云端时返回空列表。
+    pub fn upcoming_cloud_events(
+        &self,
+        days: i64,
+        limit: usize,
+    ) -> Result<Vec<CloudEvent>, ApiError> {
+        let Some(service) = self.calendar_cloud()? else {
+            return Ok(Vec::new());
+        };
+        let now = self.now();
+        let mut events = service
+            .list_range(now, now + days * 86400)
+            .map_err(ApiError::from)?;
+        events.truncate(limit);
+        Ok(events)
     }
 
     pub fn secrets(&self) -> SecretService {

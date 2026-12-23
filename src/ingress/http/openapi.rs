@@ -48,6 +48,8 @@ pub(super) fn openapi_spec() -> Value {
                 "EventItem": component_schema::<crate::domain::schedule::EventItem>(),
                 "EventOccurrence": component_schema::<crate::domain::schedule::EventOccurrence>(),
                 "CreateEventRequest": component_schema::<super::calendar::CreateEvent>(),
+                "CloudEvent": component_schema::<crate::app::calendar_cloud::CloudEvent>(),
+                "CreateCloudEventRequest": component_schema::<super::calendar_cloud::CreateCloudEvent>(),
                 "KnowledgeHit": component_schema::<crate::app::knowledge::KnowledgeHit>()
             }
         },
@@ -155,6 +157,19 @@ pub(super) fn openapi_spec() -> Value {
             "/calendar/{id}/cancel": {
                 "post": {"summary": "取消日程", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
                     "responses": {"200": {"description": "已更新", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EventItem"}}}}, "400": {"description": "不存在或已取消"}}}},
+            "/calendar/cloud": {
+                "get": {"summary": "学习通云端日程（未配置时 503）", "parameters": [
+                    {"name": "days", "in": "query", "schema": {"type": "integer", "default": 7, "minimum": 1, "maximum": 365}},
+                    {"name": "year", "in": "query", "schema": {"type": "integer"}},
+                    {"name": "month", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 12}},
+                    {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 200, "minimum": 1, "maximum": 500}}],
+                    "responses": {"200": {"description": "云端日程", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/CloudEvent"}}}}}, "503": {"description": "未配置学习通凭证"}}},
+                "post": {"summary": "新建学习通云端日程（未配置时 503）",
+                    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CreateCloudEventRequest"}}}},
+                    "responses": {"201": {"description": "已创建", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CloudEvent"}}}}, "400": {"description": "输入非法"}, "503": {"description": "未配置学习通凭证"}}}},
+            "/calendar/cloud/{id}/cancel": {
+                "post": {"summary": "删除学习通云端日程", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "已删除"}, "400": {"description": "删除失败"}, "503": {"description": "未配置学习通凭证"}}}},
             "/status": {
                 "get": {"summary": "服务状态：是否有 worker、当前事件游标",
                     "responses": {"200": {"description": "返回 worker_active、event_cursor、store"}}}
