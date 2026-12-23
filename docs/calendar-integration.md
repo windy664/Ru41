@@ -141,12 +141,15 @@ value = {
      （避免把历史日程抹掉）。
 5. 失败不写 link；下一轮自然重试。
 
-### 4.4 反向镜像（Phase 2）
+### 4.4 反向镜像（已落地）
 
-- 拉学习通事件，跳过已有 link 的，其余在本地建 `kind=event`：
-  `source.channel="chaoxing"`，`source_id=<external id>`。
-- 这样 FFI/HTTP/SDK 不改就能看到外部日程。
-- 不自动取消本地非 chaoxing 来源的事件（避免误删用户手动建的）。
+- 拉学习通事件，跳过已有 outbound link 的，其余在本地建 `kind=event`：
+  `id="evt_cx_<external id>"`，`source.channel="chaoxing"`，`source_id=<external id>`。
+- 稳定 id + CAS 更新；云端删除后，本地镜像置 `cancelled`。
+- **课表类去重**：用 `jwxt_timetable` + `jwxt_meta` 算出窗口内的课表键
+  `(课程 @教室, 开始秒)`；云端课表条目不抄本地副本，已存在的课表镜像直接取消。
+- outbound 跳过 `source.channel="chaoxing"`，不会回流成环。
+- 不取消本地非 chaoxing 来源的事件（避免误删用户手动建的）。
 
 ---
 
@@ -250,19 +253,22 @@ FFI 不新增云端方法：iOS 静态库没有网络/插件能力；外部日�
   - 本地课表事件与云端已上传条目按 `(title,start)` 认领，没有重复。
 - 仍保留：本地 `event` 与提醒（LEGACY 注释），`/api/v1/calendar` 默认读本地。
 
-### Phase 2：反向镜像（下一步）
+### Phase 2：反向镜像（已落地）
 
-- 拉外部事件 → 本地 `event`（`source.channel="chaoxing"`）；
-- `GET /api/v1/calendar/sync` + SDK 状态；
-- 冲突/删除策略；避免回流循环。
+- 云端条目（无 outbound link）→ 本地 `evt_cx_<id>`（`source.channel="chaoxing"`）；
+- 课表类按 `jwxt_timetable` 键去重，不产生本地重复副本；
+- 云端删除 → 本地镜像 `cancelled`；
+- 实测：手建一条云端事件 → `pulled=1`；删云端 → `pulled_cancelled=1`；
+  之前误抄的 14 条课表镜像已全部取消。
+- 未做：`GET /api/v1/calendar/sync` 状态接口（可选）。
 
 ### Phase 3：切换默认来源 / 停本地
 
 - 把 `/api/v1/calendar` 默认切到云端（或加 `?source=cloud` 迁移开关）；
 - 本地 `ScheduleService`/提醒加配置开关停用，代码保留；
-- 切换前先做反向镜像，否则学习通里手建的日程在 Ru41 看不到。
+- 反向镜像已就绪，切换后学习通里手建的日程也能在 Ru41/FFI 看到。
 
-### Phase 3：核心统一源（只在需要时）
+### Phase 4：核心统一源（只在需要时）
 
 - `ports::calendar::CalendarSource` trait、多 provider、读时合并；
 - 不建议现在做：会把插件凭证/网络逻辑拉进核心。

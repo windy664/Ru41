@@ -94,6 +94,9 @@ ru41 schedule run chaoxing-schedule    # 常驻（compose 有 chaoxing-schedule 
 - 周期事件先展开成 occurrence 再推（学习通没有 weekly 重复）。
 - 标题带地点：`课程 @教室`。
 - 跳过 `source.channel="chaoxing"`，防止反向镜像成环。
+- **反向镜像**：云端里没有 outbound link 的条目会写成本地
+  `evt_cx_<云端id>`（`source.channel="chaoxing"`），云端删除后本地镜像置 `cancelled`。
+  课表类条目按 `jwxt_timetable` 的 `(课程 @教室, 开始秒)` 去重，不抄重复副本。
 - 只删**未来**的外部条目；过去只删映射，不抹历史。
 - 学习通没有 update：改时间 = delete + save；`save` 不返回 id，必须再 load 找 id。
 - 云端直读/直写接口：`/api/v1/calendar/cloud`（见 `docs/calendar-integration.md`）。
