@@ -200,12 +200,25 @@ pub struct NotesSection {
     pub headless: Option<bool>,
     /// Chromium profile 目录；不写用引擎默认。
     pub profile_dir: Option<String>,
+    /// 常驻同步间隔（秒）；默认 300，`ru41 schedule run notes` 用。
+    pub interval_secs: Option<u64>,
 }
 
 impl NotesSection {
     pub const DEFAULT_BACKEND: &str = "chaoxing";
     pub const DEFAULT_DEPTH: u32 = 20;
     pub const DEFAULT_CDP: &str = "http://127.0.0.1:9222";
+    pub const DEFAULT_INTERVAL_SECS: u64 = 300;
+
+    /// 配置是否可用于同步：vault 有来源，且后端不是 none。
+    pub fn sync_ready(&self, obsidian_vault: Option<&str>) -> bool {
+        let has_vault = self
+            .vault_path
+            .as_deref()
+            .or(obsidian_vault)
+            .is_some_and(|v| !v.trim().is_empty());
+        has_vault && !matches!(self.backend_name(), "none")
+    }
 
     /// 生效的后端名（空值回落默认）。
     pub fn backend_name(&self) -> &str {

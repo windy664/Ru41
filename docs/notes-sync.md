@@ -65,6 +65,9 @@ ru41 notes bootstrap --folder <Vault cid> --vault "$VAULT" --depth 20
 - 配置：`[notes].backend = "chaoxing" | "git" | "none"`，`vault_path` 不写则复用
   `[obsidian].vault_path`；
 - 命令：`ru41 notes sync [--full]` 按配置跑一轮；`ru41 notes backends` 列出实现；
+- 调度：内建 `notes` job（`ru41 schedule list` 可见），`ru41 schedule run notes`
+  常驻按 `[notes].interval_secs`（默认 300s）轮询；插件只写本地 Vault 文件，
+  同步由这个 job 负责；
 - 引擎实现在独立项目 `windy664/chaoxing-notes`，ru41 以源码依赖引入
   （`chaoxing-notes = { git = ... }`），不再复制代码；`ru41 notes run/pull/...`
   只是把命令转给该引擎；

@@ -6,6 +6,8 @@
 
 pub use ru41_plugin_api::module::*;
 
+pub mod notes;
+
 /// 分布式注册表：各模块在自己的 mod.rs 里用
 /// `#[linkme::distributed_slice(MODULES)] pub static DEF: ModuleDef = ...`
 /// 自注册，新增附属不再编辑本文件的注册清单。

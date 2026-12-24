@@ -145,6 +145,7 @@ app_secret = ""
 # spawn_browser = true           # 由 ru41 拉起持久 profile 的 Chromium
 # headless = true
 # profile_dir = "/data/chaoxing-profile"
+# interval_secs = 300           # ru41 schedule run notes 的轮询间隔
 
 # 知识库向量索引（衍生数据，可重建）。
 # [knowledge]

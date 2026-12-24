@@ -21,7 +21,7 @@ pub fn list_backends() -> Value {
     })
 }
 
-fn vault_path(config: &Config) -> Result<PathBuf> {
+pub(crate) fn vault_path(config: &Config) -> Result<PathBuf> {
     let raw = config
         .notes
         .vault_path
@@ -33,7 +33,7 @@ fn vault_path(config: &Config) -> Result<PathBuf> {
     Ok(PathBuf::from(raw))
 }
 
-fn build(config: &Config) -> Result<Box<dyn NotesBackend>> {
+pub(crate) fn build(config: &Config) -> Result<Box<dyn NotesBackend>> {
     let name = config.notes.backend_name();
     Ok(match name {
         "chaoxing" => Box::new(ChaoxingNotes {
@@ -75,9 +75,14 @@ fn build(config: &Config) -> Result<Box<dyn NotesBackend>> {
 /// 按配置同步一轮，返回统一报告。
 pub async fn sync_from_config(cli: &Cli, full: bool) -> Result<Value> {
     let (config, _path) = Config::load(cli.config.as_deref())?;
-    let backend = build(&config)?;
+    sync_with_config(&config, full).await
+}
+
+/// 已解析配置的同步入口（定时任务复用）。
+pub async fn sync_with_config(config: &Config, full: bool) -> Result<Value> {
+    let backend = build(config)?;
     let request = NotesSyncRequest {
-        vault: vault_path(&config)?,
+        vault: vault_path(config)?,
         full,
     };
     let report = backend.sync(&request).await?;
