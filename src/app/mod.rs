@@ -8,6 +8,7 @@ pub mod identity;
 pub mod interactions;
 pub mod knowledge;
 pub mod merge;
+pub mod messages;
 pub mod obsidian;
 pub mod schedule;
 pub mod secret;

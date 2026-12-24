@@ -6,6 +6,7 @@ mod events;
 mod stream;
 use events::events;
 mod knowledge;
+mod messages;
 mod openapi;
 mod timetable;
 mod todos;
@@ -14,6 +15,7 @@ use crate::{
     app::chaoxing_group::ChaoxingGroupService,
     app::interactions::InteractionService,
     app::knowledge::KnowledgeService,
+    app::messages::MessageService,
     app::task::TaskService,
     domain::todo::TodoOptions,
     ports::{agent::BackendRegistry, storage::TaskStore},
@@ -46,6 +48,8 @@ pub struct ApiState {
     pub calendar_cloud: Option<Arc<CalendarCloudService>>,
     /// 学习通群聊；未配置 chaoxing 凭证/Cookie 时为 None。
     pub chaoxing_groups: Option<Arc<ChaoxingGroupService>>,
+    /// 统一消息服务（chaoxing 等平台）；未装配时为 None。
+    pub messages: Option<Arc<MessageService>>,
     /// SQLite 路径：`/status` 用它判断是否有 worker 持有租约。
     pub db_path: Option<std::path::PathBuf>,
     /// 按任务的运行事件流；None 时 `/tasks/{id}/stream` 返回 503。
@@ -81,6 +85,7 @@ impl ApiState {
             knowledge: None,
             calendar_cloud: None,
             chaoxing_groups: None,
+            messages: None,
             db_path: None,
             run_events: None,
             token: token.into(),
@@ -114,6 +119,12 @@ impl ApiState {
         chaoxing_groups: Option<Arc<ChaoxingGroupService>>,
     ) -> Self {
         self.chaoxing_groups = chaoxing_groups;
+        self
+    }
+
+    /// 挂载统一消息服务（`ru41 serve` 从配置注册各平台）。
+    pub fn with_messages(mut self, messages: Option<Arc<MessageService>>) -> Self {
+        self.messages = messages;
         self
     }
 
@@ -205,6 +216,43 @@ pub fn router(state: ApiState) -> Router {
         .route(
             "/api/v1/chaoxing/groups/{id}/members/remove",
             post(chaoxing_groups::remove_member),
+        )
+        .route("/api/v1/messages/platforms", get(messages::platforms))
+        .route(
+            "/api/v1/messages/{platform}/conversations",
+            get(messages::conversations).post(messages::create_conversation),
+        )
+        .route(
+            "/api/v1/messages/{platform}/conversations/{id}/members",
+            get(messages::members),
+        )
+        .route(
+            "/api/v1/messages/{platform}/conversations/{id}/members/add",
+            post(messages::add_members),
+        )
+        .route(
+            "/api/v1/messages/{platform}/conversations/{id}/members/remove",
+            post(messages::remove_member),
+        )
+        .route(
+            "/api/v1/messages/{platform}/conversations/{id}/history",
+            get(messages::history),
+        )
+        .route(
+            "/api/v1/messages/{platform}/conversations/{id}/rename",
+            post(messages::rename),
+        )
+        .route(
+            "/api/v1/messages/{platform}/conversations/{id}/dissolve",
+            post(messages::dissolve),
+        )
+        .route(
+            "/api/v1/messages/{platform}/conversations/{id}/messages",
+            post(messages::send_text),
+        )
+        .route(
+            "/api/v1/messages/{platform}/conversations/{id}/messages/{message_id}/recall",
+            post(messages::recall),
         )
         .route("/api/v1/knowledge/search", get(knowledge::search))
         .route("/api/v1/timetable", get(timetable::show))

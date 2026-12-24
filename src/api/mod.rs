@@ -41,6 +41,7 @@ use crate::{
         chaoxing_group::ChaoxingGroupService,
         interactions::InteractionService,
         knowledge::KnowledgeService,
+        messages::MessageService,
         obsidian::{ObsidianSectionExt, ObsidianService},
         schedule::ScheduleService,
         secret::SecretService,
@@ -190,6 +191,11 @@ impl Ru41 {
     /// 学习通群聊；未配置 chaoxing 凭证/Cookie 时返回 `None`。
     pub fn chaoxing_groups(&self) -> Result<Option<ChaoxingGroupService>, ApiError> {
         ChaoxingGroupService::from_config(&self.config).map_err(ApiError::from)
+    }
+
+    /// 统一消息服务（学习通等平台）；按配置注册可用后端。
+    pub fn messages(&self) -> Result<MessageService, ApiError> {
+        MessageService::from_config(&self.config).map_err(ApiError::from)
     }
 
     pub fn secrets(&self) -> SecretService {

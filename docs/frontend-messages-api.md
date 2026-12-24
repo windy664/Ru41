@@ -1,0 +1,174 @@
+# 统一消息接口（`/api/v1/messages`）
+
+给前端的跨平台消息 API：会话、成员、历史、发消息、撤回、会话管理。
+**平台差异只体现在 `{platform}` 和能力声明里**，前端不用为每个平台写一套逻辑。
+
+当前平台：
+
+| platform | 名称 | 状态 |
+|---|---|---|
+| `chaoxing` | 学习通（环信群聊） | 已接入并实测 |
+| `zhihuishu` | 智慧树聊天 | 规划中（实现同一后端接口即可） |
+
+> 旧的 `/api/v1/chaoxing/groups` 仍然可用（兼容），新代码建议用本接口。
+
+---
+
+## 1. 平台与能力
+
+```http
+GET /api/v1/messages/platforms
+```
+
+```json
+[
+  {
+    "id": "chaoxing",
+    "name": "学习通",
+    "capabilities": {
+      "members": true,
+      "history": true,
+      "send_text": true,
+      "recall": true,
+      "create_conversation": true,
+      "rename_conversation": true,
+      "dissolve_conversation": true,
+      "add_members": false,
+      "remove_members": false,
+      "direct": false
+    }
+  }
+]
+```
+
+- 只注册**配置了凭证/Cookie**的平台；没配置的平台不会出现；
+- 前端按 `capabilities` 决定是否显示“建群/改名/解散/撤回”等按钮；
+- 调用平台不支持的能力返回 `400`（消息里写明不支持什么）。
+
+## 2. 会话列表
+
+```http
+GET /api/v1/messages/{platform}/conversations
+```
+
+```json
+[
+  {
+    "platform": "chaoxing",
+    "id": "327778309308417",
+    "native_id": "72B4F53B2D32C0EA4E7A76B96DE169F8",
+    "name": "大学英语20261011",
+    "avatar": "https://photo.chaoxing.com/p/...",
+    "kind": "group",
+    "disabled": false
+  }
+]
+```
+
+- `id` 是**统一主 id**：历史 / 发消息 / 撤回 / 改名 / 解散都用它；
+- `native_id` 是平台内部辅助 id（学习通是 32 位群 id），一般不用前端关心；
+- 学习通的课程班级群也会出现在列表里（只读即可，不要解散）。
+
+## 3. 会话成员
+
+```http
+GET /api/v1/messages/{platform}/conversations/{id}/members
+```
+
+```json
+[
+  {
+    "platform": "chaoxing",
+    "id": "423706177",
+    "native_id": "473292060",
+    "name": "蔡承峰",
+    "avatar": "http://photo.chaoxing.com/p/..."
+  }
+]
+```
+
+- `id` 是平台成员 id（学习通是环信 uid），将来邀请/移除成员用它。
+
+## 4. 历史消息
+
+```http
+GET /api/v1/messages/{platform}/conversations/{id}/history?days=7&limit=100
+```
+
+```json
+[
+  {
+    "platform": "chaoxing",
+    "id": "1634491135789370552",
+    "conversation_id": "334208454164483",
+    "sender_id": "423706177",
+    "timestamp": 1798124423279,
+    "text": "unified hello",
+    "kind": "text"
+  }
+]
+```
+
+- `days` 默认 7（1–30），`limit` 默认 100（1–500）；
+- `timestamp` 是 **Unix 毫秒**；
+- `kind`：`text / image / file / audio / video / other`；学习通目前只解文本，
+  图片/文件等 `kind=other`、`text` 为空；
+- 已撤回的消息不会再出现在历史里。
+
+## 5. 发消息
+
+```http
+POST /api/v1/messages/{platform}/conversations/{id}/messages
+Content-Type: application/json
+
+{ "text": "大家好" }
+```
+
+返回一条 `ConversationMessage`（同第 4 节），其中 `id` 是**服务端消息 id**，撤回时用它。
+
+- 学习通：只支持文本；服务端是环信，Ru41 内部走 WebSocket 代发；
+- 发送耗时约 1–2 秒（每次新开一条长连接），前端做发送中状态即可。
+
+## 6. 撤回
+
+```http
+POST /api/v1/messages/{platform}/conversations/{id}/messages/{message_id}/recall
+```
+
+```json
+{ "success": true }
+```
+
+- `message_id` 用历史或发送返回的 `id`；
+- 学习通撤回受平台时限约束，超时会返回 `400`；
+- Ru41 会复核历史，确认消息确实消失才返回成功。
+
+## 7. 会话管理
+
+```http
+POST /api/v1/messages/{platform}/conversations          { "name": "新群" }
+POST /api/v1/messages/{platform}/conversations/{id}/rename    { "name": "新名字" }
+POST /api/v1/messages/{platform}/conversations/{id}/dissolve
+POST /api/v1/messages/{platform}/conversations/{id}/members/add     { "member_ids": ["423706177"] }
+POST /api/v1/messages/{platform}/conversations/{id}/members/remove  { "member_id": "423706177" }
+```
+
+- 学习通的建群/改名/解散已实测；**邀请/移除成员代码已有但未做真实测试**，
+  能力声明里暂时是 `false`，等第二个测试账号验证后再打开；
+- **只对自建会话做管理**，不要解散课程班级群。
+
+## 8. 错误
+
+```json
+{"error":{"code":"invalid_argument","message":"平台 chaoxing 不支持邀请成员","retryable":false}}
+```
+
+- `404 not_found`：未知 `{platform}`；
+- `400 invalid_argument`：平台不支持该能力、参数错误或平台侧失败；
+- `503`：消息服务未装配 / 未配置任何平台。
+
+## 9. 接智慧树时怎么扩展
+
+实现 `ports::messaging::MessagingBackend`（`platform() = "zhihuishu"`），
+在 `app::messages::MessageService::from_config` 里注册即可；
+HTTP 路径、返回结构、SDK 都不变。能力声明按智慧树实际支持的范围填。

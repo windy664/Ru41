@@ -104,6 +104,22 @@ cloud.delete(&item.id)?;
 - 学习通没有 update，改时间 = delete + create；
 - 返回 `CloudEvent`：`id/title/start_time/end_time/starts_at/ends_at`。
 
+### 统一消息接口
+
+```rust
+let messages = ru41.messages()?;                 // 按配置注册平台（当前 chaoxing）
+let platforms = messages.platforms();            // id + 能力声明
+let conversations = messages.list_conversations("chaoxing")?;
+let members = messages.list_members("chaoxing", &conversations[0].id)?;
+let history = messages.history("chaoxing", &conversations[0].id, 7, 100)?;
+let sent = messages.send_text("chaoxing", &conversations[0].id, "你好")?;
+messages.recall("chaoxing", &conversations[0].id, &sent.id)?;
+```
+
+- 类型在 `ru41::ports::messaging`（`Conversation` / `ConversationMessage` / …）；
+- 会话 `id` 是统一主 id，学习通是 Easemob 数字 id；`native_id` 是 32 位群 id；
+- 能力（建群/改名/解散/召回）用 `MessagingCapabilities` 声明，扩展智慧树只加后端。
+
 ### 学习通群聊
 
 ```rust

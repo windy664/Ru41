@@ -61,6 +61,16 @@ pub(super) fn openapi_spec() -> Value {
                 "AddMembersRequest": component_schema::<super::chaoxing_groups::AddMembers>(),
                 "RemoveMemberRequest": component_schema::<super::chaoxing_groups::RemoveMember>(),
                 "SendTextRequest": component_schema::<super::chaoxing_groups::SendText>(),
+                "MessagePlatform": component_schema::<crate::ports::messaging::MessagePlatform>(),
+                "MessagingCapabilities": component_schema::<crate::ports::messaging::MessagingCapabilities>(),
+                "Conversation": component_schema::<crate::ports::messaging::Conversation>(),
+                "ConversationMember": component_schema::<crate::ports::messaging::ConversationMember>(),
+                "ConversationMessage": component_schema::<crate::ports::messaging::ConversationMessage>(),
+                "CreateConversationRequest": component_schema::<super::messages::CreateConversation>(),
+                "RenameConversationRequest": component_schema::<super::messages::RenameConversation>(),
+                "MessageAddMembersRequest": component_schema::<super::messages::AddMembers>(),
+                "MessageRemoveMemberRequest": component_schema::<super::messages::RemoveMember>(),
+                "MessageSendTextRequest": component_schema::<super::messages::SendText>(),
                 "KnowledgeHit": component_schema::<crate::app::knowledge::KnowledgeHit>()
             }
         },
@@ -222,6 +232,62 @@ pub(super) fn openapi_spec() -> Value {
                 "post": {"summary": "移除成员（未做生产测试）", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
                     "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RemoveMemberRequest"}}}},
                     "responses": {"200": {"description": "已移除"}, "400": {"description": "移除失败"}, "503": {"description": "未配置学习通凭证"}}}},
+            "/messages/platforms": {
+                "get": {"summary": "统一消息平台列表与能力",
+                    "responses": {"200": {"description": "平台列表", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/MessagePlatform"}}}}}}}},
+            "/messages/{platform}/conversations": {
+                "get": {"summary": "会话列表", "parameters": [{"name": "platform", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "会话列表", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Conversation"}}}}}, "404": {"description": "未知平台"}}},
+                "post": {"summary": "新建会话", "parameters": [{"name": "platform", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CreateConversationRequest"}}}},
+                    "responses": {"201": {"description": "已创建", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Conversation"}}}}, "400": {"description": "不支持或失败"}, "404": {"description": "未知平台"}}}},
+            "/messages/{platform}/conversations/{id}/members": {
+                "get": {"summary": "会话成员", "parameters": [
+                    {"name": "platform", "in": "path", "required": true, "schema": {"type": "string"}},
+                    {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "成员列表", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/ConversationMember"}}}}}, "404": {"description": "未知平台"}}}},
+            "/messages/{platform}/conversations/{id}/history": {
+                "get": {"summary": "会话历史消息", "parameters": [
+                    {"name": "platform", "in": "path", "required": true, "schema": {"type": "string"}},
+                    {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+                    {"name": "days", "in": "query", "schema": {"type": "integer", "default": 7, "minimum": 1, "maximum": 30}},
+                    {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500}}],
+                    "responses": {"200": {"description": "消息列表（时间升序）", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/ConversationMessage"}}}}}, "400": {"description": "不支持或失败"}, "404": {"description": "未知平台"}}}},
+            "/messages/{platform}/conversations/{id}/messages": {
+                "post": {"summary": "发送文本消息", "parameters": [
+                    {"name": "platform", "in": "path", "required": true, "schema": {"type": "string"}},
+                    {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MessageSendTextRequest"}}}},
+                    "responses": {"200": {"description": "已发送", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ConversationMessage"}}}}, "400": {"description": "不支持或失败"}, "404": {"description": "未知平台"}}}},
+            "/messages/{platform}/conversations/{id}/messages/{message_id}/recall": {
+                "post": {"summary": "撤回消息", "parameters": [
+                    {"name": "platform", "in": "path", "required": true, "schema": {"type": "string"}},
+                    {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+                    {"name": "message_id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "已撤回"}, "400": {"description": "不支持或失败"}, "404": {"description": "未知平台"}}}},
+            "/messages/{platform}/conversations/{id}/rename": {
+                "post": {"summary": "会话改名", "parameters": [
+                    {"name": "platform", "in": "path", "required": true, "schema": {"type": "string"}},
+                    {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RenameConversationRequest"}}}},
+                    "responses": {"200": {"description": "已改名"}, "400": {"description": "不支持或失败"}, "404": {"description": "未知平台"}}}},
+            "/messages/{platform}/conversations/{id}/dissolve": {
+                "post": {"summary": "解散会话", "parameters": [
+                    {"name": "platform", "in": "path", "required": true, "schema": {"type": "string"}},
+                    {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "已解散"}, "400": {"description": "不支持或失败"}, "404": {"description": "未知平台"}}}},
+            "/messages/{platform}/conversations/{id}/members/add": {
+                "post": {"summary": "邀请成员（平台支持时）", "parameters": [
+                    {"name": "platform", "in": "path", "required": true, "schema": {"type": "string"}},
+                    {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MessageAddMembersRequest"}}}},
+                    "responses": {"200": {"description": "已邀请"}, "400": {"description": "不支持或失败"}, "404": {"description": "未知平台"}}}},
+            "/messages/{platform}/conversations/{id}/members/remove": {
+                "post": {"summary": "移除成员（平台支持时）", "parameters": [
+                    {"name": "platform", "in": "path", "required": true, "schema": {"type": "string"}},
+                    {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MessageRemoveMemberRequest"}}}},
+                    "responses": {"200": {"description": "已移除"}, "400": {"description": "不支持或失败"}, "404": {"description": "未知平台"}}}},
             "/status": {
                 "get": {"summary": "服务状态：是否有 worker、当前事件游标",
                     "responses": {"200": {"description": "返回 worker_active、event_cursor、store"}}}

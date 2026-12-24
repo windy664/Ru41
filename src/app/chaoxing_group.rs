@@ -11,6 +11,10 @@ use crate::{
         ChaoxingGroupClient, ChatGroup, ChatMessage, CreatedGroup, GroupMember,
     },
     bootstrap::config::Config,
+    ports::messaging::{
+        Conversation, ConversationKind, ConversationMember, ConversationMessage, MessageKind,
+        MessagingBackend, MessagingCapabilities,
+    },
 };
 
 #[derive(Debug, Default, Deserialize)]
@@ -92,5 +96,241 @@ impl ChaoxingGroupService {
     /// 未做生产测试：请用另一个账号/测试群验证。
     pub fn remove_member(&self, em_group_id: &str, uid: &str) -> Result<()> {
         self.client.remove_member(em_group_id, uid)
+    }
+
+    /// 统一会话 id（Easemob 数字 id 或 32 位群 id）→ 群记录。
+    fn resolve_group(&self, conversation_id: &str) -> Result<ChatGroup> {
+        self.client
+            .list_groups()?
+            .into_iter()
+            .find(|g| g.em_group_id.as_deref() == Some(conversation_id) || g.id == conversation_id)
+            .with_context(|| format!("找不到学习通群 {conversation_id}"))
+    }
+
+    /// 统一会话 id → Easemob 数字 id（发消息/历史/解散用）。
+    fn em_group_id(&self, conversation_id: &str) -> Result<String> {
+        if !conversation_id.is_empty() && conversation_id.chars().all(|c| c.is_ascii_digit()) {
+            return Ok(conversation_id.to_owned());
+        }
+        self.resolve_group(conversation_id)?
+            .em_group_id
+            .with_context(|| format!("群 {conversation_id} 没有 Easemob id，无法执行该操作"))
+    }
+}
+
+impl MessagingBackend for ChaoxingGroupService {
+    fn platform(&self) -> &str {
+        "chaoxing"
+    }
+
+    fn display_name(&self) -> &str {
+        "学习通"
+    }
+
+    fn capabilities(&self) -> MessagingCapabilities {
+        MessagingCapabilities {
+            members: true,
+            history: true,
+            send_text: true,
+            recall: true,
+            create_conversation: true,
+            rename_conversation: true,
+            dissolve_conversation: true,
+            // 邀请/移除代码已有但未做真实测试，默认声明为可用前先留 false。
+            add_members: false,
+            remove_members: false,
+            direct: false,
+        }
+    }
+
+    fn list_conversations(&self) -> Result<Vec<Conversation>> {
+        Ok(self
+            .list_groups()?
+            .into_iter()
+            .map(conversation_from_group)
+            .collect())
+    }
+
+    fn list_members(&self, conversation_id: &str) -> Result<Vec<ConversationMember>> {
+        let group = self.resolve_group(conversation_id)?;
+        Ok(ChaoxingGroupService::list_members(self, &group.id)?
+            .into_iter()
+            .map(member_from_group)
+            .collect())
+    }
+
+    fn history(
+        &self,
+        conversation_id: &str,
+        days: i64,
+        limit: usize,
+    ) -> Result<Vec<ConversationMessage>> {
+        let em_group_id = self.em_group_id(conversation_id)?;
+        Ok(
+            ChaoxingGroupService::history(self, &em_group_id, days, limit)?
+                .into_iter()
+                .map(|msg| message_from_group(&em_group_id, msg))
+                .collect(),
+        )
+    }
+
+    fn send_text(&self, conversation_id: &str, text: &str) -> Result<ConversationMessage> {
+        let em_group_id = self.em_group_id(conversation_id)?;
+        Ok(message_from_group(
+            &em_group_id,
+            ChaoxingGroupService::send_text(self, &em_group_id, text)?,
+        ))
+    }
+
+    fn recall(&self, conversation_id: &str, message_id: &str) -> Result<()> {
+        let em_group_id = self.em_group_id(conversation_id)?;
+        self.recall_message(&em_group_id, message_id)
+    }
+
+    fn create_conversation(&self, name: &str) -> Result<Conversation> {
+        let created = ChaoxingGroupService::create_group(self, name)?;
+        Ok(created
+            .group
+            .map(conversation_from_group)
+            .unwrap_or_else(|| Conversation {
+                platform: "chaoxing".to_owned(),
+                id: created.em_group_id.clone(),
+                native_id: None,
+                name: name.to_owned(),
+                avatar: None,
+                kind: ConversationKind::Group,
+                member_count: Some(1),
+                disabled: false,
+            }))
+    }
+
+    fn rename_conversation(&self, conversation_id: &str, name: &str) -> Result<()> {
+        let em_group_id = self.em_group_id(conversation_id)?;
+        ChaoxingGroupService::rename_group(self, &em_group_id, name)
+    }
+
+    fn dissolve_conversation(&self, conversation_id: &str) -> Result<()> {
+        let em_group_id = self.em_group_id(conversation_id)?;
+        ChaoxingGroupService::dissolve_group(self, &em_group_id)
+    }
+
+    fn add_members(&self, conversation_id: &str, member_ids: &[String]) -> Result<()> {
+        let em_group_id = self.em_group_id(conversation_id)?;
+        ChaoxingGroupService::add_members(self, &em_group_id, member_ids)
+    }
+
+    fn remove_member(&self, conversation_id: &str, member_id: &str) -> Result<()> {
+        let em_group_id = self.em_group_id(conversation_id)?;
+        ChaoxingGroupService::remove_member(self, &em_group_id, member_id)
+    }
+}
+
+fn conversation_from_group(group: ChatGroup) -> Conversation {
+    Conversation {
+        platform: "chaoxing".to_owned(),
+        id: group
+            .em_group_id
+            .clone()
+            .unwrap_or_else(|| group.id.clone()),
+        native_id: Some(group.id),
+        name: group.name,
+        avatar: group.avatar,
+        kind: ConversationKind::Group,
+        member_count: None,
+        disabled: group.disabled,
+    }
+}
+
+fn member_from_group(member: GroupMember) -> ConversationMember {
+    ConversationMember {
+        platform: "chaoxing".to_owned(),
+        id: member.uid,
+        native_id: Some(member.puid),
+        name: member.name,
+        avatar: member.avatar,
+        role: None,
+    }
+}
+
+fn message_from_group(conversation_id: &str, message: ChatMessage) -> ConversationMessage {
+    ConversationMessage {
+        platform: "chaoxing".to_owned(),
+        id: message.id,
+        conversation_id: conversation_id.to_owned(),
+        sender_id: message.from,
+        sender_name: None,
+        timestamp: message.timestamp,
+        kind: if message.text.is_empty() {
+            MessageKind::Other
+        } else {
+            MessageKind::Text
+        },
+        text: message.text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group(em: Option<&str>) -> ChatGroup {
+        ChatGroup {
+            id: "A2EB13E97439CEB16733672FDFDB031F".to_owned(),
+            em_group_id: em.map(str::to_owned),
+            name: "测试群".to_owned(),
+            avatar: None,
+            disabled: false,
+        }
+    }
+
+    #[test]
+    fn conversation_prefers_easemob_id_and_keeps_native_id() {
+        let conversation = conversation_from_group(group(Some("334191922315265")));
+        assert_eq!(conversation.id, "334191922315265");
+        assert_eq!(
+            conversation.native_id.as_deref(),
+            Some("A2EB13E97439CEB16733672FDFDB031F")
+        );
+        assert_eq!(conversation.platform, "chaoxing");
+        assert_eq!(conversation.kind, ConversationKind::Group);
+    }
+
+    #[test]
+    fn conversation_falls_back_to_chaoxing_id_without_easemob_id() {
+        let conversation = conversation_from_group(group(None));
+        assert_eq!(conversation.id, "A2EB13E97439CEB16733672FDFDB031F");
+        assert_eq!(
+            conversation.native_id.as_deref(),
+            Some("A2EB13E97439CEB16733672FDFDB031F")
+        );
+    }
+
+    #[test]
+    fn message_maps_text_and_other_kind() {
+        let text = message_from_group(
+            "334191922315265",
+            ChatMessage {
+                id: "1".to_owned(),
+                from: "423706177".to_owned(),
+                to: "334191922315265".to_owned(),
+                timestamp: 1798116450243,
+                text: "你好".to_owned(),
+            },
+        );
+        assert_eq!(text.kind, MessageKind::Text);
+        assert_eq!(text.id, "1");
+        assert_eq!(text.sender_id, "423706177");
+
+        let other = message_from_group(
+            "334191922315265",
+            ChatMessage {
+                id: "2".to_owned(),
+                from: "423706177".to_owned(),
+                to: "334191922315265".to_owned(),
+                timestamp: 1,
+                text: String::new(),
+            },
+        );
+        assert_eq!(other.kind, MessageKind::Other);
     }
 }

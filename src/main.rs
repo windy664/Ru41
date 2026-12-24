@@ -109,18 +109,36 @@ async fn main() -> Result<()> {
                 let listen: std::net::SocketAddr =
                     listen.parse().context("invalid api listen address")?;
                 let run_events = open_run_events_logged(&store_config).await;
-                let calendar_cloud = ru41::app::calendar_cloud::CalendarCloudService::from_config(
-                    &config,
-                    config.todo.options()?,
-                )
-                .ok()
-                .flatten()
-                .map(Arc::new);
-                let chaoxing_groups =
-                    ru41::app::chaoxing_group::ChaoxingGroupService::from_config(&config)
-                        .ok()
-                        .flatten()
-                        .map(Arc::new);
+                let todo_options = config.todo.options()?;
+                // 这些服务内部是 reqwest::blocking::Client；在 tokio runtime 里构造会
+                // panic（blocking client 禁止在异步上下文创建），放到普通线程里装配。
+                let (calendar_cloud, chaoxing_groups, messages) = std::thread::scope(|scope| {
+                    scope
+                        .spawn(|| {
+                            let calendar_cloud =
+                                ru41::app::calendar_cloud::CalendarCloudService::from_config(
+                                    &config,
+                                    todo_options,
+                                )
+                                .ok()
+                                .flatten()
+                                .map(Arc::new);
+                            let chaoxing_groups =
+                                ru41::app::chaoxing_group::ChaoxingGroupService::from_config(
+                                    &config,
+                                )
+                                .ok()
+                                .flatten()
+                                .map(Arc::new);
+                            let messages =
+                                ru41::app::messages::MessageService::from_config(&config)
+                                    .ok()
+                                    .map(Arc::new);
+                            (calendar_cloud, chaoxing_groups, messages)
+                        })
+                        .join()
+                        .expect("装配学习通/消息服务线程失败")
+                });
                 let state = ru41::ingress::http::ApiState::with_default_backend(
                     open_store(&store_config)?,
                     Arc::new(registry(&config.agent, AgentOverrides::default())?),
@@ -131,6 +149,7 @@ async fn main() -> Result<()> {
                 .with_knowledge(knowledge_service(&config).ok().flatten())
                 .with_calendar_cloud(calendar_cloud)
                 .with_chaoxing_groups(chaoxing_groups)
+                .with_messages(messages)
                 .with_db_path(store_config.1.clone())
                 .with_run_events(run_events);
                 let listener = tokio::net::TcpListener::bind(listen).await?;
