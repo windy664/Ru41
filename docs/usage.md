@@ -500,7 +500,9 @@ curl -X POST -H "Authorization: Bearer $RU41_API_TOKEN" -H "Content-Type: applic
 > `read_only / workspace_write / full_access`（原生 sandbox，`plan_is_sandboxed=true`）；
 > pi 声明 `read_only / standard`（工具白名单，`plan_is_sandboxed=false`，read_only
 > 不加载显式扩展，但不是 OS 沙箱）。
-> `POST /tasks` 可带 `access_mode`；未知模式返回 `400 unsupported_access_mode`。
+> `POST /tasks` 可带 `access_mode` 与 `model`；未知值分别返回
+> `400 unsupported_access_mode` / `unsupported_model`。`/backends[].models`
+> 是该底座可选的模型列表（pi 目前只有主模型，配置 fallback_models 后会展开）。
 > 审批仍走 Interaction。
 
 [事件与游标 →](events.md) · [可靠消费者与恢复 →](event-consumers.md)
