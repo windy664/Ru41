@@ -437,6 +437,28 @@ async fn calendar_lifecycle_over_http() {
     assert_eq!(list.as_array().unwrap().len(), 1);
     assert_eq!(list[0]["title"], "组会");
 
+    // from/to 区间：左闭右开，可往前查。
+    let (status, body) = get(
+        &router,
+        &format!("/api/v1/calendar?from={}&to={}", now - 86400, now + 86400),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let list: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    let (status, body) = get(
+        &router,
+        &format!("/api/v1/calendar?from={}&to={}", now, now),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("invalid_window"), "{body}");
+
+    let (status, body) = get(&router, &format!("/api/v1/calendar?from={now}")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("invalid_window"), "{body}");
+
     let (status, body) = get(&router, "/api/v1/calendar/today").await;
     assert_eq!(status, StatusCode::OK, "{body}");
 

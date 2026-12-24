@@ -20,9 +20,15 @@ use serde::Deserialize;
 
 #[derive(Deserialize)]
 pub(super) struct ListQuery {
-    /// 未来多少天，默认 7。
+    /// 未来多少天，默认 7；给了 from/to 时忽略。
     #[serde(default)]
     days: Option<i64>,
+    /// 区间起点（Unix 秒，左闭）；与 to 同时给时走区间查询。
+    #[serde(default)]
+    from: Option<i64>,
+    /// 区间终点（Unix 秒，右开）。
+    #[serde(default)]
+    to: Option<i64>,
     #[serde(default)]
     limit: Option<usize>,
 }
@@ -56,12 +62,33 @@ pub(super) async fn list(
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Vec<EventOccurrence>>, ApiError> {
     let options = s.todo_options;
-    let days = query.days.unwrap_or(7).clamp(1, 365);
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
-    let now = crate::util::now();
     let store = s.store.clone();
-    let items =
-        blocking(move || ScheduleService::new(store, options).upcoming(now, days, limit)).await?;
+    let window = match (query.from, query.to) {
+        (Some(from), Some(to)) => {
+            if to <= from {
+                return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid_window"));
+            }
+            Some((from, to))
+        }
+        (None, None) => None,
+        _ => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_window: from and to must be provided together",
+            ));
+        }
+    };
+    let items = if let Some((from, to)) = window {
+        // from/to 是绝对 Unix 秒，直接按 [from,to) 展开；时区只影响周期事件
+        // 的本地日/周次展开（occurrences_between 内部用 todo offset）。
+        blocking(move || ScheduleService::new(store, options).occurrences_between(from, to, limit))
+            .await?
+    } else {
+        let days = query.days.unwrap_or(7).clamp(1, 365);
+        let now = crate::util::now();
+        blocking(move || ScheduleService::new(store, options).upcoming(now, days, limit)).await?
+    };
     Ok(Json(items))
 }
 

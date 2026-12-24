@@ -486,7 +486,7 @@ curl -X POST -H "Authorization: Bearer $RU41_API_TOKEN" -H "Content-Type: applic
 | 交互 | `GET /interactions` · `POST /interactions/{id}/reply` | 查询与回复底座请求；审批记录带 `task_id` |
 | 待办 | `GET /todos` · `POST /todos` · `GET /todos/overview` | 列表、新建与总览 |
 | 待办操作 | `POST /todos/{id}/complete` · `cancel` · `restore` · `postpone` · `rename` | 状态流转与改期 |
-| 日程 | `GET /calendar` · `POST /calendar` · `GET /calendar/today` | 未来日程、创建与今日视图 |
+| 日程 | `GET /calendar` · `POST /calendar` · `GET /calendar/today` | 未来 N 天或 `from/to` 区间（Unix 秒，左闭右开，可往前查） |
 | 日程操作 | `GET /calendar/conflicts` · `POST /calendar/{id}/cancel` | 占用冲突与取消 |
 | 知识库 | `GET /knowledge/search?q=...` | 语义检索（未配置返回 503） |
 | 事件流 | `GET /events` · `GET /events/cursor` | 可续传 SSE；缺省从最新开始，`after=0` 才回放 |

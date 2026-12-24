@@ -150,8 +150,10 @@ pub(super) fn openapi_spec() -> Value {
                     "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RenameTodoRequest"}}}},
                     "responses": {"200": {"description": "已更新", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TodoItem"}}}}, "400": {"description": "标题非法"}}}},
             "/calendar": {
-                "get": {"summary": "未来日程（含周期事件展开）", "parameters": [
+                "get": {"summary": "日程（未来 N 天，或 from/to 区间）", "parameters": [
                     {"name": "days", "in": "query", "schema": {"type": "integer", "default": 7, "minimum": 1, "maximum": 365}},
+                    {"name": "from", "in": "query", "schema": {"type": "integer", "format": "int64", "description": "Unix 秒，左闭；与 to 同时给时忽略 days"}},
+                    {"name": "to", "in": "query", "schema": {"type": "integer", "format": "int64", "description": "Unix 秒，右开；必须大于 from"}},
                     {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500}}],
                     "responses": {"200": {"description": "发生列表", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/EventOccurrence"}}}}}}},
                 "post": {"summary": "新建日程",
