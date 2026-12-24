@@ -106,7 +106,7 @@ pub enum Command {
         #[command(subcommand)]
         command: ScheduleCommand,
     },
-    /// 学习通笔记同步：Vault(Obsidian) ↔ 学习通笔记本（加密、分片、图片）。
+    /// 笔记同步：本地 Vault ↔ 配置的笔记后端（默认学习通；加密、分片、附件）。
     Notes {
         /// 已登录学习通的 Chromium CDP 端点
         #[arg(long, default_value = "http://127.0.0.1:9222")]
