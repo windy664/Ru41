@@ -68,6 +68,8 @@ ru41 notes bootstrap --folder <Vault cid> --vault "$VAULT" --depth 20
 - 调度：内建 `notes` job（`ru41 schedule list` 可见），`ru41 schedule run notes`
   常驻按 `[notes].interval_secs`（默认 300s）轮询；插件只写本地 Vault 文件，
   同步由这个 job 负责；
+- 会话：填 `[notes].cookies = ".ru41/chaoxing/cookies.json"`（复用 chaoxing 插件的
+  cookies）即走**纯 HTTP**，服务器不需要 Chromium；不填则用 `cdp`/`spawn_browser`；
 - 引擎实现在独立项目 `windy664/chaoxing-notes`，ru41 以源码依赖引入
   （`chaoxing-notes = { git = ... }`），不再复制代码；`ru41 notes run/pull/...`
   只是把命令转给该引擎；

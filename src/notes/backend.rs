@@ -53,6 +53,7 @@ pub(crate) fn build(config: &Config) -> Result<Box<dyn NotesBackend>> {
             spawn_browser: config.notes.spawn_browser.unwrap_or(false),
             headless: config.notes.headless.unwrap_or(true),
             profile_dir: config.notes.profile_dir.as_ref().map(PathBuf::from),
+            cookies: config.notes.cookies.as_ref().map(PathBuf::from),
         }),
         "git" => Box::new(GitNotes {
             vault: vault_path(config)?,

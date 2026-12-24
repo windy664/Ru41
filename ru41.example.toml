@@ -146,6 +146,7 @@ app_secret = ""
 # headless = true
 # profile_dir = "/data/chaoxing-profile"
 # interval_secs = 300           # ru41 schedule run notes 的轮询间隔
+# cookies = ".ru41/chaoxing/cookies.json"  # 复用 chaoxing 插件会话：纯 HTTP，无需浏览器
 
 # 知识库向量索引（衍生数据，可重建）。
 # [knowledge]

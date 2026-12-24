@@ -202,6 +202,8 @@ pub struct NotesSection {
     pub profile_dir: Option<String>,
     /// 常驻同步间隔（秒）；默认 300，`ru41 schedule run notes` 用。
     pub interval_secs: Option<u64>,
+    /// 学习通 cookies.json（复用 chaoxing 插件的文件）；给了就走纯 HTTP，无需浏览器。
+    pub cookies: Option<String>,
 }
 
 impl NotesSection {
