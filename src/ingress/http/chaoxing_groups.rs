@@ -1,6 +1,7 @@
-//! `/api/v1/chaoxing/groups`：学习通群聊（群列表 / 成员 / 建群 / 改名）。
+//! `/api/v1/chaoxing/groups`：学习通群聊（列表 / 成员 / 建群 / 改名 / 历史 /
+//! 解散 / 发消息 / 撤回 / 成员管理）。
 //!
-//! 只做群管理；发消息/拉历史需要环信 SDK 长连接，暂不开放。
+//! 发消息与撤回走环信 WebSocket（`adapters::chaoxing::im`），其余走 REST。
 //! 未配置 `[sources.chaoxing]` 凭证/Cookie 时返回 503。
 
 use super::{ApiError, ApiState, blocking, blocking_input};
@@ -45,6 +46,12 @@ pub(super) struct AddMembers {
 pub(super) struct RemoveMember {
     /// 群成员接口返回的 Easemob `uid`。
     pub uid: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SendText {
+    pub text: String,
 }
 
 fn not_configured() -> ApiError {
@@ -114,6 +121,30 @@ pub(super) async fn dissolve(
     let service = service(&s)?;
     blocking_input(move || {
         service.dissolve_group(&id)?;
+        Ok(serde_json::json!({"success": true}))
+    })
+    .await
+    .map(Json)
+}
+
+pub(super) async fn send_text(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+    Json(input): Json<SendText>,
+) -> Result<Json<ChatMessage>, ApiError> {
+    let service = service(&s)?;
+    blocking_input(move || service.send_text(&id, &input.text))
+        .await
+        .map(Json)
+}
+
+pub(super) async fn recall(
+    State(s): State<ApiState>,
+    Path((id, message_id)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let service = service(&s)?;
+    blocking_input(move || {
+        service.recall_message(&id, &message_id)?;
         Ok(serde_json::json!({"success": true}))
     })
     .await

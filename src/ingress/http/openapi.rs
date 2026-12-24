@@ -60,6 +60,7 @@ pub(super) fn openapi_spec() -> Value {
                 "RenameGroupRequest": component_schema::<super::chaoxing_groups::RenameGroup>(),
                 "AddMembersRequest": component_schema::<super::chaoxing_groups::AddMembers>(),
                 "RemoveMemberRequest": component_schema::<super::chaoxing_groups::RemoveMember>(),
+                "SendTextRequest": component_schema::<super::chaoxing_groups::SendText>(),
                 "KnowledgeHit": component_schema::<crate::app::knowledge::KnowledgeHit>()
             }
         },
@@ -202,6 +203,15 @@ pub(super) fn openapi_spec() -> Value {
             "/chaoxing/groups/{id}/dissolve": {
                 "post": {"summary": "解散群聊（仅自建群；id 用 Easemob 数字 id）", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
                     "responses": {"200": {"description": "已解散"}, "400": {"description": "解散失败"}, "503": {"description": "未配置学习通凭证"}}}},
+            "/chaoxing/groups/{id}/messages": {
+                "post": {"summary": "发群文本消息（id 用 Easemob 数字 id）", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SendTextRequest"}}}},
+                    "responses": {"200": {"description": "已发送", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChatMessage"}}}}, "400": {"description": "发送失败"}, "503": {"description": "未配置学习通凭证"}}}},
+            "/chaoxing/groups/{id}/messages/{message_id}/recall": {
+                "post": {"summary": "撤回群消息（message_id 用历史接口返回的 id）", "parameters": [
+                    {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+                    {"name": "message_id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "已撤回"}, "400": {"description": "撤回失败"}, "503": {"description": "未配置学习通凭证"}}}},
             "/chaoxing/groups/{id}/members/add": {
                 "post": {"summary": "邀请成员（未做生产测试）", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
                     "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AddMembersRequest"}}}},

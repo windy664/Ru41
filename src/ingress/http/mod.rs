@@ -191,6 +191,14 @@ pub fn router(state: ApiState) -> Router {
             post(chaoxing_groups::dissolve),
         )
         .route(
+            "/api/v1/chaoxing/groups/{id}/messages",
+            post(chaoxing_groups::send_text),
+        )
+        .route(
+            "/api/v1/chaoxing/groups/{id}/messages/{message_id}/recall",
+            post(chaoxing_groups::recall),
+        )
+        .route(
             "/api/v1/chaoxing/groups/{id}/members/add",
             post(chaoxing_groups::add_members),
         )

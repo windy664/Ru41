@@ -1,6 +1,6 @@
-//! 学习通群聊服务：群列表、群成员、建群、改名。
+//! 学习通群聊服务：群列表、群成员、建群、改名、历史、解散、发消息、撤回。
 //!
-//! 只做“群管理”相关读写；发消息/拉历史需要环信 SDK 长连接，暂不在 HTTP 面开放。
+//! 发消息/撤回走环信 WebSocket（`adapters::chaoxing::im`），其余走 REST。
 //! 凭证复用 `[sources.chaoxing]` 的 phone/password/cookie_path。
 
 use anyhow::{Context, Result};
@@ -74,6 +74,14 @@ impl ChaoxingGroupService {
 
     pub fn dissolve_group(&self, em_group_id: &str) -> Result<()> {
         self.client.dissolve_group(em_group_id)
+    }
+
+    pub fn send_text(&self, em_group_id: &str, text: &str) -> Result<ChatMessage> {
+        self.client.send_text(em_group_id, text)
+    }
+
+    pub fn recall_message(&self, em_group_id: &str, message_id: &str) -> Result<()> {
+        self.client.recall_message(em_group_id, message_id)
     }
 
     /// 未做生产测试：请用另一个账号/测试群验证。

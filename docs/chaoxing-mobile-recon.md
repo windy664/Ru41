@@ -157,21 +157,49 @@ POST https://learn.chaoxing.com/apis/im/updatetChatGroupName?puid=&token=&groupi
 - **解散**：`POST .../apis/im/dissolveChatGroup` 用 `groupid` / `cgid` / `id` 都试过，
   始终返回 `{"result":0,"errorMsg":"请求出错[803001]"}`。
   改名能过、解散过不了 ⇒ 该 HTTP 解散接口对 H5/普通账号不可用。
-- **实际可用的解散路径**：WebIM 前端用环信 SDK（群主 `destroyGroup`）完成，
-  浏览器里观测到的请求是：
-  `DELETE https://a3-vip6.easemob.com/cx-dev/cxstudy/chatgroups/{em群id}?version=v3&resource=webim_...`
+- **实际可用的解散路径（REST，2026-12 复测可自动化）**：
+  `DELETE https://a1-vip6.easemob.com/cx-dev/cxstudy/chatgroups/{em群id}?version=v3&resource=webim_webim_web_<uuid>-<uid>`
+  + `Authorization: Bearer <hxToken>` + `User-Agent: Easemob-SDK(Android) 4.9.0.1`
   → `{"action":"delete","data":{"success":true,"id":"..."}}`。
-  直接用 `getUserImToken` 的 `hxToken` 发这条 DELETE 会 401（需要 SDK 交换出的会话 token），
-  所以自动化解散要用环信 SDK/长连接，不要用裸 REST 或 `dissolveChatGroup`。
-- 实测完整生命周期：H5 创建 → 改名 → WebIM 群主解散，均成功；解散后
+  **注意 host**：`a3-vip6.easemob.com` 对同一条 DELETE 返回 401/404，必须用 `a1-vip6`。
+  早期记的「DELETE 401」是打错 host 导致的，不是权限问题。
+- 实测完整生命周期：H5 创建 → 改名 → REST 解散，均成功；解散后
   `getJoinedChatgroups` 里不再出现该群。
 
-### 3.4 成员管理
+### 3.5 群历史 / 发消息 / 撤回（2026-12 实测）
+
+- **历史（REST）**：
+  `POST https://a1-vip6.easemob.com/cx-dev/cxstudy/users/{uid}/messageroaming`
+  body `{"start":<ms>,"end":<ms>,"queue":"<em群id>@conference.easemob.com"}`，
+  Bearer `hxToken`。返回 `data.msgs[].msg` 是 base64 protobuf：
+  顶层 `1=服务端消息id, 2=from, 3=to, 4=毫秒时间戳, 6=MessageBody`，
+  MessageBody `4=Content`，Content `1=类型(0文本), 2=文本`。
+  ⚠️ `start=0` 返回空，要用 `now-7d` 之类的时间窗；消息被撤回后会从漫游里消失。
+- **发消息 / 撤回没有 REST**：`POST /messages` 401、`POST /chatgroups/{id}/messages` 404，
+  只能走 WebSocket。
+- **WebSocket 协议**（已用 Rust 实现，`src/adapters/chaoxing/im.rs`）：
+  - 连接 `wss://im-api-vip6-v2.easemob.com/ws/{000-999}/{8hex}/websocket`；
+  - 登录帧用 WebIM 的格式（`field2={appKey,uid,easemob.com,resource}`、
+    `field9.field18={"token":"$t$<hxToken>"}`），**所有帧都以 `["<base64>"]` 文本发送**；
+    裸 base64 会被服务端直接断开（CLOSE 1000）；
+  - 发群消息前先发 presence：`field9.field3={2:群id, 3:"conference.easemob.com"}`；
+  - 文本消息：`field9.field1.Meta{1:客户端id,3:MUC,5:1,6:MessageBody,7:0}`，
+    MessageBody `1=2,2=from,3=to,4=Content{1:0,2:text},5=KV{encryptStr},7=0`；
+  - `encryptStr` 由 `POST https://im.chaoxing.com/webim/message/getEncryptStrList?crossOrigin=true`
+    按群领取（body `{"chatList":[{"chatId":"<em群id>","isGroup":true}]}`）；
+  - 发送回执 `field9={2:客户端id,3:服务端id,8:毫秒时间戳}`；
+  - 撤回连发两帧：`type=6` 命令帧（`field6=目标消息id` + `field8=recallMessageExtensionInfo`）
+    与 `REVOKE_FLAG` 消息帧（Content `{1:6,10:"REVOKE_FLAG"}`，KV 带
+    `msgId/msgId_from/msgId_time/encryptStr`）。
+
+### 3.6 成员管理
 
 原生接口（APK 字符串）包括：
 `addUsersToGroupBatchV2`、`addUsersToGroupBatchFor104V2`、`delUsersToGroupBatch`、
 `addUser2Chatgroup4C`、`muteChatGroup`、`syncChatGroupAdmin` 等。
-实测这些原生接口对 H5 账号同样返回 803001；H5 只开放了创建/改名/邀请码。
+实测这些原生接口对 H5 账号返回 803001；H5 只开放了创建/改名/邀请码。
+环信 REST 的 `POST/DELETE /chatgroups/{id}/users` 大概率可用，但 **Ru41 侧只写了代码、
+未做真实测试**（避免用唯一账号误踢课程群），等有第二个测试账号再验证。
 
 ---
 
@@ -512,9 +540,11 @@ POST https://cxfirefly.com/api/chat/stop
    `webim/user/*` 与 `structureyd/_roster/*`（带 `crossOrigin=true`）可用。
 5. **两套群 id**：Easemob `groupid`（数字）与 Chaoxing `groupid`（32 位 hex）
    不是同一个值；创建/改名/邀请码用 Easemob id，通讯录列表用 Chaoxing id。
-6. **解散群聊别用 HTTP**：`dissolveChatGroup` 恒 803001；用环信 SDK 的群主销毁。
+6. **解散群聊别用 `dissolveChatGroup`**：该接口恒 803001；用 `a1-vip6` 的
+   `DELETE /chatgroups/{em群id}?resource=...`（Bearer `hxToken`）。
 7. **学习通号不是 puid**：按学习通号搜人要用 `incode`，用 `puid` 搜不到。
-8. **不要自动加好友/建群发消息**：社交写操作风控最敏感，建议只自动化只读部分。
+8. **群聊写操作只用自建测试群**：发消息/撤回/解散都已在独立测试群验证；
+   不要拿课程班级群或其他人的群做实验，社交写操作风控最敏感。
 
 ---
 
@@ -524,7 +554,8 @@ POST https://cxfirefly.com/api/chat/stop
 - [ ] 在校园网/白名单 IP 上验证 `searchUserByPhoenOrIncode` 与 `addUserFollow` 的完整闭环。
 - [ ] 用 Android 模拟器 + mitmproxy 抓一次 `todo.chaoxing.com/interface/synchrodata/pulldata`，
       补齐 `todo_acount` / `todo_enc` / `todo_time` 三件套。
-- [ ] 用环信 SDK（Web/Android）把「H5 建群 + 群主解散」固化成脚本（UI 路径已验证可行）。
+- [x] 用环信协议把「H5 建群 + REST 解散 + 历史 + 发消息 + 撤回」固化进 Ru41
+      （`src/adapters/chaoxing/{group,im}.rs`，已用独立测试群验证）。
 - [ ] 把 `activelist` 的 `activeType` 5/11 等接入任务聚合（目前只消费 2=签到）。
 - [ ] 验证「新建班级」完整表单参数（需要教师账号）。
 - [ ] 评估把萤火虫 SSE 对话接进 Ru41（需要决定是否绕过现有 pi 底座）。

@@ -8,12 +8,12 @@
 //!
 //! 两套群 id：
 //! - `id`（32 位 hex）= 通讯录/成员接口用；
-//! - `em_group_id`（数字）= 建群/改名/解散用。
+//! - `em_group_id`（数字）= 建群/改名/解散/历史/发消息用。
 //!
-//! 解散没有可用的 HTTP 接口（`dissolveChatGroup` 恒 803001），
-//! 要么走环信 SDK，要么由用户在 App 里解散；本模块不提供解散。
+//! - 历史、解散、成员管理走 Easemob REST；
+//! - 发消息、撤回消息没有 REST，走 `adapters::chaoxing::im` 的 WebSocket 帧。
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -435,6 +435,99 @@ impl ChaoxingGroupClient {
                 .unwrap_or("未知原因")
         );
         Ok(())
+    }
+
+    /// 发一条群文本消息。走环信 WebSocket（没有 REST）。
+    pub fn send_text(&self, em_group_id: &str, text: &str) -> Result<ChatMessage> {
+        ensure!(!em_group_id.trim().is_empty(), "群 id 不能为空");
+        ensure!(!text.trim().is_empty(), "消息内容不能为空");
+        self.session.ensure_login()?;
+        let token = self.im_token()?;
+        let encrypt_str = self.encrypt_str(&token, em_group_id)?;
+        let uid = token.uid.clone();
+        let hx_token = token.hx_token.clone();
+        let group = em_group_id.to_owned();
+        let body = text.to_owned();
+        let sent = crate::adapters::chaoxing::im::block_on(async move {
+            crate::adapters::chaoxing::im::send_text(&uid, &hx_token, &encrypt_str, &group, &body)
+                .await
+        })?;
+        Ok(ChatMessage {
+            id: sent.id,
+            from: token.uid,
+            to: em_group_id.to_owned(),
+            timestamp: sent.timestamp,
+            text: text.to_owned(),
+        })
+    }
+
+    /// 撤回群消息。`message_id` 用历史接口返回的服务端 id。
+    pub fn recall_message(&self, em_group_id: &str, message_id: &str) -> Result<()> {
+        ensure!(!em_group_id.trim().is_empty(), "群 id 不能为空");
+        ensure!(!message_id.trim().is_empty(), "消息 id 不能为空");
+        self.session.ensure_login()?;
+        let token = self.im_token()?;
+        let target = self
+            .history(em_group_id, 30, 500)?
+            .into_iter()
+            .find(|msg| msg.id == message_id)
+            .with_context(|| format!("最近 30 天找不到消息 {message_id}"))?;
+        let encrypt_str = self.encrypt_str(&token, em_group_id)?;
+        let uid = token.uid.clone();
+        let hx_token = token.hx_token.clone();
+        let group = em_group_id.to_owned();
+        let id = target.id.clone();
+        let timestamp = target.timestamp;
+        crate::adapters::chaoxing::im::block_on(async move {
+            crate::adapters::chaoxing::im::recall(
+                &uid,
+                &hx_token,
+                &encrypt_str,
+                &group,
+                &id,
+                timestamp,
+            )
+            .await
+        })?;
+        // 环信是异步落库；给一点时间再确认消息确实从漫游里消失。
+        for _ in 0..3 {
+            let gone = !self
+                .history(em_group_id, 30, 500)?
+                .iter()
+                .any(|msg| msg.id == message_id);
+            if gone {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        bail!("撤回已发送，但消息仍在最近历史里（可能超过可撤回时限）")
+    }
+
+    /// WebIM 发消息/撤回都要带 `encryptStr`（按群领取）。
+    fn encrypt_str(&self, token: &ImToken, em_group_id: &str) -> Result<String> {
+        let value: Value = self
+            .http()
+            .post("https://im.chaoxing.com/webim/message/getEncryptStrList?crossOrigin=true")
+            .header("Referer", "https://fe.chaoxing.com/front/webim/")
+            .json(&json!({
+                "chatList": [{"chatId": em_group_id, "isGroup": true}],
+            }))
+            .send()
+            .context("学习通获取消息加密串失败")?
+            .json()
+            .context("学习通获取消息加密串响应不是 JSON")?;
+        let encrypt_str = value
+            .pointer("/data/list/0/encryptStr")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .with_context(|| {
+                format!(
+                    "学习通没有返回消息加密串（登录态可能失效）: uid={}",
+                    token.uid
+                )
+            })?;
+        Ok(encrypt_str)
     }
 
     /// 邀请成员（**未做生产测试**：请用另一个账号/测试群验证）。

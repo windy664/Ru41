@@ -1,7 +1,8 @@
 # 前端学习通群聊接口
 
-给 Flutter / Web 前端的群聊管理接口。当前只做**群列表 / 群成员 / 建群 / 改名**；
-发消息和拉历史需要环信 SDK 长连接，暂不开放。
+给 Flutter / Web 前端的群聊接口：**群列表 / 群成员 / 建群 / 改名 / 历史 / 解散 /
+发消息 / 撤回 / 邀请与移除成员**。发消息与撤回由 Ru41 走环信 WebSocket 代发，
+前端只用 HTTP，不用自己连环信。
 
 > 注意：这是 Ru41 代理学习通的接口，会操作你账号下的学习通群。
 > **不要拿课程班级群做测试**；前端只做只读列表，建群/改名只针对自建群。
@@ -185,27 +186,58 @@ POST /api/v1/chaoxing/groups/{em_group_id}/members/remove
 - 成功返回 `{"success": true}`；
 - 群主不能移除自己（解散用 dissolve）。
 
-## 9. 暂不提供
+## 9. 发群消息
 
-- **发消息 / 撤回消息**：这两条只能走环信 WebSocket 长连接/SDK，**不是 HTTP**。
-  Ru41 需要额外接一层 IM bridge（浏览器 SDK 或 Rust websocket）才能开放；
-  当前没有可用的 HTTP 端点，前端先不要接。
-- 群**历史消息**已提供（只读文本）；解散、邀请、移除已提供。
+```http
+POST /api/v1/chaoxing/groups/{em_group_id}/messages
+Content-Type: application/json
+
+{ "text": "大家好" }
+```
+
+```json
+{
+  "id": "1634456892208057520",
+  "from": "423706177",
+  "to": "334195762200577",
+  "timestamp": 1798116450460,
+  "text": "大家好"
+}
+```
+
+- `id` 是**服务端消息 id**，撤回时用它；
+- 只支持文本；图片/文件/语音暂不支持；
+- 每次发送要新开一条环信长连接（约 1–2 秒），前端做发送中状态即可；
+- 消息实际以学习通账号身份发出，和 App 里手动发一样。
+
+## 10. 撤回消息
+
+```http
+POST /api/v1/chaoxing/groups/{em_group_id}/messages/{message_id}/recall
+```
+
+```json
+{ "success": true }
+```
+
+- `message_id` 用历史接口或发消息返回的 `id`（**不是** 32 位群 id、也不是本地消息 id）；
+- Ru41 会先查最近 30 天历史拿到消息时间，再走环信撤回；**超过平台可撤回时限会失败**；
+- 撤回后会再查一次历史确认消息消失；仍在则返回 400。
 
 ---
 
-## 10. 两套群 id（前端务必区分）
+## 11. 两套群 id（前端务必区分）
 
 | 字段 | 形态 | 用途 |
 |---|---|---|
 | `ChatGroup.id` | 32 位 hex | 群列表、群成员 |
-| `ChatGroup.em_group_id` / `CreatedGroup.em_group_id` | 数字 | 历史、解散、改名、成员管理 |
+| `ChatGroup.em_group_id` / `CreatedGroup.em_group_id` | 数字 | 历史、解散、改名、发消息、撤回、成员管理 |
 
 **不要混用**：拿 32 位 id 去改名会失败；拿数字 id 去查成员会失败。
 
 ---
 
-## 11. 错误格式
+## 12. 错误格式
 
 ```json
 {"error":{"code":"invalid_argument","message":"...","retryable":false}}

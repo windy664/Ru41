@@ -113,10 +113,12 @@ let members = groups.list_members(&list[0].id)?;  // 32 位 Chaoxing 群 id
 let created = groups.create_group("我的小组")?;   // em_group_id 用于改名/历史/解散
 groups.rename_group(&created.em_group_id, "新群名")?;
 let msgs = groups.history(&created.em_group_id, 7, 100)?;
+let sent = groups.send_text(&created.em_group_id, "大家好")?;
+groups.recall_message(&created.em_group_id, &sent.id)?;
 groups.dissolve_group(&created.em_group_id)?;
 ```
 
-- 群列表/成员/建群/改名/历史/解散已提供；发消息/撤回走环信 WebSocket，不在 SDK 面。
+- 群列表/成员/建群/改名/历史/解散/发消息/撤回已提供；发消息与撤回由 SDK 内部走环信 WebSocket 代发。
 - 邀请/移除成员有代码但**未做生产测试**（等另一测试账号验证）。
 - 两套 id：`ChatGroup.id`（32 位）给成员接口；`em_group_id`（数字）给历史/改名/解散/成员管理。
 
