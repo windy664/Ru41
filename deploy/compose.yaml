@@ -105,6 +105,8 @@ services:
         trap 'kill 0' TERM INT;
         mkdir -p /data/notes-home/.config/ru41;
         /usr/local/bin/ru41 --config /etc/ru41/ru41.toml --db /data/state.db chaoxing run &
+        # 首次必须先 bootstrap 出 state（避免把整库当新笔记重复上传）；没 state 就先等
+        while [ ! -f /data/notes-home/.local/state/ru41-notes/state.json ]; do sleep 10; done;
         HOME=/data/notes-home CXNOTES_KEY_FILE=/data/notes-home/.config/ru41/chaoxing-notes.key \
           /usr/local/bin/ru41 --config /etc/ru41/ru41.toml --db /data/state.db schedule run notes &
         wait

@@ -111,6 +111,9 @@ pub enum Command {
         /// 已登录学习通的 Chromium CDP 端点
         #[arg(long, default_value = "http://127.0.0.1:9222")]
         cdp: String,
+        /// 学习通 cookies.json（chaoxing 插件格式）：给了就纯 HTTP，不用浏览器
+        #[arg(long)]
+        cookies: Option<std::path::PathBuf>,
         #[command(subcommand)]
         command: NotesCommand,
     },

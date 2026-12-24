@@ -73,13 +73,17 @@ pub async fn try_run(cli: &Cli) -> Result<Option<OpsOutcome>> {
         Command::Status => Ok(Some(status::run(cli, false).await)),
         Command::Dump => Ok(Some(status::run(cli, true).await)),
         Command::Vault { command } => Ok(Some(vault::run(cli, command).await)),
-        Command::Notes { cdp, command } => {
+        Command::Notes {
+            cdp,
+            cookies,
+            command,
+        } => {
             let value = match command {
                 NotesCommand::Backends => crate::notes::backend::list_backends(),
                 NotesCommand::Sync { full } => {
                     crate::notes::backend::sync_from_config(cli, *full).await?
                 }
-                other => crate::notes::run_engine(cdp, other).await?,
+                other => crate::notes::run_engine(cdp, cookies.as_deref(), other).await?,
             };
             Ok(Some(OpsOutcome::success(value)))
         }

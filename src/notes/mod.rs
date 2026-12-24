@@ -62,9 +62,16 @@ fn to_engine(cmd: &NotesCommand) -> Option<EngineCommand> {
 }
 
 /// 执行引擎子命令（chaoxing 专属）；`Sync`/`Backends` 由 [`backend`] 处理。
-pub async fn run_engine(cdp: &str, cmd: &NotesCommand) -> anyhow::Result<serde_json::Value> {
+pub async fn run_engine(
+    cdp: &str,
+    cookies: Option<&std::path::Path>,
+    cmd: &NotesCommand,
+) -> anyhow::Result<serde_json::Value> {
     match to_engine(cmd) {
-        Some(engine) => cli_run(cdp, &engine).await,
+        Some(engine) => match cookies {
+            Some(path) => chaoxing_notes::cli_run_with_cookies(cdp, path, &engine).await,
+            None => cli_run(cdp, &engine).await,
+        },
         None => anyhow::bail!("该子命令由笔记后端抽象处理，不走学习通引擎"),
     }
 }
