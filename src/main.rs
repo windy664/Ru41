@@ -116,6 +116,11 @@ async fn main() -> Result<()> {
                 .ok()
                 .flatten()
                 .map(Arc::new);
+                let chaoxing_groups =
+                    ru41::app::chaoxing_group::ChaoxingGroupService::from_config(&config)
+                        .ok()
+                        .flatten()
+                        .map(Arc::new);
                 let state = ru41::ingress::http::ApiState::with_default_backend(
                     open_store(&store_config)?,
                     Arc::new(registry(&config.agent, AgentOverrides::default())?),
@@ -125,6 +130,7 @@ async fn main() -> Result<()> {
                 .with_todo_options(config.todo.options()?)
                 .with_knowledge(knowledge_service(&config).ok().flatten())
                 .with_calendar_cloud(calendar_cloud)
+                .with_chaoxing_groups(chaoxing_groups)
                 .with_db_path(store_config.1.clone())
                 .with_run_events(run_events);
                 let listener = tokio::net::TcpListener::bind(listen).await?;

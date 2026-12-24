@@ -94,6 +94,11 @@ impl ChaoxingCalendarClient {
         &self.cookie_path
     }
 
+    /// 共享的 HTTP 客户端（带学习通 Cookie）；群聊等其它学习通 API 复用同一会话。
+    pub(crate) fn http(&self) -> &Client {
+        &self.http
+    }
+
     /// 是否具备登录或已有 Cookie（只读缓存也能用）。
     pub fn can_open(&self) -> bool {
         self.cookie_path.exists() || (self.phone.is_some() && self.password.is_some())
@@ -188,14 +193,35 @@ impl ChaoxingCalendarClient {
             .unwrap_or(false)
     }
 
-    /// 确保有可用会话，并已种下 office 的 `oa_*` Cookie。
-    pub fn ensure_session(&self) -> Result<()> {
-        if self.load_cookies() && self.office_ok() {
+    /// 学习通通用会话校验（不依赖 office OA）：通讯录页能打开即视为已登录。
+    fn session_ok(&self) -> bool {
+        self.http
+            .get("https://contactsyd.chaoxing.com/pc/contacts/home")
+            .send()
+            .map(|r| {
+                r.status().is_success() && r.text().map(|t| t.contains("通讯录")).unwrap_or(false)
+            })
+            .unwrap_or(false)
+    }
+
+    /// 只保证学习通登录态（群聊/通讯录等接口用），不要求 office OA。
+    pub fn ensure_login(&self) -> Result<()> {
+        if self.load_cookies() && self.session_ok() {
             return Ok(());
         }
         self.login()?;
-        if self.office_ok() {
+        if self.session_ok() {
             self.save_cookies()
+        } else {
+            bail!("学习通登录成功但通讯录会话校验失败，可能触发风控")
+        }
+    }
+
+    /// 确保有可用会话，并已种下 office 的 `oa_*` Cookie。
+    pub fn ensure_session(&self) -> Result<()> {
+        self.ensure_login()?;
+        if self.office_ok() {
+            Ok(())
         } else {
             bail!("学习通登录成功但打不开 office 日程页，可能单位未开通 OA")
         }

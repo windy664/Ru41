@@ -1,0 +1,73 @@
+//! `/api/v1/chaoxing/groups`：学习通群聊（群列表 / 成员 / 建群 / 改名）。
+//!
+//! 只做群管理；发消息/拉历史需要环信 SDK 长连接，暂不开放。
+//! 未配置 `[sources.chaoxing]` 凭证/Cookie 时返回 503。
+
+use super::{ApiError, ApiState, blocking, blocking_input};
+use crate::adapters::chaoxing::group::{ChatGroup, CreatedGroup, GroupMember};
+use crate::app::chaoxing_group::ChaoxingGroupService;
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
+use serde::Deserialize;
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CreateGroup {
+    pub name: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RenameGroup {
+    pub name: String,
+}
+
+fn not_configured() -> ApiError {
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "chaoxing_groups_not_configured",
+    )
+}
+
+fn service(s: &ApiState) -> Result<std::sync::Arc<ChaoxingGroupService>, ApiError> {
+    s.chaoxing_groups.clone().ok_or_else(not_configured)
+}
+
+pub(super) async fn list(State(s): State<ApiState>) -> Result<Json<Vec<ChatGroup>>, ApiError> {
+    let service = service(&s)?;
+    Ok(Json(blocking(move || service.list_groups()).await?))
+}
+
+pub(super) async fn members(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<GroupMember>>, ApiError> {
+    let service = service(&s)?;
+    Ok(Json(blocking(move || service.list_members(&id)).await?))
+}
+
+pub(super) async fn create(
+    State(s): State<ApiState>,
+    Json(input): Json<CreateGroup>,
+) -> Result<(StatusCode, Json<CreatedGroup>), ApiError> {
+    let service = service(&s)?;
+    let group = blocking_input(move || service.create_group(&input.name)).await?;
+    Ok((StatusCode::CREATED, Json(group)))
+}
+
+pub(super) async fn rename(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+    Json(input): Json<RenameGroup>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let service = service(&s)?;
+    blocking_input(move || {
+        service.rename_group(&id, &input.name)?;
+        Ok(serde_json::json!({"success": true}))
+    })
+    .await
+    .map(Json)
+}

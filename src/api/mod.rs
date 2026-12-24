@@ -38,6 +38,7 @@ pub use error::{ApiError, ApiErrorKind};
 use crate::{
     app::{
         calendar_cloud::{CalendarCloudService, CloudEvent},
+        chaoxing_group::ChaoxingGroupService,
         interactions::InteractionService,
         knowledge::KnowledgeService,
         obsidian::{ObsidianSectionExt, ObsidianService},
@@ -184,6 +185,11 @@ impl Ru41 {
             .map_err(ApiError::from)?;
         events.truncate(limit);
         Ok(events)
+    }
+
+    /// 学习通群聊；未配置 chaoxing 凭证/Cookie 时返回 `None`。
+    pub fn chaoxing_groups(&self) -> Result<Option<ChaoxingGroupService>, ApiError> {
+        ChaoxingGroupService::from_config(&self.config).map_err(ApiError::from)
     }
 
     pub fn secrets(&self) -> SecretService {

@@ -1,5 +1,6 @@
 pub mod agent_trace;
 pub mod calendar_cloud;
+pub mod chaoxing_group;
 pub mod chat_ingress;
 pub mod digest;
 pub mod homework_work;

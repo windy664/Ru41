@@ -52,6 +52,11 @@ pub(super) fn openapi_spec() -> Value {
                 "CreateEventRequest": component_schema::<super::calendar::CreateEvent>(),
                 "CloudEvent": component_schema::<crate::app::calendar_cloud::CloudEvent>(),
                 "CreateCloudEventRequest": component_schema::<super::calendar_cloud::CreateCloudEvent>(),
+                "ChatGroup": component_schema::<crate::adapters::chaoxing::group::ChatGroup>(),
+                "GroupMember": component_schema::<crate::adapters::chaoxing::group::GroupMember>(),
+                "CreatedGroup": component_schema::<crate::adapters::chaoxing::group::CreatedGroup>(),
+                "CreateGroupRequest": component_schema::<super::chaoxing_groups::CreateGroup>(),
+                "RenameGroupRequest": component_schema::<super::chaoxing_groups::RenameGroup>(),
                 "KnowledgeHit": component_schema::<crate::app::knowledge::KnowledgeHit>()
             }
         },
@@ -172,6 +177,19 @@ pub(super) fn openapi_spec() -> Value {
             "/calendar/cloud/{id}/cancel": {
                 "post": {"summary": "删除学习通云端日程", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
                     "responses": {"200": {"description": "已删除"}, "400": {"description": "删除失败"}, "503": {"description": "未配置学习通凭证"}}}},
+            "/chaoxing/groups": {
+                "get": {"summary": "学习通群列表（课程群 + 自建群）",
+                    "responses": {"200": {"description": "群列表", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/ChatGroup"}}}}}, "503": {"description": "未配置学习通凭证"}}},
+                "post": {"summary": "新建学习通群聊",
+                    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CreateGroupRequest"}}}},
+                    "responses": {"201": {"description": "已创建", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CreatedGroup"}}}}, "400": {"description": "输入非法"}, "503": {"description": "未配置学习通凭证"}}}},
+            "/chaoxing/groups/{id}/members": {
+                "get": {"summary": "学习通群成员（id 用 Chaoxing 32 位群 id）", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "成员列表", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/GroupMember"}}}}}, "400": {"description": "群 id 非法"}, "503": {"description": "未配置学习通凭证"}}}},
+            "/chaoxing/groups/{id}/rename": {
+                "post": {"summary": "改群名（id 用建群返回的 Easemob 数字 id）", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RenameGroupRequest"}}}},
+                    "responses": {"200": {"description": "已改名"}, "400": {"description": "改名失败"}, "503": {"description": "未配置学习通凭证"}}}},
             "/status": {
                 "get": {"summary": "服务状态：是否有 worker、当前事件游标",
                     "responses": {"200": {"description": "返回 worker_active、event_cursor、store"}}}

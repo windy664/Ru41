@@ -1,0 +1,68 @@
+//! 学习通群聊服务：群列表、群成员、建群、改名。
+//!
+//! 只做“群管理”相关读写；发消息/拉历史需要环信 SDK 长连接，暂不在 HTTP 面开放。
+//! 凭证复用 `[sources.chaoxing]` 的 phone/password/cookie_path。
+
+use anyhow::{Context, Result};
+use serde::Deserialize;
+
+use crate::{
+    adapters::chaoxing::group::{ChaoxingGroupClient, ChatGroup, CreatedGroup, GroupMember},
+    bootstrap::config::Config,
+};
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ChaoxingSection {
+    phone: Option<String>,
+    password: Option<String>,
+    cookie_path: Option<String>,
+}
+
+/// 学习通群聊服务。
+pub struct ChaoxingGroupService {
+    client: ChaoxingGroupClient,
+}
+
+impl ChaoxingGroupService {
+    /// 从 `[sources.chaoxing]` 构建；没有凭证且没有 Cookie 缓存时返回 `None`。
+    pub fn from_config(config: &Config) -> Result<Option<Self>> {
+        let section: ChaoxingSection = config
+            .sources
+            .get("chaoxing")
+            .context("解析 [sources.chaoxing] 失败")?;
+        let phone = std::env::var("RU41_XXT_PHONE")
+            .ok()
+            .or(section.phone)
+            .filter(|v| !v.trim().is_empty());
+        let password = std::env::var("RU41_XXT_PASSWORD")
+            .ok()
+            .or(section.password)
+            .filter(|v| !v.trim().is_empty());
+        let cookie_path = section
+            .cookie_path
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| ".ru41/chaoxing/cookies.json".to_owned());
+        let client = ChaoxingGroupClient::new(phone, password, cookie_path);
+        if !client.can_open() {
+            return Ok(None);
+        }
+        Ok(Some(Self { client }))
+    }
+
+    pub fn list_groups(&self) -> Result<Vec<ChatGroup>> {
+        self.client.list_groups()
+    }
+
+    pub fn list_members(&self, chat_group_id: &str) -> Result<Vec<GroupMember>> {
+        self.client.list_members(chat_group_id)
+    }
+
+    pub fn create_group(&self, name: &str) -> Result<CreatedGroup> {
+        self.client.create_group(name)
+    }
+
+    pub fn rename_group(&self, em_group_id: &str, name: &str) -> Result<()> {
+        self.client.rename_group(em_group_id, name)
+    }
+}

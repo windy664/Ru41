@@ -1,5 +1,6 @@
 mod calendar;
 mod calendar_cloud;
+mod chaoxing_groups;
 mod consumers;
 mod events;
 mod stream;
@@ -10,6 +11,7 @@ mod timetable;
 mod todos;
 use crate::{
     app::calendar_cloud::CalendarCloudService,
+    app::chaoxing_group::ChaoxingGroupService,
     app::interactions::InteractionService,
     app::knowledge::KnowledgeService,
     app::task::TaskService,
@@ -42,6 +44,8 @@ pub struct ApiState {
     pub knowledge: Option<Arc<KnowledgeService>>,
     /// 学习通云端日程；未配置 chaoxing 凭证/Cookie 时为 None。
     pub calendar_cloud: Option<Arc<CalendarCloudService>>,
+    /// 学习通群聊；未配置 chaoxing 凭证/Cookie 时为 None。
+    pub chaoxing_groups: Option<Arc<ChaoxingGroupService>>,
     /// SQLite 路径：`/status` 用它判断是否有 worker 持有租约。
     pub db_path: Option<std::path::PathBuf>,
     /// 按任务的运行事件流；None 时 `/tasks/{id}/stream` 返回 503。
@@ -76,6 +80,7 @@ impl ApiState {
             todo_options: TodoOptions::default(),
             knowledge: None,
             calendar_cloud: None,
+            chaoxing_groups: None,
             db_path: None,
             run_events: None,
             token: token.into(),
@@ -100,6 +105,15 @@ impl ApiState {
         calendar_cloud: Option<Arc<CalendarCloudService>>,
     ) -> Self {
         self.calendar_cloud = calendar_cloud;
+        self
+    }
+
+    /// 挂载学习通群聊（`ru41 serve` 从 `[sources.chaoxing]` 注入）。
+    pub fn with_chaoxing_groups(
+        mut self,
+        chaoxing_groups: Option<Arc<ChaoxingGroupService>>,
+    ) -> Self {
+        self.chaoxing_groups = chaoxing_groups;
         self
     }
 
@@ -155,6 +169,18 @@ pub fn router(state: ApiState) -> Router {
         .route(
             "/api/v1/calendar/cloud/{id}/cancel",
             post(calendar_cloud::cancel),
+        )
+        .route(
+            "/api/v1/chaoxing/groups",
+            get(chaoxing_groups::list).post(chaoxing_groups::create),
+        )
+        .route(
+            "/api/v1/chaoxing/groups/{id}/members",
+            get(chaoxing_groups::members),
+        )
+        .route(
+            "/api/v1/chaoxing/groups/{id}/rename",
+            post(chaoxing_groups::rename),
         )
         .route("/api/v1/knowledge/search", get(knowledge::search))
         .route("/api/v1/timetable", get(timetable::show))

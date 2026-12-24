@@ -71,6 +71,7 @@ let ru41 = Ru41::builder()
 | `todos()` | `TodoService` | 待办增删查改、提醒 |
 | `events()` | `ScheduleService` | 本地日程增删、周期展开、冲突、提醒（迁移期保留） |
 | `calendar_cloud()` | `Option<CalendarCloudService>` | 学习通云端日程读写（未配置凭证/Cookie 返回 `None`） |
+| `chaoxing_groups()` | `Option<ChaoxingGroupService>` | 学习通群列表/成员/建群/改名（未配置返回 `None`） |
 | `secrets()` | `SecretService` | 凭据增删查、解封、`exec` / `exec_blocking`、审计 |
 | `interactions()` | `InteractionService` | 交互请求与答复 |
 | `knowledge()` | `Option<Arc<KnowledgeService>>` | 知识库索引与检索（未配置返回 `None`） |
@@ -102,6 +103,19 @@ cloud.delete(&item.id)?;
 - HTTP 入口是 `/api/v1/calendar/cloud`（内部 `spawn_blocking`）；
 - 学习通没有 update，改时间 = delete + create；
 - 返回 `CloudEvent`：`id/title/start_time/end_time/starts_at/ends_at`。
+
+### 学习通群聊
+
+```rust
+let Some(groups) = ru41.chaoxing_groups()? else { return Ok(()); };
+let list = groups.list_groups()?;                 // 课程群 + 自建群
+let members = groups.list_members(&list[0].id)?;  // 32 位 Chaoxing 群 id
+let created = groups.create_group("我的小组")?;   // em_group_id 用于改名
+groups.rename_group(&created.em_group_id, "新群名")?;
+```
+
+- 只做群列表/成员/建群/改名；发消息/拉历史/解散走环信 SDK，不在 SDK 面。
+- 两套 id：`ChatGroup.id`（32 位）给成员接口；`em_group_id`（数字）给改名。
 
 ## 凭据安全
 
