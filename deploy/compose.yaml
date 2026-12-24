@@ -87,11 +87,25 @@ services:
       RU41_COMPSHARE_COOKIE: ${RU41_COMPSHARE_COOKIE:?set RU41_COMPSHARE_COOKIE}
     command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "compshare", "run"]
 
+  # 学习通容器：除了签到/作业，还兼任笔记同步（[notes].backend = chaoxing）。
+  # 不新增容器：同一个容器里跑两个常驻进程（chaoxing run + notes job），
+  # 两者共享 /data 下的 cookies.json 与 state.db；笔记同步需要 /vault。
   chaoxing:
     <<: *ru41-common
     profiles: [chaoxing]
-    volumes: *ru41-volumes
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "chaoxing", "run"]
+    volumes:
+      - ../ru41.toml:/etc/ru41/ru41.toml:ro
+      - ../.ru41:/data
+      - ../.ru41/plugins:/etc/ru41/plugins:ro
+      - ../plugins.d:/etc/ru41/plugins.d:ro
+      - ${RU41_VAULT_PATH:?set RU41_VAULT_PATH to the vault clone dir}:/vault
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        trap 'kill 0' TERM INT;
+        /usr/local/bin/ru41 --config /etc/ru41/ru41.toml --db /data/state.db chaoxing run &
+        /usr/local/bin/ru41 --config /etc/ru41/ru41.toml --db /data/state.db schedule run notes &
+        wait
 
   jwxt:
     <<: *ru41-common
