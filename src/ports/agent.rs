@@ -34,6 +34,9 @@ pub struct BackendDescriptor {
     /// `read_only` 是否是 OS 沙箱级隔离；pi 为 false（只是工具白名单）。
     #[serde(default)]
     pub plan_is_sandboxed: bool,
+    /// 该底座可选的模型 id（`供应方/模型` 或裸模型）；空数组表示不可选。
+    #[serde(default)]
+    pub models: Vec<String>,
 }
 
 pub struct AgentRequest {
@@ -43,6 +46,8 @@ pub struct AgentRequest {
     pub contract: RunContract,
     /// 任务级访问模式（后端原生 id，如 Codex 的 read_only/workspace_write/full_access）。
     pub access_mode: Option<String>,
+    /// 任务级模型覆盖（必须是 BackendDescriptor.models 里的 id）。
+    pub model: Option<String>,
     /// 协作式取消：worker 在超时/取消/停机时置位，适配器收到后应走底座
     /// 原生的优雅终止（pi 的 abort 命令），而不是等 future 被 drop 后
     /// 由 kill_on_drop 直接 SIGKILL。None 时只能硬杀。

@@ -270,6 +270,9 @@ struct CreateTask {
     /// 底座原生访问模式 id（见 `/backends[].access_modes`）；不写用后端默认。
     #[serde(default)]
     access_mode: Option<String>,
+    /// 模型 id（见 `/backends[].models`）；不写用后端默认模型。
+    #[serde(default)]
+    model: Option<String>,
 }
 #[derive(Serialize, schemars::JsonSchema)]
 struct TaskDto {
@@ -337,8 +340,14 @@ async fn create_task(
             "unsupported_access_mode",
         ));
     }
+    if let Some(model) = &input.model
+        && !descriptor.models.iter().any(|option| option == model)
+    {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "unsupported_model"));
+    }
     let store = s.store.clone();
     let mode = input.access_mode.clone();
+    let model = input.model.clone();
     let (key, prompt) = (input.key, input.prompt);
     let result = blocking(move || {
         let result = TaskService::new(store.clone()).enqueue_for(&key, &prompt, &backend)?;
@@ -348,6 +357,14 @@ async fn create_task(
                 &result.task.id.to_string(),
                 None,
                 &json!({"mode": mode}),
+            )?;
+        }
+        if let Some(model) = model {
+            store.put_document(
+                "task_model",
+                &result.task.id.to_string(),
+                None,
+                &json!({"model": model}),
             )?;
         }
         Ok(result)

@@ -53,6 +53,13 @@ impl PiAgent {
             .filter(|p| !p.is_empty())
             .unwrap_or("ru41")
             .to_owned();
+        // 端点归属按「配置的主供应方」判断，而不是按本次选中的模型供应方——
+        // 否则选中 fallback 供应方的模型时会错用主供应方的 baseUrl。
+        let primary_provider_id = self
+            .provider
+            .clone()
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| "ru41".to_owned());
         let model_id = model.split_once('/').map_or(model, |(_, id)| id);
 
         // 每个供应方负责哪些模型：主模型归主供应方，fallback 按 `供应方/模型` 归位。
@@ -75,7 +82,7 @@ impl PiAgent {
 
         let mut providers = serde_json::Map::new();
         for (pid, ids) in assigned {
-            let (base_url, api, api_key_env, mut input) = if pid == primary_id {
+            let (base_url, api, api_key_env, mut input) = if pid == primary_provider_id {
                 (
                     self.base_url.clone(),
                     self.api.clone(),

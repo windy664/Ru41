@@ -390,6 +390,12 @@ impl Worker {
                 .ok()
                 .flatten()
                 .and_then(|doc| doc.value["mode"].as_str().map(str::to_owned)),
+            model: self
+                .store
+                .document("task_model", &claim.task.id.to_string())
+                .ok()
+                .flatten()
+                .and_then(|doc| doc.value["model"].as_str().map(str::to_owned)),
             cancel: None,
         };
         // 活动流推送器：尾随底座的 events.jsonl，把执行过程实时写进 store，

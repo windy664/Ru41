@@ -150,6 +150,7 @@ impl AgentBackend for CodexAgent {
             supports_access_modes: true,
             access_modes: super::access_modes(),
             plan_is_sandboxed: true,
+            models: self.model.clone().into_iter().collect(),
         }
     }
     fn run(
@@ -221,7 +222,7 @@ impl CodexAgent {
         if use_output_file && self.output_schema {
             cmd.arg("--output-schema").arg(&schema);
         }
-        if let Some(model) = &self.model {
+        if let Some(model) = request.model.as_deref().or(self.model.as_deref()) {
             cmd.arg("--model").arg(model);
         }
         for override_ in &self.config_overrides {

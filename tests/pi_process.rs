@@ -27,6 +27,7 @@ fn request(dir: &Path) -> AgentRequest {
         prompt: "测试 Unicode".into(),
         contract: RunContract::AnalysisV1,
         access_mode: None,
+        model: None,
         cancel: None,
     }
 }

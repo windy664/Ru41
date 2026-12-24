@@ -167,6 +167,7 @@ impl AgentBackend for PiAgent {
                 },
             ],
             plan_is_sandboxed: false,
+            models: self.candidates().iter().map(Candidate::label).collect(),
         }
     }
     fn run(
@@ -217,11 +218,24 @@ impl PiAgent {
             self.provider.is_none() || self.model.is_some(),
             Ru41Error::Config("Pi provider requires model".into())
         );
-        let candidates = self.candidates();
+        let mut candidates = self.candidates();
         ensure!(
             !candidates.is_empty(),
             Ru41Error::Config("Pi requires a model".into())
         );
+        if let Some(model) = &request.model {
+            let Some(index) = candidates
+                .iter()
+                .position(|candidate| candidate.label() == *model || candidate.model == *model)
+            else {
+                return Err(Ru41Error::Config(format!(
+                    "model {model} is not declared by this pi backend"
+                ))
+                .into());
+            };
+            let selected = candidates.remove(index);
+            candidates.insert(0, selected);
+        }
         // fallback 由 Pi 原生 virtual model 在同一个进程里处理；Ru41 不再重启候选链。
         self.run_candidate(&request, &candidates).await
     }

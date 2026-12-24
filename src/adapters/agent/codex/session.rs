@@ -27,6 +27,7 @@ impl AgentBackend for CodexSession {
             supports_access_modes: true,
             access_modes: super::access_modes(),
             plan_is_sandboxed: true,
+            models: self.model.clone().into_iter().collect(),
         }
     }
     fn run(
@@ -115,7 +116,8 @@ impl CodexSession {
                         SandboxMode::ReadOnly => "read-only",
                         SandboxMode::WorkspaceWrite => "workspace-write",
                     };
-                    send(&mut writer,json!({"id":2,"method":"thread/start","params":{"model":self.model,"cwd":request.run_dir,"approvalPolicy":"never","sandbox":sandbox,"ephemeral":true}})).await?;
+                    let model = request.model.as_deref().or(self.model.as_deref());
+                    send(&mut writer,json!({"id":2,"method":"thread/start","params":{"model":model,"cwd":request.run_dir,"approvalPolicy":"never","sandbox":sandbox,"ephemeral":true}})).await?;
                 }
                 Some(2) if frame.get("method").is_none() => {
                     let id = frame["result"]["thread"]["id"]

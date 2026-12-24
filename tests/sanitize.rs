@@ -154,6 +154,7 @@ impl AgentBackend for CapturingAgent {
             supports_access_modes: false,
             access_modes: Vec::new(),
             plan_is_sandboxed: false,
+            models: Vec::new(),
         }
     }
     fn run(

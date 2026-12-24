@@ -39,6 +39,7 @@ fn request(dir: &Path) -> AgentRequest {
         run_dir: run,
         contract: ru41::domain::RunContract::AnalysisV1,
         access_mode: None,
+        model: None,
         cancel: None,
     }
 }
