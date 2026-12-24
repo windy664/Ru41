@@ -96,12 +96,11 @@ fn gbk_table() -> &'static (Vec<char>, HashMap<char, usize>) {
                     continue;
                 }
                 let mut it = s.chars();
-                if let (Some(c), None) = (it.next(), it.next())
-                    && c as u32 >= 0x80
-                    && !map.contains_key(&c)
-                {
-                    map.insert(c, chars.len());
-                    chars.push(c);
+                if let (Some(c), None) = (it.next(), it.next()) {
+                    if c as u32 >= 0x80 && !map.contains_key(&c) {
+                        map.insert(c, chars.len());
+                        chars.push(c);
+                    }
                 }
             }
         }
@@ -114,7 +113,7 @@ fn gbk_encode_payload(payload: &[u8], magic: &str) -> String {
     let n = chars.len();
     let pad = (3 - payload.len() % 3) % 3;
     let mut buf = payload.to_vec();
-    buf.extend(std::iter::repeat_n(0, pad));
+    buf.extend(std::iter::repeat(0).take(pad));
     let mut out = String::with_capacity(magic.len() + 1 + buf.len() / 3 * 2);
     out.push_str(magic);
     out.push(char::from_digit(pad as u32, 10).unwrap());
@@ -142,7 +141,7 @@ fn gbk_decode_payload(s: &str, magic: &str) -> Result<Vec<u8>> {
         .and_then(|c| c.to_digit(10))
         .ok_or_else(|| anyhow!("缺少补齐位"))? as usize;
     let body: Vec<char> = it.collect();
-    if !body.len().is_multiple_of(2) {
+    if body.len() % 2 != 0 {
         bail!("乱码长度不是偶数");
     }
     let mut out = Vec::with_capacity(body.len() / 2 * 3);
@@ -260,7 +259,10 @@ pub fn split_for_limit(body: &str, cjk: bool, gzip: bool) -> Result<Vec<String>>
             out.push(t.to_string());
             return Ok(());
         }
-        let mid = t.len() / 2;
+        let mut mid = t.len() / 2;
+        while mid > 1 && !t.is_char_boundary(mid) {
+            mid -= 1;
+        }
         let mut cut = t[..mid].rfind('\n').unwrap_or(0);
         if cut < 1000 {
             cut = t[mid..].find('\n').map(|i| mid + i).unwrap_or(mid);
@@ -336,17 +338,23 @@ mod tests {
     }
 
     #[test]
+    fn split_large_text_cjk_boundary() {
+        // 中文正文：中点必须落在字符边界，否则切分 panic（2026-12-24 全量迁移踩过）
+        let mut body = String::from("ab");
+        let mut x = 987654321u64;
+        for _ in 0..30000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            body.push(char::from_u32(0x4e00 + (x % 20000) as u32).unwrap());
+        }
+        let parts = split_for_limit(&body, true, true).unwrap();
+        assert!(parts.len() > 1, "parts={}", parts.len());
+        assert_eq!(parts.concat(), body);
+    }
+
+    #[test]
     fn split_large_text() {
-        // 隔离密钥文件：CI 上没有 ~/.config/ru41/chaoxing-notes.key。
-        let dir = tempfile::tempdir().unwrap();
-        let key_file = dir.path().join("notes.key");
-        std::fs::write(
-            &key_file,
-            base64::engine::general_purpose::STANDARD.encode([7u8; 32]),
-        )
-        .unwrap();
-        // SAFETY: 测试进程内串行使用；值在测试结束后仍存在，路径有效。
-        unsafe { std::env::set_var("CXNOTES_KEY_FILE", &key_file) };
         // 伪随机字母，gzip 压不下去，确保会分片
         let mut body = String::new();
         let mut x = 123456789u64;

@@ -46,6 +46,8 @@ ru41 notes bootstrap --folder <Vault cid> --vault "$VAULT" --depth 20
 - state 记录首次同步的 vault 绝对路径；换 vault 路径时**不执行本地删除 → 删云端**，只拉取；
 - 重命名 = 删除 + 新建（还没有 move 优化）；
 - 拉取覆盖本地时，如果本地有 YAML frontmatter 且正文一致，会保留 frontmatter（云端只存正文）。
+- 云端正文现在带 YAML frontmatter 和 `<!--ru41-path:<base64url(rel)>-->` 路径头
+  （`--full` 重传后生效），长标题/换设备能还原原始相对路径与元数据。
 
 ## 插件
 
@@ -53,14 +55,30 @@ ru41 notes bootstrap --folder <Vault cid> --vault "$VAULT" --depth 20
 命令面板「立即同步 / 同步 Vault / 推送当前文件 / 查看状态」，spawn 独立引擎 `chaoxing-notes ...`。
 插件不碰浏览器、cookie、密钥。
 
-## 图片（已实现）
+## 附件（图片 / PDF / DOC / 任意非 md，云盘真·同路径目录）
 
-- push：`![[x.png]]` / `![](x.png)` → AES-256-GCM（`RU41IMG1`）→ 云盘 `ru41img-<id>.bin`，
-  正文改成 `![[ru41-img:<id>]]`；
-- manifest：本地 `~/.local/state/ru41-notes/images.json` + 云端加密笔记 `_manifest`（拉取时自动跳过）；
-- pull：manifest（本地优先，缺失从云端解密）→ 下载（cldisk `downloadFileV2` 302 到 d0 签名 URL）
-  → 解密 → 写 `attachments/<name>` → 正文还原 `![[<name>]]`；
-- 实测：2 张 PNG，push 上传、拉回解密后**逐字节一致**；图片占云盘 10GB（笔记不占）。
+- 云盘侧按 **原相对路径建文件夹**（`Vault/课程/附件/…`），文件名保持原名；
+- 内容一律 AES-256-GCM 加密（`RU41FILE1`，28 字节头 + 密文），云盘只看到密文；
+- 云盘拒绝的扩展名（如 `.canvas`）自动改传 `<原名>.bin`，还原时仍写原名；
+- 笔记正文里的 `![[x.png]]`、`[[x.pdf]]`、`[PDF](docs/x.pdf)` 等引用改写成
+  `![[ru41-file:<id>|x:<base64url(原写法)>]]`；拉取时下载 → 解密 → 按原路径写回
+  → 正文还原为原写法；
+- manifest：本地 `~/.local/state/chaoxing-notes/files.json` + 云端加密笔记 `_manifest`，
+  记录 `rel → resid / encryptedId / objectId / folder_id / sha256`；
+- `run --full` 会额外上传**全部**非 md 文件（含未被任何笔记引用的），并把完整正文
+  （frontmatter + 路径头）重新加密上传；
+- 新设备首次 `run` 会用云端 manifest 把缺失附件补齐；
+- 实测：图片 + PDF + 二进制 + 未被引用文件，push 后 fresh-vault 拉回**逐字节一致**；
+  附件占云盘 10GB（笔记不占）。
+
+### 云盘 API（逆出来的，2026-12-24）
+
+| 动作 | 请求 |
+|---|---|
+| 建文件夹 | `POST https://pan-yz.cldisk.com/opt/newRootfolder`，body `parentId=<父id>&name=<名>&selectDlid=onlyme&newfileid=0&cx_p_token=<页面变量>`（**不要带 `p-auth-token`**，带了报 `cx_p_token不能为空`） |
+| 列目录 | `GET /opt/listres?puid=&shareid=0&parentId=<id>&page=1&size=100&enc=<根目录 enc>&filterType=&orderField=default&orderType=desc`（带 `p-auth-token`；`enc` 恒用根目录的） |
+| 上传到目录 | `POST /pcuserpanUpload/uploadUserFile?uploadtype=normal&prdid=-1&_token=<pan token>&puid=&fldid=<目录id>`，multipart `file/puid/fldid/folderUpload=false/_token/fid` |
+| 下载 | `GET /download/downloadFileV2?fleid=<resid>&puid=&currentFolderId=&encryptedId=&p_auth_token=`（302 到 d0 签名地址） |
 
 ## 加密
 

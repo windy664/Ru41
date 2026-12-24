@@ -1,7 +1,9 @@
 //! 双向同步：本地 vault ↔ 学习通 Vault 文件夹。
-use super::chaoxing::{Chaoxing, NOTE_BASE, sanitize_title, strip_frontmatter};
-use super::{crypto, images};
+use super::chaoxing::{Chaoxing, Folder, NOTE_BASE, sanitize_title, strip_frontmatter};
+use super::{cldisk, crypto, files};
 use anyhow::Result;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -22,6 +24,10 @@ pub struct FileState {
     pub hash: String,
     pub title: String,
     pub parts: usize,
+    #[serde(default)]
+    pub images_migrated: bool,
+    #[serde(default)]
+    pub full: bool,
 }
 
 fn state_path() -> PathBuf {
@@ -65,6 +71,21 @@ fn sha_hex(s: &str) -> String {
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn path_header(rel: &str) -> String {
+    format!(
+        "<!--ru41-path:{}-->\n",
+        URL_SAFE_NO_PAD.encode(rel.as_bytes())
+    )
+}
+
+fn parse_path_header(text: &str) -> Option<(String, &str)> {
+    let rest = text.strip_prefix("<!--ru41-path:")?;
+    let (b64, after) = rest.split_once("-->\n")?;
+    let bytes = URL_SAFE_NO_PAD.decode(b64).ok()?;
+    let rel = String::from_utf8(bytes).ok()?;
+    Some((rel, after))
+}
+
 fn walk_md(root: &Path) -> Vec<String> {
     fn rec(dir: &Path, base: &Path, out: &mut Vec<String>) {
         let Ok(rd) = std::fs::read_dir(dir) else {
@@ -78,10 +99,10 @@ fn walk_md(root: &Path) -> Vec<String> {
             }
             if p.is_dir() {
                 rec(&p, base, out);
-            } else if name.ends_with(".md")
-                && let Ok(rel) = p.strip_prefix(base)
-            {
-                out.push(rel.to_string_lossy().replace('\\', "/"));
+            } else if name.ends_with(".md") {
+                if let Ok(rel) = p.strip_prefix(base) {
+                    out.push(rel.to_string_lossy().replace('\\', "/"));
+                }
             }
         }
     }
@@ -172,25 +193,51 @@ pub async fn run(
     vault_cid: &str,
     vault: &Path,
     depth: u32,
+    images_only: bool,
+    full: bool,
 ) -> Result<serde_json::Value> {
     let key = crypto::load_key()?;
-    let mut manifest = images::load_local();
-    if manifest.images.is_empty()
-        && let Some(m) = images::load_cloud(cx, vault_cid).await?
-    {
-        manifest = m;
-        let _ = images::save_local(&manifest);
+    let mut manifest = files::load_local();
+    if manifest.files.is_empty() {
+        if let Some(m) = files::load_cloud(cx, vault_cid).await? {
+            manifest = m;
+            let _ = files::save_local(&manifest);
+        }
     }
     let mut manifest_changed = false;
     let mut state = load_state();
     let (_remote_folders, remote_notes) = remote_index(cx, vault_cid, depth).await?;
     let local = walk_md(vault);
+    let need_meta = full
+        || !manifest.files.is_empty()
+        || local.iter().any(|rel| {
+            std::fs::read_to_string(vault.join(rel))
+                .map(|t| files::has_refs(&strip_frontmatter(&t)))
+                .unwrap_or(false)
+        });
+    let meta = if need_meta {
+        let m = cldisk::meta(cx).await?;
+        cldisk::back_to_notes(cx).await?;
+        Some(m)
+    } else {
+        None
+    };
+    if full {
+        if let Some(m) = meta.as_ref() {
+            let n = files::upload_all(m, &mut manifest, vault, &key).await?;
+            if n > 0 {
+                manifest_changed = true;
+            }
+        }
+    }
 
     // 本地索引
     let mut local_hash: HashMap<String, String> = HashMap::new();
+    let mut local_full_hash: HashMap<String, String> = HashMap::new();
     for rel in &local {
         let text = std::fs::read_to_string(vault.join(rel))?;
         local_hash.insert(rel.clone(), sha_hex(&strip_frontmatter(&text)));
+        local_full_hash.insert(rel.clone(), sha_hex(&text));
     }
 
     // 0) 删除/重命名 tombstone
@@ -245,19 +292,46 @@ pub async fn run(
     for rel in &local {
         let hash = local_hash.get(rel).cloned().unwrap_or_default();
         let prev = state.files.get(rel).cloned();
-        let dirty = match &prev {
-            Some(p) => p.hash != hash,
-            None => true,
+        let text = std::fs::read_to_string(vault.join(rel))?;
+        let body = strip_frontmatter(&text);
+        let had_refs = files::has_refs(&body);
+        if images_only && !had_refs {
+            continue;
+        }
+        let prev_full = prev.as_ref().map(|p| p.full).unwrap_or(false);
+        // 新笔记一律写完整正文（frontmatter + 路径头），已有笔记沿用原格式
+        let write_full = full || prev_full || prev.is_none();
+        let local_full_hash = sha_hex(&text);
+        let cmp_hash = if write_full {
+            local_full_hash.clone()
+        } else {
+            hash.clone()
         };
+        let force_images =
+            images_only && had_refs && !prev.as_ref().map(|p| p.images_migrated).unwrap_or(false);
+        let dirty = full
+            || force_images
+            || match &prev {
+                Some(p) => p.hash != cmp_hash,
+                None => true,
+            };
         if !dirty {
             continue;
         }
-        let text = std::fs::read_to_string(vault.join(rel))?;
-        let body = strip_frontmatter(&text);
-        let (body, img_changed) =
-            images::rewrite_images(cx, vault, rel, &body, &mut manifest, &key).await?;
+        let (body, img_changed) = if let Some(m) = meta.as_ref() {
+            files::rewrite_refs(m, &mut manifest, vault, rel, &body, &key).await?
+        } else {
+            (body, false)
+        };
+        let img_migrated = prev.as_ref().map(|p| p.images_migrated).unwrap_or(false) || had_refs;
         manifest_changed |= img_changed;
-        let parts = crypto::split_for_limit(&body, true, true)?;
+        let full_body = format!("{}{}", frontmatter_prefix(&text), body);
+        let payload_text = if write_full {
+            format!("{}{}", path_header(rel), full_body)
+        } else {
+            body.clone()
+        };
+        let parts = crypto::split_for_limit(&payload_text, true, true)?;
         let stem = sanitize_title(
             Path::new(rel)
                 .file_stem()
@@ -277,7 +351,7 @@ pub async fn run(
         let state_title = crypto::encode_name(&base_stem, &key)?;
         let mut titles = Vec::with_capacity(n);
         let mut payloads = Vec::with_capacity(n);
-        for (i, part) in parts.iter().enumerate() {
+        for i in 0..n {
             let plain = if n > 1 {
                 format!(
                     "{}~{}/{}",
@@ -289,7 +363,7 @@ pub async fn run(
                 base_stem.clone()
             };
             titles.push(crypto::encode_name(&plain, &key)?);
-            payloads.push(crypto::encrypt_text(part, true, true)?);
+            payloads.push(crypto::encrypt_text(&parts[i], true, true)?);
         }
         let cids = if let Some(p) = &prev {
             if p.parts == n {
@@ -323,21 +397,20 @@ pub async fn run(
             rel.clone(),
             FileState {
                 cids,
-                hash,
+                hash: if write_full { local_full_hash } else { hash },
                 title: state_title,
                 parts: n,
+                images_migrated: img_migrated,
+                full: write_full,
             },
         );
+        // 每篇落盘：中断后重跑能续上，不会重复上传
+        save_state(&state)?;
         pushed += 1;
     }
 
     // 推送可能删除/重建了分片，重新拉一次远端索引，避免用旧 cid 拉回空内容
     let (_rf2, remote_notes) = remote_index(cx, vault_cid, depth).await?;
-
-    if !manifest.images.is_empty() {
-        cx.ensure_cldisk().await?;
-        cx.cdp.nav(NOTE_BASE, 4000).await?;
-    }
 
     // 2) 拉取远端（跳过本轮推过的和本地脏的）
     let cid_to_rel: HashMap<String, String> = state
@@ -346,17 +419,10 @@ pub async fn run(
         .flat_map(|(rel, f)| f.cids.iter().map(move |c| (c.clone(), rel.clone())))
         .collect();
     for rn in &remote_notes {
-        let rel = cid_to_rel
+        let mut rel = cid_to_rel
             .get(&rn.parts[0].1)
             .cloned()
             .unwrap_or_else(|| rn.rel.clone());
-        let local_h = local_hash.get(&rel).cloned();
-        let state_h = state.files.get(&rel).map(|f| f.hash.clone());
-        let local_dirty = match (&local_h, &state_h) {
-            (Some(l), Some(s)) => l != s,
-            (Some(_), None) => false,
-            _ => false,
-        };
         // 组装远端文本
         let mut text = String::new();
         for (_, cid) in &rn.parts {
@@ -366,8 +432,35 @@ pub async fn run(
         if text.is_empty() {
             continue;
         }
-        let text = images::restore_images(cx, vault, &text, &manifest, &key).await?;
-        let remote_h = sha_hex(&strip_frontmatter(&text));
+        let is_full = match parse_path_header(&text) {
+            Some((path, rest)) => {
+                rel = path;
+                text = rest.to_string();
+                true
+            }
+            None => false,
+        };
+        let local_h = if is_full {
+            local_full_hash.get(&rel).cloned()
+        } else {
+            local_hash.get(&rel).cloned()
+        };
+        let state_h = state.files.get(&rel).map(|f| f.hash.clone());
+        let local_dirty = match (&local_h, &state_h) {
+            (Some(l), Some(s)) => l != s,
+            (Some(_), None) => false,
+            _ => false,
+        };
+        let text = if let Some(m) = meta.as_ref() {
+            files::restore_refs(m, vault, &text, &manifest, &key).await?
+        } else {
+            text
+        };
+        let remote_h = if is_full {
+            sha_hex(&text)
+        } else {
+            sha_hex(&strip_frontmatter(&text))
+        };
         if local_dirty && state_h.as_deref() != Some(remote_h.as_str()) {
             let stamp = chrono_stamp();
             let conflict = format!("{rel}.conflict-{stamp}.md");
@@ -380,14 +473,13 @@ pub async fn run(
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        // 本地有 frontmatter 且正文一致时保留（云端只存正文）
-        let mut content = text.clone();
-        if let Ok(existing) = std::fs::read_to_string(&path)
-            && strip_frontmatter(&existing) == text
-        {
-            content = format!("{}{}", frontmatter_prefix(&existing), text);
-        }
+        let content = text.clone();
         std::fs::write(&path, &content)?;
+        let img_migrated = state
+            .files
+            .get(&rel)
+            .map(|f| f.images_migrated)
+            .unwrap_or(false);
         state.files.insert(
             rel.clone(),
             FileState {
@@ -406,16 +498,31 @@ pub async fn run(
                     &key,
                 )?,
                 parts: rn.parts.len(),
+                images_migrated: img_migrated,
+                full: is_full,
             },
         );
         pulled += 1;
     }
 
     save_state(&state)?;
-    if manifest_changed {
-        images::save_local(&manifest)?;
-        images::save_cloud(cx, vault_cid, &manifest).await?;
+    if let Some(m) = meta.as_ref() {
+        let n = files::materialize_missing(m, &manifest, vault, &key).await?;
+        if n > 0 {
+            manifest_changed = true;
+        }
     }
+    if manifest_changed {
+        files::save_local(&manifest)?;
+    }
+    // 云端 manifest 是换设备还原附件的唯一索引：每轮都对齐（本地 manifest 可能来自上一轮）
+    if meta.is_some() && !manifest.files.is_empty() {
+        if let Err(e) = files::save_cloud(cx, vault_cid, &manifest).await {
+            eprintln!("[manifest] 云端清单写入失败: {e:#}");
+            manifest_changed = true;
+        }
+    }
+    let _ = manifest_changed;
     Ok(serde_json::json!({
         "outcome": if conflicts.is_empty() { "synced" } else { "pending" },
         "label": if conflicts.is_empty() { "已同步" } else { "有冲突" },
@@ -441,21 +548,35 @@ pub async fn bootstrap(
         state.folders.insert(path, cid);
     }
 
-    // 本地 hash
+    // 本地 hash（正文 / 完整正文各一份）
     let mut local: HashMap<String, String> = HashMap::new();
+    let mut local_full: HashMap<String, String> = HashMap::new();
     for rel in walk_md(vault) {
         let text = std::fs::read_to_string(vault.join(&rel))?;
-        local.insert(rel, sha_hex(&strip_frontmatter(&text)));
+        local.insert(rel.clone(), sha_hex(&strip_frontmatter(&text)));
+        local_full.insert(rel, sha_hex(&text));
     }
 
     // 远端 hash（解密每篇）
     let mut remote_hash: HashMap<String, String> = HashMap::new();
     let mut by_folder_hash: HashMap<(String, String), Vec<String>> = HashMap::new();
-    for rn in &remote_notes {
+    // 带路径头的「全量」笔记：路径就是身份（hash 会因占位符与本地不同）
+    let mut by_path: HashMap<String, usize> = HashMap::new();
+    for (idx, rn) in remote_notes.iter().enumerate() {
         let mut text = String::new();
         for (_, cid) in &rn.parts {
             let raw = cx.note_content(cid).await?;
-            text.push_str(&crate::notes::chaoxing::decode_note_text(&raw)?);
+            text.push_str(&super::chaoxing::decode_note_text(&raw)?);
+        }
+        if let Some((path, rest)) = parse_path_header(&text) {
+            by_path.entry(path).or_insert(idx);
+            let h = sha_hex(rest);
+            remote_hash.insert(rn.rel.clone(), h.clone());
+            by_folder_hash
+                .entry((rn.folder_path.clone(), h))
+                .or_default()
+                .push(rn.rel.clone());
+            continue;
         }
         let h = sha_hex(&strip_frontmatter(&text));
         remote_hash.insert(rn.rel.clone(), h.clone());
@@ -474,6 +595,22 @@ pub async fn bootstrap(
             .parent()
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_default();
+        // 路径头优先：全量笔记的路径是权威身份
+        if let Some(rn) = by_path.get(rel).map(|i| &remote_notes[*i]) {
+            state.files.insert(
+                rel.clone(),
+                FileState {
+                    cids: rn.parts.iter().map(|(_, c)| c.clone()).collect(),
+                    hash: local_full.get(rel).cloned().unwrap_or_else(|| h.clone()),
+                    title: crypto::encode_name(&rn.base, &key)?,
+                    parts: rn.parts.len(),
+                    images_migrated: false,
+                    full: true,
+                },
+            );
+            matched += 1;
+            continue;
+        }
         let exact = remote_notes.iter().find(|rn| &rn.rel == rel);
         let candidate = if let Some(rn) = exact {
             if remote_hash.get(&rn.rel) == Some(h) {
@@ -501,6 +638,8 @@ pub async fn bootstrap(
                         hash: h.clone(),
                         title: crypto::encode_name(&rn.base, &key)?,
                         parts: rn.parts.len(),
+                        images_migrated: false,
+                        full: false,
                     },
                 );
                 matched += 1;
@@ -554,8 +693,40 @@ async fn ensure_folder(
             continue;
         }
         let encoded = crypto::encode_name(part, &key)?;
-        let cid = cx.create_folder(&parent, &encoded).await?;
+        // 云端可能已有同名目录（上次中断/别处创建）：先认领，避免「文件夹名重复」
+        let same_name = |f: &Folder| {
+            f.name == part || crypto::decode_name(&f.name, &key).ok().as_deref() == Some(part)
+        };
+        let mut adopted = None;
+        for f in cx.list_folders(&parent).await? {
+            if same_name(&f) {
+                adopted = Some(f.cid);
+                break;
+            }
+        }
+        let cid = match adopted {
+            Some(cid) => cid,
+            None => match cx.create_folder(&parent, &encoded).await {
+                Ok(cid) => cid,
+                Err(e) => {
+                    // 并发/缓存导致列表里没看到，但云端已存在：再查一次
+                    let mut found = None;
+                    for f in cx.list_folders(&parent).await? {
+                        if same_name(&f) {
+                            found = Some(f.cid);
+                            break;
+                        }
+                    }
+                    match found {
+                        Some(cid) => cid,
+                        None => return Err(e),
+                    }
+                }
+            },
+        };
         state.folders.insert(path.clone(), cid.clone());
+        // 增量落盘：中断后重跑能续上，不会重复建目录
+        let _ = save_state(state);
         parent = cid;
     }
     Ok(parent)
@@ -572,10 +743,10 @@ fn chrono_stamp() -> String {
 fn split_part(title: &str) -> (String, usize) {
     if let Some(idx) = title.rfind('~') {
         let rest = &title[idx + 1..];
-        if let Some((p, _n)) = rest.split_once('/')
-            && let Ok(part) = p.parse::<usize>()
-        {
-            return (title[..idx].to_string(), part);
+        if let Some((p, _n)) = rest.split_once('/') {
+            if let Ok(part) = p.parse::<usize>() {
+                return (title[..idx].to_string(), part);
+            }
         }
     }
     (title.to_string(), 1)

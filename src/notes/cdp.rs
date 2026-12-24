@@ -45,10 +45,9 @@ impl Cdp {
         let msg = json!({"id": id, "method": method, "params": params});
         self.ws.send(Message::Text(msg.to_string().into())).await?;
         loop {
-            let m = self
-                .ws
-                .next()
+            let m = tokio::time::timeout(std::time::Duration::from_secs(120), self.ws.next())
                 .await
+                .map_err(|_| anyhow!("CDP {method} 超时（120s 无响应）"))?
                 .ok_or_else(|| anyhow!("CDP 连接关闭"))??;
             let text = match m {
                 Message::Text(t) => t.to_string(),

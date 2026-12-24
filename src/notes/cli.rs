@@ -1,16 +1,16 @@
 //! `ru41 notes ...` 子命令实现。
 use super::chaoxing::{Chaoxing, decode_note_text, sanitize_title, strip_frontmatter};
-use super::{crypto, images, sync};
-use crate::ingress::cli::NotesCommand;
+use super::{cldisk, crypto, files, sync};
+use crate::ingress::cli::NotesCommand as Cmd;
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub async fn run(cdp: &str, cmd: &NotesCommand) -> Result<Value> {
+pub async fn run(cdp: &str, cmd: &Cmd) -> Result<Value> {
     let mut cx = Chaoxing::open(cdp).await?;
     let out = match cmd {
-        NotesCommand::Folders { parent } => {
+        Cmd::Folders { parent } => {
             let list = cx.list_folders(parent).await?;
             let arr: Vec<_> = list
                 .iter()
@@ -18,41 +18,46 @@ pub async fn run(cdp: &str, cmd: &NotesCommand) -> Result<Value> {
                 .collect();
             Value::Array(arr)
         }
-        NotesCommand::Status => match cx.find_folder("Vault").await? {
+        Cmd::Status => match cx.find_folder("Vault").await? {
             Some(v) => {
                 let count = cx.notebook_count(&v.cid).await?;
                 json!({"ok": true, "folder": "Vault", "cid": v.cid, "notes": count})
             }
             None => json!({"ok": true, "folder": null}),
         },
-        NotesCommand::Bootstrap {
+        Cmd::Bootstrap {
             folder,
             vault,
             depth,
         } => sync::bootstrap(&mut cx, folder, vault, *depth).await?,
-        NotesCommand::Run {
+        Cmd::Run {
             folder,
             vault,
             depth,
-        } => sync::run(&mut cx, folder, vault, *depth).await?,
-        NotesCommand::Pull { folder, out, depth } => {
+            images_only,
+            full,
+        } => sync::run(&mut cx, folder, vault, *depth, *images_only, *full).await?,
+        Cmd::Pull { folder, out, depth } => {
             let key = crypto::load_key()?;
-            let mut manifest = images::load_local();
-            if manifest.images.is_empty()
-                && let Some(m) = images::load_cloud(&mut cx, folder).await?
-            {
-                manifest = m;
-                let _ = images::save_local(&manifest);
+            let mut manifest = super::files::load_local();
+            if manifest.files.is_empty() {
+                if let Some(m) = super::files::load_cloud(&mut cx, folder).await? {
+                    manifest = m;
+                    let _ = super::files::save_local(&manifest);
+                }
             }
-            if !manifest.images.is_empty() {
-                cx.ensure_cldisk().await?;
-                cx.cdp.nav(super::chaoxing::NOTE_BASE, 4000).await?;
-            }
+            let meta = if manifest.files.is_empty() {
+                None
+            } else {
+                let m = super::cldisk::meta(&mut cx).await?;
+                super::cldisk::back_to_notes(&mut cx).await?;
+                Some(m)
+            };
             let (pulled, folders) =
-                pull_folder(&mut cx, folder, out, *depth, &manifest, &key).await?;
+                pull_folder(&mut cx, folder, out, *depth, &manifest, &key, meta.as_ref()).await?;
             json!({"ok": true, "pulled": pulled, "folders": folders})
         }
-        NotesCommand::Push {
+        Cmd::Push {
             folder,
             file,
             title,
@@ -86,11 +91,11 @@ pub async fn run(cdp: &str, cmd: &NotesCommand) -> Result<Value> {
             }
             json!({"ok": true, "parts": n, "cids": cids})
         }
-        NotesCommand::Mkfolder { parent, name } => {
+        Cmd::Mkfolder { parent, name } => {
             let cid = cx.create_folder(parent, name).await?;
             json!({"ok": true, "cid": cid})
         }
-        NotesCommand::Rmfolder { cid } => {
+        Cmd::Rmfolder { cid } => {
             cx.delete_folder(cid).await?;
             json!({"ok": true})
         }
@@ -104,8 +109,9 @@ async fn pull_folder(
     folder: &str,
     out: &Path,
     depth: u32,
-    manifest: &images::Manifest,
+    manifest: &super::files::Manifest,
     key: &[u8; 32],
+    meta: Option<&super::cldisk::Meta>,
 ) -> Result<(usize, usize)> {
     std::fs::create_dir_all(out)?;
     let notes = cx.list_notes(folder).await?;
@@ -126,7 +132,11 @@ async fn pull_folder(
             text.push_str(&decode_note_text(&raw)?);
             tokio::time::sleep(std::time::Duration::from_millis(80)).await;
         }
-        let text = images::restore_images(cx, out, &text, manifest, key).await?;
+        let text = if let Some(m) = meta {
+            super::files::restore_refs(m, out, &text, manifest, key).await?
+        } else {
+            text
+        };
         std::fs::write(out.join(format!("{}.md", sanitize_title(&base))), text)?;
         pulled += 1;
     }
@@ -134,7 +144,16 @@ async fn pull_folder(
     if depth > 0 {
         for f in cx.list_folders(folder).await? {
             let sub = out.join(sanitize_title(&f.name));
-            let (p, s) = Box::pin(pull_folder(cx, &f.cid, &sub, depth - 1, manifest, key)).await?;
+            let (p, s) = Box::pin(pull_folder(
+                cx,
+                &f.cid,
+                &sub,
+                depth - 1,
+                manifest,
+                key,
+                meta,
+            ))
+            .await?;
             pulled += p;
             subdirs += 1 + s;
         }
@@ -145,10 +164,10 @@ async fn pull_folder(
 fn split_part(title: &str) -> (String, usize) {
     if let Some(idx) = title.rfind('~') {
         let rest = &title[idx + 1..];
-        if let Some((p, _n)) = rest.split_once('/')
-            && let Ok(part) = p.parse::<usize>()
-        {
-            return (title[..idx].to_string(), part);
+        if let Some((p, _n)) = rest.split_once('/') {
+            if let Ok(part) = p.parse::<usize>() {
+                return (title[..idx].to_string(), part);
+            }
         }
     }
     (title.to_string(), 1)

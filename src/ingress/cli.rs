@@ -568,6 +568,12 @@ pub enum NotesCommand {
         vault: std::path::PathBuf,
         #[arg(long, default_value_t = 10)]
         depth: u32,
+        /// 只处理带附件引用的笔记
+        #[arg(long)]
+        images_only: bool,
+        /// 全量：上传全部非 md 文件，并完整重传正文（含 frontmatter）
+        #[arg(long)]
+        full: bool,
     },
     /// 拉取一个文件夹（递归）
     Pull {

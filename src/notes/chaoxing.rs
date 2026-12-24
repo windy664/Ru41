@@ -263,6 +263,18 @@ impl Chaoxing {
     }
 
     pub async fn create_note(&mut self, folder: &str, title: &str, body: &str) -> Result<String> {
+        let key = super::crypto::load_key().ok();
+        let wanted = key
+            .as_ref()
+            .and_then(|k| super::crypto::decode_name(title, k).ok())
+            .unwrap_or_else(|| title.to_string());
+        let existing = self.list_notes(folder).await?;
+        // 上次中断可能已创建成功但没拿到 cid：同名（名称确定性加密）直接认领
+        if let Some(n) = existing.iter().find(|n| n.title == wanted) {
+            return Ok(n.cid.clone());
+        }
+        let before: std::collections::HashSet<String> =
+            existing.iter().map(|n| n.cid.clone()).collect();
         let url = format!(
             "https://noteyd.chaoxing.com/pc/note_notebook/jumpToAddNote?notebookCid={folder}&showRichTextEidtor=1"
         );
@@ -287,7 +299,7 @@ impl Chaoxing {
         if !ready {
             bail!("编辑器没有标题输入框（页面未加载）");
         }
-        sleep(Duration::from_millis(1500)).await;
+        sleep(Duration::from_millis(600)).await;
         let t = serde_json::to_string(title)?;
         let ok = self
             .cdp
@@ -306,20 +318,16 @@ impl Chaoxing {
             self.cdp.insert_text(&s).await?;
             sleep(Duration::from_millis(120)).await;
         }
-        sleep(Duration::from_millis(3000)).await;
+        sleep(Duration::from_millis(700)).await;
         self.cdp
             .click_js("document.querySelector('#y-finish')")
             .await?;
-        for _ in 0..60 {
-            sleep(Duration::from_millis(400)).await;
-            let u = self.cdp.url().await?;
-            if let Some(rest) = u.split("/pc/").nth(1) {
-                let cid: String = rest
-                    .chars()
-                    .take_while(|c| *c != '?' && *c != '/')
-                    .collect();
-                if cid.len() == 36 {
-                    return Ok(cid);
+        // 编辑器的「完成」可能回到笔记本列表，也可能停在编辑页：以服务端新增的笔记为准
+        for _ in 0..40 {
+            sleep(Duration::from_millis(500)).await;
+            if let Ok(notes) = self.list_notes(folder).await {
+                if let Some(n) = notes.iter().find(|n| !before.contains(&n.cid)) {
+                    return Ok(n.cid.clone());
                 }
             }
         }
@@ -393,14 +401,14 @@ pub fn uuid() -> String {
 }
 
 pub fn strip_frontmatter(s: &str) -> String {
-    if s.starts_with("---")
-        && let Some(i) = s[3..].find("\n---")
-    {
-        let start = 3 + i;
-        if let Some(j) = s[start + 4..].find('\n') {
-            return s[start + 4 + j + 1..].to_string();
+    if s.starts_with("---") {
+        if let Some(i) = s[3..].find("\n---") {
+            let start = 3 + i;
+            if let Some(j) = s[start + 4..].find('\n') {
+                return s[start + 4 + j + 1..].to_string();
+            }
+            return s[start + 4..].to_string();
         }
-        return s[start + 4..].to_string();
     }
     s.to_string()
 }
