@@ -55,8 +55,11 @@ pub(super) fn openapi_spec() -> Value {
                 "ChatGroup": component_schema::<crate::adapters::chaoxing::group::ChatGroup>(),
                 "GroupMember": component_schema::<crate::adapters::chaoxing::group::GroupMember>(),
                 "CreatedGroup": component_schema::<crate::adapters::chaoxing::group::CreatedGroup>(),
+                "ChatMessage": component_schema::<crate::adapters::chaoxing::group::ChatMessage>(),
                 "CreateGroupRequest": component_schema::<super::chaoxing_groups::CreateGroup>(),
                 "RenameGroupRequest": component_schema::<super::chaoxing_groups::RenameGroup>(),
+                "AddMembersRequest": component_schema::<super::chaoxing_groups::AddMembers>(),
+                "RemoveMemberRequest": component_schema::<super::chaoxing_groups::RemoveMember>(),
                 "KnowledgeHit": component_schema::<crate::app::knowledge::KnowledgeHit>()
             }
         },
@@ -190,6 +193,23 @@ pub(super) fn openapi_spec() -> Value {
                 "post": {"summary": "改群名（id 用建群返回的 Easemob 数字 id）", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
                     "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RenameGroupRequest"}}}},
                     "responses": {"200": {"description": "已改名"}, "400": {"description": "改名失败"}, "503": {"description": "未配置学习通凭证"}}}},
+            "/chaoxing/groups/{id}/history": {
+                "get": {"summary": "学习通群历史消息（id 用 Easemob 数字 id）", "parameters": [
+                    {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+                    {"name": "days", "in": "query", "schema": {"type": "integer", "default": 7, "minimum": 1, "maximum": 30}},
+                    {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500}}],
+                    "responses": {"200": {"description": "文本消息", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/ChatMessage"}}}}}, "503": {"description": "未配置学习通凭证"}}}},
+            "/chaoxing/groups/{id}/dissolve": {
+                "post": {"summary": "解散群聊（仅自建群；id 用 Easemob 数字 id）", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "已解散"}, "400": {"description": "解散失败"}, "503": {"description": "未配置学习通凭证"}}}},
+            "/chaoxing/groups/{id}/members/add": {
+                "post": {"summary": "邀请成员（未做生产测试）", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AddMembersRequest"}}}},
+                    "responses": {"200": {"description": "已邀请"}, "400": {"description": "邀请失败"}, "503": {"description": "未配置学习通凭证"}}}},
+            "/chaoxing/groups/{id}/members/remove": {
+                "post": {"summary": "移除成员（未做生产测试）", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RemoveMemberRequest"}}}},
+                    "responses": {"200": {"description": "已移除"}, "400": {"description": "移除失败"}, "503": {"description": "未配置学习通凭证"}}}},
             "/status": {
                 "get": {"summary": "服务状态：是否有 worker、当前事件游标",
                     "responses": {"200": {"description": "返回 worker_active、event_cursor、store"}}}

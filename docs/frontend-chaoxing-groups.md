@@ -34,6 +34,7 @@ GET /api/v1/chaoxing/groups
 [
   {
     "id": "72B4F53B2D32C0EA4E7A76B96DE169F8",
+    "em_group_id": "327778309308417",
     "name": "大学英语20261011",
     "avatar": "https://photo.chaoxing.com/p/...",
     "disabled": false
@@ -42,6 +43,7 @@ GET /api/v1/chaoxing/groups
 ```
 
 - `id` 是 **Chaoxing 32 位群 id**，群成员接口用它；
+- `em_group_id` 是 **Easemob 数字群 id**，历史/解散/成员管理用它；映射不到时为 `null`；
 - 课程班级群也会出现在列表里（只读）；
 - `disabled` 是平台返回的群状态。
 
@@ -102,7 +104,44 @@ POST /api/v1/chaoxing/groups
 
 ---
 
-## 5. 改群名
+## 5. 群历史消息
+
+```http
+GET /api/v1/chaoxing/groups/{em_group_id}/history?days=7&limit=100
+```
+
+- `em_group_id` 用列表里的数字 id；
+- `days` 默认 7，范围 1–30；`limit` 默认 100，范围 1–500；
+- 返回文本消息，按时间升序：
+
+```json
+[
+  {
+    "id": "1634424757778652332",
+    "from": "423706177",
+    "to": "334191922315265",
+    "timestamp": 1798108968366,
+    "text": "hello"
+  }
+]
+```
+
+- 图片/文件/签到卡片等非文本消息 `text` 为空（当前只解文本）。
+
+## 6. 解散群聊
+
+```http
+POST /api/v1/chaoxing/groups/{em_group_id}/dissolve
+```
+
+```json
+{ "success": true }
+```
+
+- **只对自建群使用**；课程班级群不要解散。
+- 群主才能解散；解散后不可恢复。
+
+## 7. 改群名
 
 ```http
 POST /api/v1/chaoxing/groups/{id}/rename
@@ -124,27 +163,49 @@ POST /api/v1/chaoxing/groups/{id}/rename
 
 ---
 
-## 6. 暂不提供
+## 8. 邀请 / 移除成员（未做生产测试）
 
-- **解散群聊**：学习通 HTTP 解散接口不可用（恒 803001），只能走环信 SDK
-  或用户在 App 里解散。
-- **发消息 / 拉聊天记录**：需要环信长连接/SDK，当前不在 HTTP 面开放。
-- **邀请/移除成员**：H5 接口未开放，原生接口对普通账号返回 803001。
+> 这两条只留了接口代码，**没有在真实群测试**。等有另一个测试账号再验证；
+> 现在不要拿课程群或别人的群试。
+
+```http
+POST /api/v1/chaoxing/groups/{em_group_id}/members/add
+POST /api/v1/chaoxing/groups/{em_group_id}/members/remove
+```
+
+```json
+// add
+{ "uids": ["423706177"] }
+
+// remove
+{ "uid": "423706177" }
+```
+
+- `uids/uid` 用群成员接口返回的 **Easemob uid**，不是 puid；
+- 成功返回 `{"success": true}`；
+- 群主不能移除自己（解散用 dissolve）。
+
+## 9. 暂不提供
+
+- **发消息 / 撤回消息**：这两条只能走环信 WebSocket 长连接/SDK，**不是 HTTP**。
+  Ru41 需要额外接一层 IM bridge（浏览器 SDK 或 Rust websocket）才能开放；
+  当前没有可用的 HTTP 端点，前端先不要接。
+- 群**历史消息**已提供（只读文本）；解散、邀请、移除已提供。
 
 ---
 
-## 7. 两套群 id（前端务必区分）
+## 10. 两套群 id（前端务必区分）
 
 | 字段 | 形态 | 用途 |
 |---|---|---|
 | `ChatGroup.id` | 32 位 hex | 群列表、群成员 |
-| `CreatedGroup.em_group_id` | 数字 | 建群、改名 |
+| `ChatGroup.em_group_id` / `CreatedGroup.em_group_id` | 数字 | 历史、解散、改名、成员管理 |
 
 **不要混用**：拿 32 位 id 去改名会失败；拿数字 id 去查成员会失败。
 
 ---
 
-## 8. 错误格式
+## 11. 错误格式
 
 ```json
 {"error":{"code":"invalid_argument","message":"...","retryable":false}}

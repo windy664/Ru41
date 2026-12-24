@@ -4,11 +4,11 @@
 //! 未配置 `[sources.chaoxing]` 凭证/Cookie 时返回 503。
 
 use super::{ApiError, ApiState, blocking, blocking_input};
-use crate::adapters::chaoxing::group::{ChatGroup, CreatedGroup, GroupMember};
+use crate::adapters::chaoxing::group::{ChatGroup, ChatMessage, CreatedGroup, GroupMember};
 use crate::app::chaoxing_group::ChaoxingGroupService;
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
 };
 use serde::Deserialize;
@@ -23,6 +23,28 @@ pub(super) struct CreateGroup {
 #[serde(deny_unknown_fields)]
 pub(super) struct RenameGroup {
     pub name: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct HistoryQuery {
+    #[serde(default)]
+    days: Option<i64>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AddMembers {
+    /// 群成员接口返回的 Easemob `uid`，不是 puid。
+    pub uids: Vec<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RemoveMember {
+    /// 群成员接口返回的 Easemob `uid`。
+    pub uid: String,
 }
 
 fn not_configured() -> ApiError {
@@ -66,6 +88,60 @@ pub(super) async fn rename(
     let service = service(&s)?;
     blocking_input(move || {
         service.rename_group(&id, &input.name)?;
+        Ok(serde_json::json!({"success": true}))
+    })
+    .await
+    .map(Json)
+}
+
+pub(super) async fn history(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+    Query(query): Query<HistoryQuery>,
+) -> Result<Json<Vec<ChatMessage>>, ApiError> {
+    let service = service(&s)?;
+    let days = query.days.unwrap_or(7).clamp(1, 30);
+    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    Ok(Json(
+        blocking(move || service.history(&id, days, limit)).await?,
+    ))
+}
+
+pub(super) async fn dissolve(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let service = service(&s)?;
+    blocking_input(move || {
+        service.dissolve_group(&id)?;
+        Ok(serde_json::json!({"success": true}))
+    })
+    .await
+    .map(Json)
+}
+
+pub(super) async fn add_members(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+    Json(input): Json<AddMembers>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let service = service(&s)?;
+    blocking_input(move || {
+        service.add_members(&id, &input.uids)?;
+        Ok(serde_json::json!({"success": true}))
+    })
+    .await
+    .map(Json)
+}
+
+pub(super) async fn remove_member(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+    Json(input): Json<RemoveMember>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let service = service(&s)?;
+    blocking_input(move || {
+        service.remove_member(&id, &input.uid)?;
         Ok(serde_json::json!({"success": true}))
     })
     .await

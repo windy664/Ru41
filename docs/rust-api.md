@@ -110,12 +110,15 @@ cloud.delete(&item.id)?;
 let Some(groups) = ru41.chaoxing_groups()? else { return Ok(()); };
 let list = groups.list_groups()?;                 // 课程群 + 自建群
 let members = groups.list_members(&list[0].id)?;  // 32 位 Chaoxing 群 id
-let created = groups.create_group("我的小组")?;   // em_group_id 用于改名
+let created = groups.create_group("我的小组")?;   // em_group_id 用于改名/历史/解散
 groups.rename_group(&created.em_group_id, "新群名")?;
+let msgs = groups.history(&created.em_group_id, 7, 100)?;
+groups.dissolve_group(&created.em_group_id)?;
 ```
 
-- 只做群列表/成员/建群/改名；发消息/拉历史/解散走环信 SDK，不在 SDK 面。
-- 两套 id：`ChatGroup.id`（32 位）给成员接口；`em_group_id`（数字）给改名。
+- 群列表/成员/建群/改名/历史/解散已提供；发消息/撤回走环信 WebSocket，不在 SDK 面。
+- 邀请/移除成员有代码但**未做生产测试**（等另一测试账号验证）。
+- 两套 id：`ChatGroup.id`（32 位）给成员接口；`em_group_id`（数字）给历史/改名/解散/成员管理。
 
 ## 凭据安全
 

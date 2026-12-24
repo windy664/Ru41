@@ -7,7 +7,9 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 
 use crate::{
-    adapters::chaoxing::group::{ChaoxingGroupClient, ChatGroup, CreatedGroup, GroupMember},
+    adapters::chaoxing::group::{
+        ChaoxingGroupClient, ChatGroup, ChatMessage, CreatedGroup, GroupMember,
+    },
     bootstrap::config::Config,
 };
 
@@ -64,5 +66,23 @@ impl ChaoxingGroupService {
 
     pub fn rename_group(&self, em_group_id: &str, name: &str) -> Result<()> {
         self.client.rename_group(em_group_id, name)
+    }
+
+    pub fn history(&self, em_group_id: &str, days: i64, limit: usize) -> Result<Vec<ChatMessage>> {
+        self.client.history(em_group_id, days, limit)
+    }
+
+    pub fn dissolve_group(&self, em_group_id: &str) -> Result<()> {
+        self.client.dissolve_group(em_group_id)
+    }
+
+    /// 未做生产测试：请用另一个账号/测试群验证。
+    pub fn add_members(&self, em_group_id: &str, uids: &[String]) -> Result<()> {
+        self.client.add_members(em_group_id, uids)
+    }
+
+    /// 未做生产测试：请用另一个账号/测试群验证。
+    pub fn remove_member(&self, em_group_id: &str, uid: &str) -> Result<()> {
+        self.client.remove_member(em_group_id, uid)
     }
 }

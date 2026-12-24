@@ -15,19 +15,22 @@
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::PathBuf;
 
 use super::calendar::ChaoxingCalendarClient;
 
 const CONTACTS: &str = "https://contactsyd.chaoxing.com";
 const LEARN: &str = "https://learn.chaoxing.com";
+const EASEMOB: &str = "https://a1-vip6.easemob.com/cx-dev/cxstudy";
 
 /// 学习通群聊（课程班级群 + 自建群）。
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ChatGroup {
     /// Chaoxing 32 位群 id（成员接口用）。
     pub id: String,
+    /// Easemob 数字群 id（历史/解散/成员管理用）；通讯录映射不到时为 None。
+    pub em_group_id: Option<String>,
     pub name: String,
     pub avatar: Option<String>,
     pub disabled: bool,
@@ -52,6 +55,7 @@ pub struct CreatedGroup {
 #[derive(Clone, Debug)]
 struct ImToken {
     puid: String,
+    uid: String,
     hx_token: String,
 }
 
@@ -100,13 +104,18 @@ impl ChaoxingGroupClient {
         );
         let msg = value.get("msg").context("缺少 msg")?;
         let puid = json_str(msg.get("puid")).context("缺少 puid")?;
+        let uid = json_str(msg.get("uid")).context("缺少 uid")?;
         let hx_token = msg
             .get("hxToken")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .context("缺少 hxToken")?
             .to_owned();
-        Ok(ImToken { puid, hx_token })
+        Ok(ImToken {
+            puid,
+            uid,
+            hx_token,
+        })
     }
 
     /// 已加入的群（课程班级群 + 自建群）。
@@ -156,10 +165,65 @@ impl ChaoxingGroupClient {
                     .unwrap_or(false);
                 out.push(ChatGroup {
                     id,
+                    em_group_id: None,
                     name,
                     avatar,
                     disabled,
                 });
+            }
+        }
+        // 补 Easemob 数字群 id（历史/解散/成员管理用），按群名映射。
+        if let Ok(token) = self.im_token()
+            && let Ok(em_groups) = self.em_groups(&token)
+        {
+            let by_name: std::collections::BTreeMap<String, String> =
+                em_groups.into_iter().collect();
+            for group in &mut out {
+                group.em_group_id = by_name.get(&group.name).cloned();
+            }
+        }
+        Ok(out)
+    }
+
+    /// Easemob 已加入群：`(name, em group id)`，用于补 `em_group_id`。
+    fn em_groups(&self, token: &ImToken) -> Result<Vec<(String, String)>> {
+        let value: Value = self
+            .http()
+            .get(format!(
+                "{EASEMOB}/users/{}/joined_chatgroups?detail=true&version=v3&pagenum=1&pagesize=200",
+                token.uid
+            ))
+            .header("Authorization", format!("Bearer {}", token.hx_token))
+            .header("User-Agent", "Easemob-SDK(Android) 4.9.0.1")
+            .send()
+            .context("学习通 Easemob 群列表请求失败")?
+            .json()
+            .context("学习通 Easemob 群列表响应不是 JSON")?;
+        let mut out = Vec::new();
+        if let Some(list) = value.get("data").and_then(Value::as_array) {
+            for item in list {
+                let Some(id) = json_str(item.get("id")) else {
+                    continue;
+                };
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        item.get("description")
+                            .and_then(Value::as_str)
+                            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                            .and_then(|desc| {
+                                desc.pointer("/courseInfo/coursename")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned)
+                            })
+                    })
+                    .unwrap_or_default();
+                if !name.is_empty() {
+                    out.push((name, id));
+                }
             }
         }
         Ok(out)
@@ -302,6 +366,145 @@ impl ChaoxingGroupClient {
         Ok(())
     }
 
+    /// 群历史消息（Easemob 漫游）。`em_group_id` 用 Easemob 数字 id。
+    /// 返回最近 `limit` 条文本消息，按时间升序。
+    pub fn history(&self, em_group_id: &str, days: i64, limit: usize) -> Result<Vec<ChatMessage>> {
+        ensure!(!em_group_id.trim().is_empty(), "群 id 不能为空");
+        self.session.ensure_login()?;
+        let token = self.im_token()?;
+        let now = chrono::Utc::now().timestamp_millis();
+        let start = now - days.max(1) * 24 * 3600 * 1000;
+        let value: Value = self
+            .http()
+            .post(format!("{EASEMOB}/users/{}/messageroaming", token.uid))
+            .header("Authorization", format!("Bearer {}", token.hx_token))
+            .header("User-Agent", "Easemob-SDK(Android) 4.9.0.1")
+            .json(&json!({
+                "end": now,
+                "queue": format!("{em_group_id}@conference.easemob.com"),
+                "start": start,
+            }))
+            .send()
+            .context("学习通群历史请求失败")?
+            .json()
+            .context("学习通群历史响应不是 JSON")?;
+        let mut out = Vec::new();
+        if let Some(list) = value.pointer("/data/msgs").and_then(Value::as_array) {
+            for item in list {
+                let Some(raw) = item.get("msg").and_then(Value::as_str) else {
+                    continue;
+                };
+                if let Some(msg) = decode_roaming_message(raw) {
+                    out.push(msg);
+                }
+            }
+        }
+        out.sort_by_key(|m| m.timestamp);
+        if out.len() > limit {
+            out.drain(..out.len() - limit);
+        }
+        Ok(out)
+    }
+
+    /// 解散群（群主）。`em_group_id` 用 Easemob 数字 id；只应对自建群调用。
+    pub fn dissolve_group(&self, em_group_id: &str) -> Result<()> {
+        ensure!(!em_group_id.trim().is_empty(), "群 id 不能为空");
+        self.session.ensure_login()?;
+        let token = self.im_token()?;
+        let resource = format!(
+            "webim_webim_web_{:032x}-{}",
+            rand::random::<u128>(),
+            token.uid
+        );
+        let value: Value = self
+            .http()
+            .delete(format!("{EASEMOB}/chatgroups/{em_group_id}"))
+            .query(&[("version", "v3"), ("resource", resource.as_str())])
+            .header("Authorization", format!("Bearer {}", token.hx_token))
+            .header("User-Agent", "Easemob-SDK(Android) 4.9.0.1")
+            .send()
+            .context("学习通解散群请求失败")?
+            .json()
+            .context("学习通解散群响应不是 JSON")?;
+        ensure!(
+            value.pointer("/data/success").and_then(Value::as_bool) == Some(true),
+            "学习通解散群失败: {}",
+            value
+                .get("error_description")
+                .and_then(Value::as_str)
+                .unwrap_or("未知原因")
+        );
+        Ok(())
+    }
+
+    /// 邀请成员（**未做生产测试**：请用另一个账号/测试群验证）。
+    /// `uids` 是群成员接口返回的 Easemob `uid`，不是 puid。
+    pub fn add_members(&self, em_group_id: &str, uids: &[String]) -> Result<()> {
+        ensure!(!em_group_id.trim().is_empty(), "群 id 不能为空");
+        ensure!(!uids.is_empty(), "成员列表不能为空");
+        self.session.ensure_login()?;
+        let token = self.im_token()?;
+        let resource = format!(
+            "webim_webim_web_{:032x}-{}",
+            rand::random::<u128>(),
+            token.uid
+        );
+        let value: Value = self
+            .http()
+            .post(format!("{EASEMOB}/chatgroups/{em_group_id}/users"))
+            .query(&[("resource", resource.as_str())])
+            .header("Authorization", format!("Bearer {}", token.hx_token))
+            .header("User-Agent", "Easemob-SDK(Android) 4.9.0.1")
+            .header("Content-Type", "application/json")
+            .json(&json!({ "usernames": uids }))
+            .send()
+            .context("学习通邀请群成员请求失败")?
+            .json()
+            .context("学习通邀请群成员响应不是 JSON")?;
+        ensure!(
+            value.get("error").is_none(),
+            "学习通邀请群成员失败: {}",
+            value
+                .get("error_description")
+                .and_then(Value::as_str)
+                .unwrap_or("未知原因")
+        );
+        Ok(())
+    }
+
+    /// 移除成员（**未做生产测试**：请用另一个账号/测试群验证）。
+    /// `uid` 是 Easemob uid；群主不能移除自己（解散用 dissolve）。
+    pub fn remove_member(&self, em_group_id: &str, uid: &str) -> Result<()> {
+        ensure!(!em_group_id.trim().is_empty(), "群 id 不能为空");
+        ensure!(!uid.trim().is_empty(), "成员 uid 不能为空");
+        self.session.ensure_login()?;
+        let token = self.im_token()?;
+        let resource = format!(
+            "webim_webim_web_{:032x}-{}",
+            rand::random::<u128>(),
+            token.uid
+        );
+        let value: Value = self
+            .http()
+            .delete(format!("{EASEMOB}/chatgroups/{em_group_id}/users/{uid}"))
+            .query(&[("resource", resource.as_str())])
+            .header("Authorization", format!("Bearer {}", token.hx_token))
+            .header("User-Agent", "Easemob-SDK(Android) 4.9.0.1")
+            .send()
+            .context("学习通移除群成员请求失败")?
+            .json()
+            .context("学习通移除群成员响应不是 JSON")?;
+        ensure!(
+            value.get("error").is_none(),
+            "学习通移除群成员失败: {}",
+            value
+                .get("error_description")
+                .and_then(Value::as_str)
+                .unwrap_or("未知原因")
+        );
+        Ok(())
+    }
+
     /// 建群 / 改名都需要 Easemob token；调试时可直接看。
     pub fn debug_im_token(&self) -> Result<(String, String)> {
         self.session.ensure_login()?;
@@ -317,6 +520,130 @@ fn json_str(value: Option<&Value>) -> Option<String> {
             .or_else(|| v.as_i64().map(|n| n.to_string()))
             .or_else(|| v.as_u64().map(|n| n.to_string()))
     })
+}
+
+/// 一条群历史消息（只解文本正文；附件类消息 text 为空）。
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ChatMessage {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    /// Unix 毫秒（Easemob Meta.timestamp）。
+    pub timestamp: i64,
+    pub text: String,
+}
+
+/// 解一条 Easemob 漫游消息（Base64 → Meta → MessageBody → contents）。
+fn decode_roaming_message(raw: &str) -> Option<ChatMessage> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(raw).ok()?;
+    let mut pos = 0usize;
+    let mut id = 0u64;
+    let mut from = String::new();
+    let mut to = String::new();
+    let mut timestamp = 0u64;
+    let mut payload = Vec::new();
+    while pos < bytes.len() {
+        let tag = read_varint(&bytes, &mut pos)?;
+        let field = tag >> 3;
+        let wire = tag & 7;
+        match (field, wire) {
+            (1, 0) => id = read_varint(&bytes, &mut pos)?,
+            (2, 2) => from = read_string(&bytes, &mut pos)?,
+            (3, 2) => to = read_string(&bytes, &mut pos)?,
+            (4, 0) => timestamp = read_varint(&bytes, &mut pos)?,
+            (6, 2) => payload = read_bytes(&bytes, &mut pos)?,
+            _ => skip_field(&bytes, &mut pos, wire)?,
+        }
+    }
+    if payload.is_empty() {
+        return None;
+    }
+    let mut text = String::new();
+    let mut p = 0usize;
+    while p < payload.len() {
+        let tag = read_varint(&payload, &mut p)?;
+        let field = tag >> 3;
+        let wire = tag & 7;
+        if field == 4 && wire == 2 {
+            let content = read_bytes(&payload, &mut p)?;
+            text.push_str(&parse_content(&content)?);
+        } else {
+            skip_field(&payload, &mut p, wire)?;
+        }
+    }
+    Some(ChatMessage {
+        id: id.to_string(),
+        from,
+        to,
+        timestamp: timestamp as i64,
+        text,
+    })
+}
+
+fn parse_content(bytes: &[u8]) -> Option<String> {
+    let mut pos = 0usize;
+    let mut kind = 0u64;
+    let mut text = String::new();
+    while pos < bytes.len() {
+        let tag = read_varint(bytes, &mut pos)?;
+        let field = tag >> 3;
+        let wire = tag & 7;
+        match (field, wire) {
+            (1, 0) => kind = read_varint(bytes, &mut pos)?,
+            (2, 2) => text = read_string(bytes, &mut pos)?,
+            _ => skip_field(bytes, &mut pos, wire)?,
+        }
+    }
+    Some(if kind == 0 { text } else { String::new() })
+}
+
+fn read_varint(bytes: &[u8], pos: &mut usize) -> Option<u64> {
+    let mut value = 0u64;
+    let mut shift = 0;
+    while *pos < bytes.len() {
+        let byte = bytes[*pos];
+        *pos += 1;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+        shift += 7;
+        if shift > 63 {
+            return None;
+        }
+    }
+    None
+}
+
+fn read_bytes(bytes: &[u8], pos: &mut usize) -> Option<Vec<u8>> {
+    let len = usize::try_from(read_varint(bytes, pos)?).ok()?;
+    if *pos + len > bytes.len() {
+        return None;
+    }
+    let out = bytes[*pos..*pos + len].to_vec();
+    *pos += len;
+    Some(out)
+}
+
+fn read_string(bytes: &[u8], pos: &mut usize) -> Option<String> {
+    String::from_utf8(read_bytes(bytes, pos)?).ok()
+}
+
+fn skip_field(bytes: &[u8], pos: &mut usize, wire: u64) -> Option<()> {
+    match wire {
+        0 => {
+            read_varint(bytes, pos)?;
+        }
+        1 => *pos += 8,
+        2 => {
+            let len = usize::try_from(read_varint(bytes, pos)?).ok()?;
+            *pos += len;
+        }
+        5 => *pos += 4,
+        _ => return None,
+    }
+    (*pos <= bytes.len()).then_some(())
 }
 
 #[cfg(test)]
@@ -360,6 +687,52 @@ mod tests {
         let item = &value.pointer("/msg/list").unwrap()[0];
         assert_eq!(json_str(item.get("uid")).unwrap(), "423706177");
         assert_eq!(json_str(item.get("puid")).unwrap(), "473292060");
+    }
+
+    fn put_varint(out: &mut Vec<u8>, mut value: u64) {
+        while value >= 0x80 {
+            out.push((value as u8 & 0x7f) | 0x80);
+            value >>= 7;
+        }
+        out.push(value as u8);
+    }
+
+    fn put_num(out: &mut Vec<u8>, field: u64, value: u64) {
+        put_varint(out, field << 3);
+        put_varint(out, value);
+    }
+
+    fn put_field(out: &mut Vec<u8>, field: u64, wire: u64, bytes: &[u8]) {
+        put_varint(out, (field << 3) | wire);
+        if wire == 2 {
+            put_varint(out, bytes.len() as u64);
+        }
+        out.extend_from_slice(bytes);
+    }
+
+    #[test]
+    fn decodes_text_roaming_message() {
+        use base64::Engine;
+        // MessageBody: contents = [Content{type:0, text:"hello"}]
+        let mut content = Vec::new();
+        put_num(&mut content, 1, 0);
+        put_field(&mut content, 2, 2, b"hello");
+        let mut body = Vec::new();
+        put_field(&mut body, 4, 2, &content);
+        // Meta: id/from/to/timestamp/payload(body)
+        let mut meta = Vec::new();
+        put_num(&mut meta, 1, 123);
+        put_field(&mut meta, 2, 2, b"from");
+        put_field(&mut meta, 3, 2, b"to");
+        put_num(&mut meta, 4, 456);
+        put_field(&mut meta, 6, 2, &body);
+        let raw = base64::engine::general_purpose::STANDARD.encode(&meta);
+        let msg = decode_roaming_message(&raw).unwrap();
+        assert_eq!(msg.id, "123");
+        assert_eq!(msg.from, "from");
+        assert_eq!(msg.to, "to");
+        assert_eq!(msg.timestamp, 456);
+        assert_eq!(msg.text, "hello");
     }
 
     #[test]

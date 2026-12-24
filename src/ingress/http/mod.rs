@@ -182,6 +182,22 @@ pub fn router(state: ApiState) -> Router {
             "/api/v1/chaoxing/groups/{id}/rename",
             post(chaoxing_groups::rename),
         )
+        .route(
+            "/api/v1/chaoxing/groups/{id}/history",
+            get(chaoxing_groups::history),
+        )
+        .route(
+            "/api/v1/chaoxing/groups/{id}/dissolve",
+            post(chaoxing_groups::dissolve),
+        )
+        .route(
+            "/api/v1/chaoxing/groups/{id}/members/add",
+            post(chaoxing_groups::add_members),
+        )
+        .route(
+            "/api/v1/chaoxing/groups/{id}/members/remove",
+            post(chaoxing_groups::remove_member),
+        )
         .route("/api/v1/knowledge/search", get(knowledge::search))
         .route("/api/v1/timetable", get(timetable::show))
         .route("/api/v1/consumers/{name}", get(consumers::get_consumer))
