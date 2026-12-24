@@ -6,7 +6,8 @@
 ## 结论
 
 - **读**：纯 HTTP 可用（列表、详情、文件夹树），20 并发无异常；
-- **写**：必须走编辑器（ProseMirror + Yjs），8.4s/篇；文件夹写有 ~32 次/30s 配额；
+- **写**：正文走 Yjs 快照（`coopResource`），可纯 HTTP 完成，不再需要编辑器；
+  早期「必须走编辑器」的结论已推翻（2026-12-24）。文件夹写有 ~32 次/30s 配额；
 - **内容**：笔记正文是纯文本（无 Markdown 语义），回读要反转义 HTML 实体；
 - **冲突**：每篇笔记独立对象、后写覆盖，不存在全库冲突；
 - **分享**：`setNoteShareScope` 可生成单篇分享链接；
@@ -47,11 +48,17 @@ AES-128-CBC（key=iv=`u2oh6Vu^HWe4_AES`，PKCS7，base64）加密，
 
 ### 写入通道
 
-- 新建：`/pc/note_notebook/jumpToAddNote?notebookCid=<cid>` → 编辑器；
-- 保存：填 `textarea.noteTitle`、往 `.ProseMirror` 插入正文、等 ~2s、点 `#y-finish`；
-- 更新：打开 `/pc/<cid>?isEdit=1&type=1`，`execCommand('selectAll')` + 插入，再保存；
-- 纯 HTTP `createNote`（带 title/content/rtf_content）返回
-  `保存失败，笔记内容未同步完整` —— 正文必须先由编辑器 websocket 同步 ydoc。
+- 新建（纯 HTTP）：`POST /pc/note_note/createNote?cid=<uuid>`，表单里的
+  `content`/`rtf_content`/`title` **留空**，正文与标题都放进 `coopResource`：
+  `base64(Y.encodeStateAsUpdate(doc))`，doc 结构为
+  `docInfo.title` + `prosemirror` → `<paragraph>正文</paragraph>`；
+  `extension={"cooperateVersion":1}`、`isRichText=1&isCooperate=1&isNewNote=1`。
+- 更新（纯 HTTP）：`POST /pc/note_note/<cid>/noteEditLatest`，同样用**全量** Yjs 快照，
+  服务端按快照覆盖（实测不会追加重复段落）；`extension` 额外带
+  `storeType:"2"`、`useMySQL:true`。
+- 标题不在 DB 字段里：服务器从 `docInfo.title` 回填，列表 `title` 与详情
+  `content`/`rtf_content` 都会同步。
+- 编辑器路径仍保留为回退（协议变化时兜底），但正常写入不再开编辑器。
 
 ### 内容模型
 
