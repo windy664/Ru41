@@ -110,3 +110,6 @@ ru41 notes bootstrap --folder <Vault cid> --vault "$VAULT" --depth 20
 - 名称：`锟名` 确定性加密（HMAC 派生 nonce）；
 - 密钥：`~/.config/ru41/chaoxing-notes.key`；
 - 20000 字符硬上限来自服务端实测，超过会被静默截断。
+- 写入是纯 HTTP：标题与正文编码进 Yjs 快照 `coopResource`（`createNote` /
+  `noteEditLatest`），不再逐篇驱动编辑器；编辑器只在 HTTP 失败时兜底。
+  协议细节见 `docs/chaoxing-notes-recon.md`。
