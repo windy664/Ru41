@@ -134,6 +134,18 @@ app_secret = ""
 # interval_secs = 300
 # notify = true
 
+# 笔记体系（同步通道）：插件只写本地 Vault 文件，这里选「本地 ↔ 云端」的通道。
+# 后端：chaoxing（默认，学习通云笔记 + 云盘附件，加密）/ git（归档）/ none。
+# [notes]
+# backend = "chaoxing"
+# vault_path = "/vault"          # 不写就复用 [obsidian].vault_path
+# folder = "<学习通 Vault 笔记本 cid>"
+# depth = 20
+# cdp = "http://127.0.0.1:9222"
+# spawn_browser = true           # 由 ru41 拉起持久 profile 的 Chromium
+# headless = true
+# profile_dir = "/data/chaoxing-profile"
+
 # 知识库向量索引（衍生数据，可重建）。
 # [knowledge]
 # db_path = ".ru41/knowledge.db"

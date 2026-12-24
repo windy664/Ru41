@@ -544,6 +544,14 @@ impl TodoPriorityArg {
 
 #[derive(Subcommand)]
 pub enum NotesCommand {
+    /// 按配置的笔记后端同步一轮（[notes].backend，默认 chaoxing）
+    Sync {
+        /// 全量：重新上传全部非 md 文件并完整重传正文（chaoxing）
+        #[arg(long)]
+        full: bool,
+    },
+    /// 列出已实现的笔记后端
+    Backends,
     /// 列出文件夹
     Folders {
         #[arg(long, default_value = "root")]

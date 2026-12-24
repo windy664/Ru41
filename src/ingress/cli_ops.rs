@@ -1,4 +1,4 @@
-use crate::ingress::cli::{Cli, Command, QqCommand, TelegramCommand};
+use crate::ingress::cli::{Cli, Command, NotesCommand, QqCommand, TelegramCommand};
 use anyhow::Result;
 use serde_json::{Value, json};
 
@@ -73,9 +73,16 @@ pub async fn try_run(cli: &Cli) -> Result<Option<OpsOutcome>> {
         Command::Status => Ok(Some(status::run(cli, false).await)),
         Command::Dump => Ok(Some(status::run(cli, true).await)),
         Command::Vault { command } => Ok(Some(vault::run(cli, command).await)),
-        Command::Notes { cdp, command } => Ok(Some(OpsOutcome::success(
-            crate::notes::cli::run(cdp, command).await?,
-        ))),
+        Command::Notes { cdp, command } => {
+            let value = match command {
+                NotesCommand::Backends => crate::notes::backend::list_backends(),
+                NotesCommand::Sync { full } => {
+                    crate::notes::backend::sync_from_config(cli, *full).await?
+                }
+                other => crate::notes::run_engine(cdp, other).await?,
+            };
+            Ok(Some(OpsOutcome::success(value)))
+        }
         _ => Ok(None),
     }
 }

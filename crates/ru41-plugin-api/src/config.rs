@@ -15,6 +15,7 @@ pub struct Config {
     pub worker: WorkerSection,
     pub todo: TodoSection,
     pub obsidian: ObsidianSection,
+    pub notes: NotesSection,
     pub knowledge: KnowledgeSection,
     pub agent: AgentSection,
     pub channel: ChannelSection,
@@ -175,6 +176,45 @@ pub struct ObsidianSection {
     /// 合并用协议：anthropic-messages（默认）/ openai-completions；
     /// 不写就跟底座供应商一致。
     pub merge_api: Option<String>,
+}
+
+/// 笔记体系（同步通道）选择：git 已归档，当前用学习通；以后可接 OneNote 等。
+///
+/// 插件写笔记仍只写本地 Vault 文件，这里选的是「本地 Vault ↔ 云端」的通道。
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NotesSection {
+    /// 后端名：`chaoxing`（默认）| `git` | `none`。
+    pub backend: Option<String>,
+    /// 本地 Vault 根目录；不写就复用 `[obsidian].vault_path`。
+    pub vault_path: Option<String>,
+    /// 同步子目录深度（chaoxing），默认 20。
+    pub depth: Option<u32>,
+    /// 学习通「Vault」笔记本 cid（chaoxing 必填）。
+    pub folder: Option<String>,
+    /// 学习通 Chromium CDP 端点，默认 http://127.0.0.1:9222。
+    pub cdp: Option<String>,
+    /// 由 ru41 拉起 Chromium（持久 profile），默认 false。
+    pub spawn_browser: Option<bool>,
+    /// 拉起的 Chromium 用 headless，默认 true。
+    pub headless: Option<bool>,
+    /// Chromium profile 目录；不写用引擎默认。
+    pub profile_dir: Option<String>,
+}
+
+impl NotesSection {
+    pub const DEFAULT_BACKEND: &str = "chaoxing";
+    pub const DEFAULT_DEPTH: u32 = 20;
+    pub const DEFAULT_CDP: &str = "http://127.0.0.1:9222";
+
+    /// 生效的后端名（空值回落默认）。
+    pub fn backend_name(&self) -> &str {
+        self.backend
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or(Self::DEFAULT_BACKEND)
+    }
 }
 
 impl ObsidianSection {

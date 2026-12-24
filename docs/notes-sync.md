@@ -49,6 +49,27 @@ ru41 notes bootstrap --folder <Vault cid> --vault "$VAULT" --depth 20
 - 云端正文现在带 YAML frontmatter 和 `<!--ru41-path:<base64url(rel)>-->` 路径头
   （`--full` 重传后生效），长标题/换设备能还原原始相对路径与元数据。
 
+## 笔记后端抽象（2026-12-24）
+
+笔记体系是**可切换的同步通道**，不再是写死的 git：
+
+```
+插件 → 本地 Vault 文件（ports::vault）
+                  │
+      ports::notes::NotesBackend
+        ├── chaoxing（默认，学习通云笔记 + 云盘附件，加密）
+        ├── git（归档，仅应急回退）
+        └── （未来）onenote / …
+```
+
+- 配置：`[notes].backend = "chaoxing" | "git" | "none"`，`vault_path` 不写则复用
+  `[obsidian].vault_path`；
+- 命令：`ru41 notes sync [--full]` 按配置跑一轮；`ru41 notes backends` 列出实现；
+- 引擎实现在独立项目 `windy664/chaoxing-notes`，ru41 以源码依赖引入
+  （`chaoxing-notes = { git = ... }`），不再复制代码；`ru41 notes run/pull/...`
+  只是把命令转给该引擎；
+- 新后端只实现 `NotesBackend` 并在 `src/notes/backend.rs` 注册，宿主与插件不感知。
+
 ## 插件
 
 独立项目：[windy664/chaoxing-notes](https://github.com/windy664/chaoxing-notes)（Rust 引擎 + `obsidian-plugin/`，与 git-sync 同构）：

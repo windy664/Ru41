@@ -9,6 +9,7 @@ pub mod chaoxing;
 pub mod cookie_jar;
 /// 数据库适配器：TaskStore 的各类后端实现。
 pub mod database;
+pub mod notes;
 /// Embedding 适配器：ports::embedding::Embedder 的实现（本地 fastembed）。
 pub mod embedding;
 pub mod sources;

@@ -482,6 +482,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "chaoxing-notes"
+version = "0.1.0"
+source = "git+https://github.com/windy664/chaoxing-notes?branch=main#7dea1b75b018a5717adb0683bbad28cdf35ae1f6"
+dependencies = [
+ "aes-gcm",
+ "anyhow",
+ "base64 0.22.1",
+ "clap",
+ "encoding_rs",
+ "flate2",
+ "futures-util",
+ "hmac 0.12.1",
+ "libc",
+ "rand 0.9.5",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
 name = "chrono"
 version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3075,6 +3099,7 @@ dependencies = [
  "base64 0.22.1",
  "cas-captcha",
  "cbc",
+ "chaoxing-notes",
  "chrono",
  "clap",
  "encoding_rs",
@@ -3739,6 +3764,7 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
+ "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",
