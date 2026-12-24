@@ -103,8 +103,10 @@ services:
     command:
       - >-
         trap 'kill 0' TERM INT;
+        mkdir -p /data/notes-home/.config/ru41;
         /usr/local/bin/ru41 --config /etc/ru41/ru41.toml --db /data/state.db chaoxing run &
-        /usr/local/bin/ru41 --config /etc/ru41/ru41.toml --db /data/state.db schedule run notes &
+        HOME=/data/notes-home CXNOTES_KEY_FILE=/data/notes-home/.config/ru41/chaoxing-notes.key \
+          /usr/local/bin/ru41 --config /etc/ru41/ru41.toml --db /data/state.db schedule run notes &
         wait
 
   jwxt:
