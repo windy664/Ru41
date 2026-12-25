@@ -310,10 +310,8 @@ impl PiAgent {
             _ => self.tools.clone(),
         };
         // 工具：给了白名单就按白名单开放，否则禁用全部工具（只做文本分析）。
-        // 带工具时不能用「只输出 JSON summary」的分析用系统提示。
         match effective_tools.as_deref().filter(|t| !t.trim().is_empty()) {
             Some(tools) => {
-                // 带工具时仍要满足 analysis_v1 的结果契约：最后一条消息是 JSON summary。
                 command.args([
                     "--tools",
                     tools,
@@ -330,25 +328,18 @@ impl PiAgent {
                      --help commands, or gather adjacent/background data unless the \
                      user asked for it or the selected skill explicitly requires it. \
                      Stop once you have enough evidence for the requested scope. \
-                     When finished, your last message must be a JSON object with one \
-                     nonempty string field named summary. The summary field must \
-                     contain the COMPLETE deliverable (the full report or full answer, \
-                     in Markdown) — do not answer in a message first and then compress \
-                     it into a one-paragraph summary. If the tools cannot find it, \
-                     say so in the summary. \
-                     If you produced files the user should SEE (a screenshot, a chart, \
-                     a generated document), also include a media array in that JSON: \
-                     items are either a path relative to your working directory, or \
-                     objects {kind, source, filename} where kind is image|video|voice|file. \
-                     Only list files you actually created in this run; paths outside the \
-                     working directory are dropped.",
+                     Your final message is the answer to the user: write it out in \
+                     full, in Markdown. Do not open with a note about what you did \
+                     or are about to do.",
                 ]);
             }
             None => {
                 command.args([
                     "--no-tools",
                     "--system-prompt",
-                    "Analyze only the supplied request. Return exactly a JSON object with one nonempty string field named summary. The summary field must contain the complete answer (Markdown), not a compressed abstract of it. Do not claim to have performed external actions.",
+                    "Answer the request directly. Your final message is the answer to \
+                     the user: write it out in full, in Markdown. Do not claim to have \
+                     performed external actions.",
                 ]);
             }
         }
@@ -625,11 +616,11 @@ impl PiAgent {
                         });
                     }
                     // 走 message_text：它会把**思考段**剥掉（MiniMax-M3 把思考
-                    // 和契约 JSON 放在同一个 text block 里，2026-11-23 实测），
-                    // 否则「散文更长就以散文为准」的兜底会把思考推给用户。
+                    // 和正文放在同一个 text block 里，2026-11-23 实测），
+                    // 否则思考会被当成交付物推给用户。
                     let text = message_text(&message);
                     let mut result = parse_agent_result(&text)?;
-                    // 兜底：最后一条消息的 summary 是压缩版，而前面某条消息里有
+                    // 兜底：最后一条消息只是压缩摘要，而前面某条消息里有
                     // 完整正文（Markdown 报告）——交付完整正文，别交付压缩版。
                     // 指令围栏除外：它不是给用户看的正文，插件要靠它执行，
                     // 换成一段叙述就解析不到了（2026-11-22 收件箱整理实测）。

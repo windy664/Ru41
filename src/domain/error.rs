@@ -61,9 +61,9 @@ impl Ru41Error {
             // 慢 ≠ 错：超时与配额都归延后（等更久再来，不烧瞬态预算）。
             Self::Timeout | Self::QuotaExhausted(_) => FailureKind::Deferred,
             Self::AgentProcess(_) => FailureKind::Transient,
-            // 模型输出不合契约（少 summary、多代码块、字段不对）是采样问题：
+            // 模型交白卷（思考未收尾、空输出）是采样问题：
             // 重试一次通常就过了。只有配置错误、审批过期这类「重试也不会变」
-            // 的才算永久失败。持续不合契约 → 预算耗尽后自然放弃。
+            // 的才算永久失败。持续空输出 → 预算耗尽后自然放弃。
             Self::InvalidOutput(_) | Self::UnsupportedContract(_) => FailureKind::Transient,
             Self::Config(_) | Self::ApprovalExpired => FailureKind::Permanent,
         }

@@ -14,9 +14,11 @@ Ru41 的业务宿主使用 Rust。Codex 是首个已接入底座；后续可添�
 
 ## analysis_v1
 
-当前唯一执行契约：根据传入请求运行 Codex，结果统一映射为非空 `summary`。Codex 以 yolo 模式使用工具并执行外部动作；宿主保存摘要，实际产物和操作结果仍需在运行目录核验。
+当前唯一执行契约：根据传入请求运行底座，结果统一映射为非空 `summary`。Codex 以 yolo 模式使用工具并执行外部动作；宿主保存摘要，实际产物和操作结果仍需在运行目录核验。
 
 Codex 适配器要求进程成功退出、收到 `turn.completed`、没有失败事件。启用原生 output schema 时验证最终 JSON；关闭时把最终普通文本映射为 `summary`。结果和尝试状态在同一数据库事务中保存。
+
+**Pi 的 analysis_v1 不再要求 JSON 信封（2026-12-24）**：最后一条 assistant 消息的正文就是交付物，系统提示词里没有任何 `summary` JSON 要求。解析层仍兼容两种旧形态（整段带 `summary` 的 JSON、正文 + 结尾处的契约 JSON），只为 codex 的 `--output-schema` 和过渡期模型输出；正文中间引用的 JSON 片段一律原样保留。
 
 Codex `exec` 适配器的 `supports_resume=true`：带会话上下文的任务使用 `codex exec resume <session_id>`，宿主按渠道会话保存该不透明标识；无会话上下文的任务仍使用 `--ephemeral`。`codex-session` 与 Pi 不声明续接能力，标识不跨底座传递。
 

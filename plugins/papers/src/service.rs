@@ -146,8 +146,8 @@ fn digest_prompt(interests: &str, candidates: &[ArxivEntry], max_recommendations
          相关性：1-5 分及一句理由。\n\
          下一步：只给一个可执行动作。\n\
          不写筛选过程、舍弃清单或额外总结。如果全部不相关，只回复「本批次无相关论文」。\n\
-         交付口径：最终 JSON 的 summary 字段放**完整报告正文**（Markdown 结构原样搬进去），\n\
-         不要把报告本身写成 JSON、不要用代码块包住整篇——那会被原样推给用户。\n\n\
+         交付口径：直接写**完整报告正文**（Markdown 结构原样），\n\
+         不要用代码块包住整篇——那会被原样推给用户。\n\n\
          == 候选论文（{} 篇{}）==\n",
         candidates.len().min(DIGEST_MAX_CANDIDATES),
         if omitted > 0 {

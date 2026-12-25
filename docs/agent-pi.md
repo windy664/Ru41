@@ -29,7 +29,8 @@ ru41 --config ru41.toml worker --once
 
 ## 当前范围
 
-- 只实现 analysis_v1：输入脱敏后的文本，输出经校验的 JSON summary。
+- 只实现 analysis_v1：输入脱敏后的文本，**最后一条 assistant 消息的正文就是交付物**
+  （2026-12-24 起不再要求 JSON 信封，见 `docs/agent-backends.md`）。
 - 不把 prompt 接受回执或 agent_end 当作完成；等待 agent_settled，再验证最终 assistant message 的 stopReason 和内容。
 - 工具按配置白名单开放（生产含 `read,write,edit,bash,browser_execute`）；扩展只显式加载配置写下的文件，不做扩展发现。
 - 浏览器走 Pi 生态的 `pi-chrome-use` 扩展：Pi 原生拿到 `browser_execute` 工具，实际 Chromium 是 Ru41 部署的共享 `ru41-browser` 容器，经 CDP 连接。

@@ -194,7 +194,7 @@ async fn model_smoke(backends: &BackendRegistry, default_backend: &str) -> Resul
     tokio::fs::create_dir_all(&run_dir).await?;
     let request = AgentRequest {
         context: None,
-        prompt: "Return only a JSON object with summary set to ok.".into(),
+        prompt: "Reply with the single word: ok".into(),
         run_dir: run_dir.clone(),
         contract: RunContract::AnalysisV1,
         access_mode: None,

@@ -5,11 +5,10 @@ use crate::{
 use anyhow::Result;
 use serde_json::Value;
 
-/// 从模型输出里取出**契约对象**（带 summary 字段的 JSON）。
+/// 从模型输出里取出**旧形态契约对象**（带 summary 字段的 JSON）。
 ///
-/// 模型常把契约 JSON 附在散文后面（2026-11-09 课堂笔记就是：先写「本次笔记要点」，
-/// 末尾再补一段 `{"summary": ...}`）。这时只认「带 summary 的那个对象」——
-/// 散文里的括号不该把契约 JSON 抢掉。
+/// 现在只在 `pick_full_report`（前一条消息里有完整正文）里用：兼容模型把答案写进
+/// `{"summary": …}` 的习惯。主交付路径不再要求这种信封。
 fn extract_contract_json(text: &str) -> Option<(&str, String)> {
     let mut offset = 0usize;
     while let Some(found) = text[offset..].find('{') {
@@ -106,38 +105,90 @@ fn balanced_object_end(text: &str, start: usize) -> Option<usize> {
     None
 }
 
-/// 从模型输出里取出 JSON 对象。
-/// Pi 没有 codex 那样的输出 schema 强制，模型常把 JSON 包在 ```json 代码块里
-/// 或前后加说明；这里取第一个配平的 `{...}` 再解析，别让格式噪声废掉整次运行。
-fn extract_json_object(text: &str) -> Option<&str> {
-    let start = text.find('{')?;
-    let bytes = text.as_bytes();
-    let mut depth = 0_usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    for (offset, byte) in bytes.iter().enumerate().skip(start) {
-        let ch = *byte as char;
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
+/// 整段文本本身就是一个 ``` 围栏时，返回围栏正文。
+fn fenced_body(text: &str) -> Option<&str> {
+    let text = text.trim();
+    if !text.starts_with("```") || !text.ends_with("```") || text.len() < 6 {
+        return None;
+    }
+    let after = &text[3..];
+    let newline = after.find('\n')?;
+    let body = after[newline + 1..].trim_end();
+    let body = body.strip_suffix("```")?.trim();
+    Some(body)
+}
+
+/// 对象之后只允许空白、代码围栏、分隔线——才算「结尾处的信封」。
+///
+/// 正文中间的 JSON 示例不算：**不能因为交付物里引用了一段 JSON 就把它挖掉**。
+fn is_envelope_tail(tail: &str) -> bool {
+    tail.lines().all(|line| {
+        let line = line.trim();
+        line.is_empty()
+            || line == "---"
+            || line
+                .strip_prefix("```")
+                .is_some_and(|rest| rest.trim().is_empty())
+    })
+}
+
+/// 整段文本就是一份带 `summary` 的 JSON（裸对象或被 ```json 围栏包住）。
+///
+/// 这不是提示词要求的形态——codex 的 `--output-schema` 仍这样交，老提示词下的
+/// pi 也还会这么写；两种都认，但不再要求模型这么写。
+fn whole_contract(text: &str) -> Option<(String, Vec<MediaRef>)> {
+    let fenced = fenced_body(text);
+    for candidate in [Some(text.trim()), fenced].into_iter().flatten() {
+        if candidate.is_empty() {
             continue;
         }
-        match ch {
-            '"' => in_string = true,
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(&text[start..=offset]);
-                }
-            }
-            _ => {}
+        let Ok(value) = serde_json::from_str::<Value>(candidate) else {
+            continue;
+        };
+        let Some(summary) = value.get("summary").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        return Some((
+            unwrap_summary(summary),
+            parse_media_list(value.get("media")),
+        ));
+    }
+    None
+}
+
+/// 正文 + **结尾处**一份带 `summary` 的 JSON：把信封剥掉，交付正文。
+///
+/// 只认结尾：模型习惯性在最后补一段 `{"summary": …}`。正文中间的同形 JSON
+/// 是报告内容（接口示例、配置片段），必须原样留着。
+fn trailing_contract(text: &str) -> Option<(String, Vec<MediaRef>)> {
+    let mut starts: Vec<usize> = text.match_indices('{').map(|(at, _)| at).collect();
+    starts.reverse();
+    for start in starts {
+        let Some(end) = balanced_object_end(text, start) else {
+            continue;
+        };
+        if !is_envelope_tail(&text[end + 1..]) {
+            continue;
         }
+        let Ok(value) = serde_json::from_str::<Value>(&text[start..=end]) else {
+            continue;
+        };
+        let Some(contract_summary) = value.get("summary").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let summary = unwrap_summary(contract_summary);
+        let prose = clean_contract_prose(&text[..start]);
+        let prose_len = prose.chars().count();
+        // 散文本身像交付物（或比信封里的摘要还长）→ 散文才是答案；
+        // 否则（没有正文，或只是一句「我已拿到所需信息」）交信封里的 summary。
+        let summary_len = summary.chars().count();
+        let body =
+            if prose_len >= 20 && (looks_like_deliverable(&prose) || prose_len >= summary_len) {
+                prose
+            } else {
+                summary
+            };
+        return Some((body, parse_media_list(value.get("media"))));
     }
     None
 }
@@ -350,14 +401,16 @@ pub(super) fn is_instruction_deliverable(text: &str) -> bool {
 }
 
 pub(super) fn parse_agent_result(text: &str) -> Result<AgentResult> {
-    // 先剥思考段（MiniMax-M3 把思考和契约 JSON 放在同一个 text block 里，
-    // 2026-11-23 实测）—— 不剥的话「散文更长就以散文为准」的兜底会把
-    // 思考过程当成交付物推给用户。
+    // 先剥思考段（MiniMax-M3 把思考和正文放在同一个 text block 里，
+    // 2026-11-23 实测）——不剥的话思考会被当成交付物推给用户。
     let text = strip_thinking(text);
     let text = strip_english_preamble(text);
     let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(Ru41Error::InvalidOutput("Pi produced an empty result".into()).into());
+    }
     // 「机器消费的指令围栏」：交付物是给宿主/插件执行的指令（ru41-organize 等），
-    // 没有 summary 是契约如此——收下整段围栏，别判契约不符让任务重试。
+    // 收下整段围栏，前面的过场话不带进去。
     if let Some(payload) = instruction_fence_payload(trimmed) {
         let result = AgentResult {
             summary: payload,
@@ -366,64 +419,20 @@ pub(super) fn parse_agent_result(text: &str) -> Result<AgentResult> {
         result.validate().map_err(Ru41Error::InvalidOutput)?;
         return Ok(result);
     }
-    // 模型常在散文后面附一段契约 JSON（课堂笔记实测：先写要点，末尾再补
-    // `{"summary": ...}`）。契约对象取「带 summary 的那个」，不是「第一个 {」。
-    if let Some((contract, summary)) = extract_contract_json(trimmed) {
-        let media = serde_json::from_str::<Value>(contract)
-            .map(|value| parse_media_list(value.get("media")))
-            .unwrap_or_default();
-        // JSON 之外可能还有正文，但那不一定是交付物：模型常先写一句
-        // 「我已拿到所需信息」再把完整答案放进契约 JSON（2026-11-12 港澳出行问答
-        // 实测：散文 150 字符的过场话覆盖了 4296 字符的真答案）。
-        // 只有散文本身像交付物（或比 summary 还长），才让散文优先；
-        // 否则一律交付契约里的 summary。
-        let prose = clean_contract_prose(&trimmed.replace(contract, ""));
-        let prose_len = prose.chars().count();
-        let summary_len = summary.chars().count();
-        let summary =
-            if prose_len >= 20 && (looks_like_deliverable(&prose) || prose_len >= summary_len) {
-                prose
-            } else {
-                summary
-            };
+    // 兼容：整段就是一份带 summary 的 JSON（codex `--output-schema` 与老提示词
+    // 下的 pi）。提示词已不再要求这个形态，但两种都认。
+    if let Some((summary, media)) = whole_contract(trimmed) {
         let result = AgentResult { summary, media };
         result.validate().map_err(Ru41Error::InvalidOutput)?;
         return Ok(result);
     }
-    let candidate = extract_json_object(trimmed).unwrap_or(trimmed);
-    // 先按值解析再挑字段：底座给的 media 可能是字符串路径，也可能是对象，
-    // 直接反序列化 AgentResult 遇到不认的形状会整条判失败——那就白跑一次。
-    if let Ok(value) = serde_json::from_str::<Value>(candidate)
-        && let Some(summary) = value.get("summary").and_then(|v| v.as_str())
-    {
-        let result = AgentResult {
-            summary: summary.to_owned(),
-            media: parse_media_list(value.get("media")),
-        };
+    // 兼容：正文 + 结尾处一段契约 JSON（模型习惯性收尾）。剥掉信封留正文。
+    if let Some((summary, media)) = trailing_contract(trimmed) {
+        let result = AgentResult { summary, media };
         result.validate().map_err(Ru41Error::InvalidOutput)?;
         return Ok(result);
     }
-    // 模型交了一份 JSON，但没有 summary 字段（2026-11-09 论文日报实测：
-    // 整篇筛选结果被包成 ```ru41-screen 代码块直接推给了用户）。
-    // 这类输出不是交付物：JSON 之外还有正经正文就取正文，否则判契约不符
-    // 让任务重试——宁可这一轮没内容，也不要把原始 JSON 推给用户。
-    if let Ok(value) = serde_json::from_str::<Value>(candidate)
-        && value.is_object()
-    {
-        let prose = clean_contract_prose(&trimmed.replace(candidate, ""));
-        if prose.chars().count() >= 20 {
-            let result = AgentResult {
-                summary: prose,
-                media: Vec::new(),
-            };
-            result.validate().map_err(Ru41Error::InvalidOutput)?;
-            return Ok(result);
-        }
-        return Err(Ru41Error::InvalidOutput("Pi result must be JSON with summary".into()).into());
-    }
-    if trimmed.is_empty() {
-        return Err(Ru41Error::InvalidOutput("Pi result must be JSON with summary".into()).into());
-    }
+    // 默认：这段文本就是交付物。报告里引用的 JSON 片段原样保留，不做任何挖补。
     Ok(AgentResult {
         summary: trimmed.to_owned(),
         media: Vec::new(),
@@ -673,15 +682,29 @@ mod tests {
         assert_eq!(result.summary, "直接一段话");
     }
 
-    /// 模型交了一份没有 summary 的 JSON（论文日报实测：整篇筛选结果被包成
-    /// ```ru41-screen 代码块推给了用户）——判契约不符让任务重试，不能原样交付。
+    /// 交付物就是模型写的这段文本。JSON 是**内容**，不再是信封——
+    /// 报告里引用的 JSON 片段必须原样保留（旧解析会把第一个 `{...}` 挖掉）。
     #[test]
-    fn rejects_json_without_summary() {
+    fn a_json_example_inside_a_report_is_kept() {
+        let report = "## 接口示例\n\n返回：\n\n```json\n{\"a\": 1}\n```\n\n以上。";
+        let result = parse_agent_result(report).unwrap();
+        assert_eq!(result.summary, report);
+    }
+
+    /// 正文中间出现带 `summary` 字段的 JSON（接口文档常见）也不是信封。
+    #[test]
+    fn a_summary_key_inside_a_report_is_not_an_envelope() {
+        let report = "## 接口\n\n返回：\n\n```json\n{\"summary\": \"ok\"}\n```\n\n以上。";
+        let result = parse_agent_result(report).unwrap();
+        assert_eq!(result.summary, report);
+    }
+
+    /// 没有 summary 字段的 JSON 围栏也照常交付——那是模型的答案，不是信封。
+    #[test]
+    fn a_json_block_without_summary_is_delivered_as_content() {
         let raw = "```ru41-screen\n{\"relevant\":[{\"id\":\"2611.09734\",\"title\":\"x\"}]}\n```";
-        assert!(
-            parse_agent_result(raw).is_err(),
-            "无 summary 的 JSON 不该当交付物"
-        );
+        let result = parse_agent_result(raw).expect("纯文本交付物");
+        assert!(result.summary.contains("ru41-screen"), "{}", result.summary);
     }
 
     /// 「机器消费的指令围栏」（ru41-organize）里装的是给插件执行的指令，
@@ -723,12 +746,12 @@ mod tests {
         );
     }
 
-    /// 没登记的围栏（论文日报的 ru41-screen）仍然拒收——
-    /// 「认指令围栏」不能变成「认所有围栏」。
+    /// 没登记的围栏只是正文里的一段代码块：整段照常交付，不静默吞掉内容。
     #[test]
-    fn still_rejects_unregistered_fence() {
+    fn unregistered_fence_is_delivered_as_text() {
         let raw = "```ru41-anything\n{\"relevant\":[]}\n```";
-        assert!(parse_agent_result(raw).is_err());
+        let result = parse_agent_result(raw).expect("纯文本交付物");
+        assert_eq!(result.summary, raw);
     }
 
     /// 名单里的每个围栏都要能被认下来——登记了却认不了，等于白登记。
@@ -805,22 +828,12 @@ mod tests {
         assert_eq!(result.summary, "报告正文");
     }
 
-    /// JSON 之外还有正经正文时取正文，JSON 丢掉。
+    /// 结尾的 JSON 块没有 summary 字段 → 不是信封，整段按正文交付（不挖补）。
     #[test]
-    fn keeps_prose_next_to_json() {
-        let raw = "这是今天筛选的论文报告：\n\n# 论文筛选报告\n\n第一篇很好。\n\n```json\n{\"relevant\":[]}\n```";
+    fn trailing_json_block_is_content_not_an_envelope() {
+        let raw = "# 论文筛选报告\n\n第一篇很好。\n\n```json\n{\"relevant\":[]}\n```";
         let result = parse_agent_result(raw).unwrap();
-        assert!(
-            result.summary.contains("论文筛选报告"),
-            "{}",
-            result.summary
-        );
-        assert!(
-            !result.summary.contains("\"relevant\""),
-            "{}",
-            result.summary
-        );
-        assert!(!result.summary.contains("```"), "{}", result.summary);
+        assert_eq!(result.summary, raw);
     }
 
     /// 带代码围栏的正文 + 契约 JSON：围栏与前置分隔线都只是信封，不能漏给用户。
