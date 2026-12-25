@@ -2,8 +2,10 @@
 
 前端契约见 GZSpace `docs/backend-proposal-affairs.md`。Ru41 侧只读接入：
 
-- CAS 凭证/会话复用 `[sources.jwxt]`（`RU41_JWXT_USERNAME/PASSWORD`），
-  session 默认 `$RU41_HOME/data/ehall/session.json`；也会尝试复用 jwxt 的 TGT。
+- CAS 凭证/会话复用 `[sources.jwxt]`（`RU41_JWXT_USERNAME/PASSWORD`）；
+  ehall session 默认 `$RU41_HOME/data/ehall/session.json`。
+- jwxt/第二课堂的 launch 需要 jwxt 的 TGT：把 `[sources.jwxt].session_path`
+  指到共享路径（生产建议 `/data/jwxt/session.json`），ehall 会用它换对应 service 的 ST。
 - ehall base/service 默认 `https://ehall.gzus.edu.cn` / `/shiro-cas`，
   可用 `RU41_EHALL_BASE` / `RU41_EHALL_SERVICE` 覆盖。
 - 内存缓存 10 分钟；拉取失败时回退旧缓存。
