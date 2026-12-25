@@ -1,0 +1,137 @@
+name: cli
+
+# 跨平台 CLI 产物（只出 ru41 本体；生产 Docker 镜像链完全不受影响）。
+# 从 CI 拆出：主 CI（check/image）不必等三平台矩阵才能收工、打 :latest。
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+      - 'sidecar/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cli-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Linux x86_64 / macOS 通用（arm64+x86_64 用 lipo 合体）/ Windows x86_64。
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            asset: linux-x86_64
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            asset: macos-universal
+            target: universal
+          - os: windows-latest
+            asset: windows-x86_64
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cli-${{ matrix.asset }}
+
+      - name: Install Rust
+        run: rustup toolchain install 1.99 --profile minimal
+
+      - name: 计算产物版本号
+        id: ref
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.target }}" == "universal" ]]; then
+            rustup target add --toolchain 1.99 aarch64-apple-darwin x86_64-apple-darwin
+            cargo +1.99 build --locked --release --bin ru41 --target aarch64-apple-darwin
+            cargo +1.99 build --locked --release --bin ru41 --target x86_64-apple-darwin
+            cargo +1.99 build --locked --release --bin ru41-gateway --features gateway --target aarch64-apple-darwin
+            cargo +1.99 build --locked --release --bin ru41-gateway --features gateway --target x86_64-apple-darwin
+            mkdir -p target/universal/release
+            lipo -create \
+              -output target/universal/release/ru41 \
+              target/aarch64-apple-darwin/release/ru41 \
+              target/x86_64-apple-darwin/release/ru41
+            lipo -create \
+              -output target/universal/release/ru41-gateway \
+              target/aarch64-apple-darwin/release/ru41-gateway \
+              target/x86_64-apple-darwin/release/ru41-gateway
+          else
+            cargo +1.99 build --locked --release --bin ru41 --target "${{ matrix.target }}"
+            # polymas 已跨平台（src/sys 收口，macOS/Windows CI 实测通过），
+            # 三平台都构建网关薄壳。
+            cargo +1.99 build --locked --release --bin ru41-gateway --features gateway --target "${{ matrix.target }}"
+          fi
+
+      - name: 选出二进制并冒烟
+        id: bin
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.target }}" == "universal" ]]; then
+            dir="target/universal/release"
+          else
+            dir="target/${{ matrix.target }}/release"
+          fi
+          bin="$dir/ru41"
+          gw="$dir/ru41-gateway"
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then
+            bin="${bin}.exe"
+            gw="${gw}.exe"
+          fi
+          "$bin" --help > /dev/null
+          "$gw" --version > /dev/null
+          echo "path=$bin" >> "$GITHUB_OUTPUT"
+          echo "gateway=$gw" >> "$GITHUB_OUTPUT"
+
+      - name: 打包（tar.gz）
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="ru41-${{ steps.ref.outputs.name }}-${{ matrix.asset }}"
+          mkdir -p dist
+          cp "${{ steps.bin.outputs.path }}" dist/ru41
+          cp "${{ steps.bin.outputs.gateway }}" dist/ru41-gateway
+          chmod +x dist/ru41 dist/ru41-gateway
+          cp ru41.example.toml dist/
+          tar -C dist -czf "${name}.tar.gz" ru41 ru41-gateway ru41.example.toml
+
+      - name: 打包（zip）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $name = "ru41-${{ steps.ref.outputs.name }}-${{ matrix.asset }}"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "${{ steps.bin.outputs.path }}" dist/ru41.exe
+          Copy-Item "${{ steps.bin.outputs.gateway }}" dist/ru41-gateway.exe
+          Copy-Item ru41.example.toml dist/
+          Compress-Archive -Path dist/* -DestinationPath "$name.zip" -Force
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: ru41-${{ steps.ref.outputs.name }}-${{ matrix.asset }}
+          path: ru41-${{ steps.ref.outputs.name }}-${{ matrix.asset }}.*
+          if-no-files-found: error
+          retention-days: 30
