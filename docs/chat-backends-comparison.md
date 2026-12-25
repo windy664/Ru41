@@ -39,7 +39,7 @@
 | 群历史 | ✅ Easemob 漫游；统一接口 TG 式 `limit`+`before_id` 分页 | ✅ REST/TIM；同上，响应 `{messages,has_more,next_before_id}` |
 | `@TGS#` 群历史 | — | ✅ 自动回退 TIM `group_msg_get` |
 | 发送者姓名 | ✅ `sender_id`=成员 uid，并尽量带 `sender_name` | ✅ 历史/TIM 都带 `sender_name` |
-| 消息类型 | ⚠️ 只解析文本，图片/文件为空 | ⚠️ 文本 + 附件占位（`other`），不下载 |
+| 消息类型 | ✅ 文本 + 图/音/视/文件 kind 与占位文案 | ✅ 文本/系统/撤回 + resources→图音视文件 kind；不下载附件 |
 | 撤回墓碑 | ❌ 撤回后直接消失 | ✅ TIM 拉取可识别 `isRevoked` |
 | 系统消息 | 通常不含 | 跳过“加入群聊”等 `SYSTEM_MSG` |
 

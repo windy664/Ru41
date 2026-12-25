@@ -279,11 +279,7 @@ fn message_from_group(conversation_id: &str, message: ChatMessage) -> Conversati
         sender_id: message.from,
         sender_name: None,
         timestamp: message.timestamp,
-        kind: if message.text.is_empty() {
-            MessageKind::Other
-        } else {
-            MessageKind::Text
-        },
+        kind: message.kind,
         text: message.text,
     }
 }
@@ -325,7 +321,7 @@ mod tests {
     }
 
     #[test]
-    fn message_maps_text_and_other_kind() {
+    fn message_maps_text_and_media_kind() {
         let text = message_from_group(
             "334191922315265",
             ChatMessage {
@@ -334,22 +330,25 @@ mod tests {
                 to: "334191922315265".to_owned(),
                 timestamp: 1798116450243,
                 text: "你好".to_owned(),
+                kind: MessageKind::Text,
             },
         );
         assert_eq!(text.kind, MessageKind::Text);
         assert_eq!(text.id, "1");
         assert_eq!(text.sender_id, "423706177");
 
-        let other = message_from_group(
+        let image = message_from_group(
             "334191922315265",
             ChatMessage {
                 id: "2".to_owned(),
                 from: "423706177".to_owned(),
                 to: "334191922315265".to_owned(),
                 timestamp: 1,
-                text: String::new(),
+                text: "[图片]".to_owned(),
+                kind: MessageKind::Image,
             },
         );
-        assert_eq!(other.kind, MessageKind::Other);
+        assert_eq!(image.kind, MessageKind::Image);
+        assert_eq!(image.text, "[图片]");
     }
 }

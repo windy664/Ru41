@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 use super::calendar::ChaoxingCalendarClient;
+use crate::ports::messaging::{MessageKind, ensure_message_text};
 
 const CONTACTS: &str = "https://contactsyd.chaoxing.com";
 const LEARN: &str = "https://learn.chaoxing.com";
@@ -458,6 +459,7 @@ impl ChaoxingGroupClient {
             to: em_group_id.to_owned(),
             timestamp: sent.timestamp,
             text: text.to_owned(),
+            kind: MessageKind::Text,
         })
     }
 
@@ -615,7 +617,7 @@ fn json_str(value: Option<&Value>) -> Option<String> {
     })
 }
 
-/// 一条群历史消息（只解文本正文；附件类消息 text 为空）。
+/// 一条群历史消息。
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ChatMessage {
     pub id: String,
@@ -624,6 +626,7 @@ pub struct ChatMessage {
     /// Unix 毫秒（Easemob Meta.timestamp）。
     pub timestamp: i64,
     pub text: String,
+    pub kind: MessageKind,
 }
 
 /// 解一条 Easemob 漫游消息（Base64 → Meta → MessageBody → contents）。
@@ -662,6 +665,7 @@ fn decode_roaming_message(raw: &str) -> Option<ChatMessage> {
         return None;
     }
     let mut text = String::new();
+    let mut kind = MessageKind::Other;
     let mut p = 0usize;
     while p < payload.len() {
         let tag = read_varint(&payload, &mut p)?;
@@ -669,17 +673,36 @@ fn decode_roaming_message(raw: &str) -> Option<ChatMessage> {
         let wire = tag & 7;
         if field == 4 && wire == 2 {
             let content = read_bytes(&payload, &mut p)?;
-            text.push_str(&parse_content(&content)?);
+            let parsed = parse_content(&content)?;
+            // 多段 contents：优先保留更具体的媒体 kind；文本可拼接。
+            if matches!(parsed.kind, MessageKind::Text) {
+                if !parsed.text.is_empty() {
+                    if !text.is_empty() {
+                        text.push(' ');
+                    }
+                    text.push_str(&parsed.text);
+                }
+                if kind == MessageKind::Other {
+                    kind = MessageKind::Text;
+                }
+            } else {
+                kind = parsed.kind;
+                if text.is_empty() && !parsed.text.is_empty() {
+                    text = parsed.text;
+                }
+            }
         } else {
             skip_field(&payload, &mut p, wire)?;
         }
     }
+    let text = ensure_message_text(kind, text);
     Some(ChatMessage {
         id: id.to_string(),
         from,
         to,
         timestamp: timestamp as i64,
         text,
+        kind,
     })
 }
 
@@ -700,21 +723,78 @@ fn parse_easemob_peer(bytes: &[u8]) -> Option<String> {
     uid.filter(|s| !s.is_empty())
 }
 
-fn parse_content(bytes: &[u8]) -> Option<String> {
+/// 环信 Content.type（见 Easemob ContentType）：0 文本 / 1 图 / 2 视频 / 3 位置 /
+/// 4 语音 / 5 文件 / 6 透传 / 7 自定义 / 8 合并。
+struct ParsedContent {
+    kind: MessageKind,
+    text: String,
+}
+
+fn parse_content(bytes: &[u8]) -> Option<ParsedContent> {
     let mut pos = 0usize;
-    let mut kind = 0u64;
+    let mut type_code = 0u64;
     let mut text = String::new();
+    let mut extras = Vec::new();
     while pos < bytes.len() {
         let tag = read_varint(bytes, &mut pos)?;
         let field = tag >> 3;
         let wire = tag & 7;
         match (field, wire) {
-            (1, 0) => kind = read_varint(bytes, &mut pos)?,
+            (1, 0) => type_code = read_varint(bytes, &mut pos)?,
             (2, 2) => text = read_string(bytes, &mut pos)?,
+            (_, 2) => {
+                if let Ok(s) = String::from_utf8(read_bytes(bytes, &mut pos)?) {
+                    if !s.is_empty() {
+                        extras.push(s);
+                    }
+                }
+            }
             _ => skip_field(bytes, &mut pos, wire)?,
         }
     }
-    Some(if kind == 0 { text } else { String::new() })
+    // 透传里常见撤回标记。
+    if type_code == 6 && extras.iter().any(|s| s.contains("REVOKE")) {
+        return Some(ParsedContent {
+            kind: MessageKind::Text,
+            text: "[撤回了一条消息]".to_owned(),
+        });
+    }
+    let (kind, placeholder) = match type_code {
+        0 => (MessageKind::Text, ""),
+        1 => (MessageKind::Image, "[图片]"),
+        2 => (MessageKind::Video, "[视频]"),
+        3 => (MessageKind::Other, "[位置]"),
+        4 => (MessageKind::Audio, "[语音]"),
+        5 => (MessageKind::File, "[文件]"),
+        6 => (MessageKind::Other, "[指令消息]"),
+        7 => (MessageKind::Other, "[卡片]"),
+        8 => (MessageKind::Other, "[聊天记录]"),
+        _ => (MessageKind::Other, "[非文本消息]"),
+    };
+    if type_code == 0 {
+        return Some(ParsedContent { kind, text });
+    }
+    // 附件类：正文常是文件名；没有就用占位。
+    let label = if !text.trim().is_empty() {
+        text
+    } else if let Some(extra) = extras.into_iter().find(|s| !s.starts_with("http")) {
+        extra
+    } else {
+        placeholder.to_owned()
+    };
+    Some(ParsedContent {
+        kind,
+        text: if label.trim().is_empty() {
+            placeholder.to_owned()
+        } else if label.starts_with('[') {
+            label
+        } else if placeholder.is_empty() {
+            label
+        } else {
+            // 文件名保留，前端可当说明；kind 已标明类型。
+            label
+        },
+    })
 }
 
 fn read_varint(bytes: &[u8], pos: &mut usize) -> Option<u64> {
@@ -861,6 +941,31 @@ mod tests {
         assert_eq!(msg.to, "327294933598210");
         assert_eq!(msg.timestamp, 456);
         assert_eq!(msg.text, "hello");
+        assert_eq!(msg.kind, MessageKind::Text);
+    }
+
+    #[test]
+    fn decodes_image_roaming_message_with_placeholder() {
+        use base64::Engine;
+        // Content{type:1 IMAGE, text:""}
+        let mut content = Vec::new();
+        put_num(&mut content, 1, 1);
+        let mut body = Vec::new();
+        put_field(&mut body, 4, 2, &content);
+        let mut from_peer = Vec::new();
+        put_field(&mut from_peer, 2, 2, b"423706177");
+        let mut to_peer = Vec::new();
+        put_field(&mut to_peer, 2, 2, b"327294933598210");
+        let mut meta = Vec::new();
+        put_num(&mut meta, 1, 99);
+        put_field(&mut meta, 2, 2, &from_peer);
+        put_field(&mut meta, 3, 2, &to_peer);
+        put_num(&mut meta, 4, 1000);
+        put_field(&mut meta, 6, 2, &body);
+        let raw = base64::engine::general_purpose::STANDARD.encode(&meta);
+        let msg = decode_roaming_message(&raw).unwrap();
+        assert_eq!(msg.kind, MessageKind::Image);
+        assert_eq!(msg.text, "[图片]");
     }
 
     #[test]

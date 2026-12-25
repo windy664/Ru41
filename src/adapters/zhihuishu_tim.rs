@@ -826,14 +826,89 @@ fn parse_tim_group_message(item: &Value) -> Option<TimMessage> {
         .get("MsgType")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let text = element
-        .pointer("/MsgContent/Text")
+    let content = element.get("MsgContent").cloned().unwrap_or(Value::Null);
+    let text = content
+        .get("Text")
         .and_then(Value::as_str)
+        .or_else(|| content.get("Desc").and_then(Value::as_str))
+        .or_else(|| content.get("FileName").and_then(Value::as_str))
         .unwrap_or_default()
         .to_owned();
-    if msg_type != "TIMTextElem" && text.is_empty() {
-        return None;
-    }
+    let (kind, text) = match msg_type {
+        "TIMTextElem" => (MessageKind::Text, text),
+        "TIMImageElem" => (
+            MessageKind::Image,
+            if text.is_empty() {
+                "[图片]".to_owned()
+            } else {
+                text
+            },
+        ),
+        "TIMSoundElem" => (
+            MessageKind::Audio,
+            if text.is_empty() {
+                "[语音]".to_owned()
+            } else {
+                text
+            },
+        ),
+        "TIMVideoFileElem" => (
+            MessageKind::Video,
+            if text.is_empty() {
+                "[视频]".to_owned()
+            } else {
+                text
+            },
+        ),
+        "TIMFileElem" => {
+            let name = content
+                .get("FileName")
+                .and_then(Value::as_str)
+                .unwrap_or(text.as_str());
+            let kind = crate::ports::messaging::message_kind_from_filename(name)
+                .unwrap_or(MessageKind::File);
+            let label = if name.is_empty() {
+                crate::ports::messaging::message_kind_placeholder(kind).to_owned()
+            } else {
+                name.to_owned()
+            };
+            (kind, label)
+        }
+        "TIMFaceElem" => (
+            MessageKind::Other,
+            if text.is_empty() {
+                "[表情]".to_owned()
+            } else {
+                text
+            },
+        ),
+        "TIMLocationElem" => (
+            MessageKind::Other,
+            if text.is_empty() {
+                "[位置]".to_owned()
+            } else {
+                text
+            },
+        ),
+        "TIMCustomElem" => (
+            MessageKind::Other,
+            if text.is_empty() {
+                "[卡片]".to_owned()
+            } else {
+                text
+            },
+        ),
+        "TIMGroupTipElem" => (
+            MessageKind::Text,
+            if text.is_empty() {
+                "[系统消息]".to_owned()
+            } else {
+                text
+            },
+        ),
+        _ if !text.is_empty() => (MessageKind::Text, text),
+        _ => (MessageKind::Other, "[非文本消息]".to_owned()),
+    };
     let group_info = item.get("GroupInfo").cloned().unwrap_or(Value::Null);
     let sender_id = item
         .get("From_Account")
@@ -854,12 +929,8 @@ fn parse_tim_group_message(item: &Value) -> Option<TimMessage> {
         sender_id,
         sender_name,
         timestamp,
-        text,
-        kind: if msg_type == "TIMTextElem" {
-            MessageKind::Text
-        } else {
-            MessageKind::Other
-        },
+        text: crate::ports::messaging::ensure_message_text(kind, text),
+        kind,
     })
 }
 

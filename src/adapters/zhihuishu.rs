@@ -23,7 +23,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::ports::messaging::MessageKind;
+use crate::ports::messaging::{
+    MessageKind, ensure_message_text, message_kind_from_filename, message_kind_placeholder,
+};
 
 const CHINA_OFFSET_SECS: i32 = 8 * 3600;
 /// 群列表变化少；前端进页签会反复打，短缓存避免每门课串行上游。
@@ -557,37 +559,8 @@ impl ZhihuishuChatClient {
     }
 }
 
-/// 解析一条历史消息；系统提示/撤回/无正文消息返回 `None`。
+/// 解析一条历史消息。系统提示 → text；撤回 →「[撤回了一条消息]」；附件按类型映射。
 fn parse_history_item(item: &Value) -> Option<ZhihuishuMessage> {
-    if item.get("msgStatus").and_then(Value::as_str) == Some("REVOKE") {
-        return None;
-    }
-    let custom_type = item
-        .get("customMsgType")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if custom_type == "SYSTEM_MSG" {
-        return None;
-    }
-    let text = item
-        .get("msgText")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let has_resources = item
-        .get("resources")
-        .and_then(Value::as_array)
-        .is_some_and(|v| !v.is_empty());
-    let msg_type = item
-        .get("msgType")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let kind = match msg_type {
-        "TIMTextElem" if !text.is_empty() => MessageKind::Text,
-        _ if has_resources => MessageKind::Other,
-        _ if !text.is_empty() => MessageKind::Text,
-        _ => return None,
-    };
     let timestamp = item
         .get("msgTime")
         .and_then(Value::as_str)
@@ -616,16 +589,181 @@ fn parse_history_item(item: &Value) -> Option<ZhihuishuMessage> {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+
+    if item.get("msgStatus").and_then(Value::as_str) == Some("REVOKE") {
+        return Some(ZhihuishuMessage {
+            id,
+            sender_id,
+            sender_name,
+            timestamp,
+            text: "[撤回了一条消息]".to_owned(),
+            kind: MessageKind::Text,
+            seq,
+            msg_key,
+        });
+    }
+
+    let custom_type = item
+        .get("customMsgType")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let raw_text = item
+        .get("msgText")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let msg_type = item
+        .get("msgType")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+
+    if custom_type == "SYSTEM_MSG" || msg_type == "TIMGroupTipElem" {
+        let text = if raw_text.trim().is_empty() {
+            "[系统消息]".to_owned()
+        } else {
+            raw_text
+        };
+        return Some(ZhihuishuMessage {
+            id,
+            sender_id,
+            sender_name,
+            timestamp,
+            text,
+            kind: MessageKind::Text,
+            seq,
+            msg_key,
+        });
+    }
+
+    let (kind, text) = classify_zhihuishu_payload(msg_type, &raw_text, item.get("resources"));
     Some(ZhihuishuMessage {
         id,
         sender_id,
         sender_name,
         timestamp,
-        text,
+        text: ensure_message_text(kind, text),
         kind,
         seq,
         msg_key,
     })
+}
+
+fn classify_zhihuishu_payload(
+    msg_type: &str,
+    raw_text: &str,
+    resources: Option<&Value>,
+) -> (MessageKind, String) {
+    if let Some((kind, label)) = classify_zhihuishu_resources(resources) {
+        let text = if !raw_text.trim().is_empty() {
+            raw_text.to_owned()
+        } else {
+            label
+        };
+        return (kind, text);
+    }
+    match msg_type {
+        "TIMTextElem" => (MessageKind::Text, raw_text.to_owned()),
+        "TIMImageElem" => (
+            MessageKind::Image,
+            non_empty_or(raw_text, message_kind_placeholder(MessageKind::Image)),
+        ),
+        "TIMSoundElem" | "TIMAudioElem" => (
+            MessageKind::Audio,
+            non_empty_or(raw_text, message_kind_placeholder(MessageKind::Audio)),
+        ),
+        "TIMVideoFileElem" | "TIMVideoElem" => (
+            MessageKind::Video,
+            non_empty_or(raw_text, message_kind_placeholder(MessageKind::Video)),
+        ),
+        "TIMFileElem" => (
+            MessageKind::File,
+            non_empty_or(raw_text, message_kind_placeholder(MessageKind::File)),
+        ),
+        "TIMFaceElem" => (MessageKind::Other, non_empty_or(raw_text, "[表情]")),
+        "TIMLocationElem" => (MessageKind::Other, non_empty_or(raw_text, "[位置]")),
+        "TIMCustomElem" => (MessageKind::Other, non_empty_or(raw_text, "[卡片]")),
+        _ if !raw_text.trim().is_empty() => (MessageKind::Text, raw_text.to_owned()),
+        _ => (MessageKind::Other, "[非文本消息]".to_owned()),
+    }
+}
+
+fn classify_zhihuishu_resources(resources: Option<&Value>) -> Option<(MessageKind, String)> {
+    let list = resources
+        .and_then(Value::as_array)
+        .filter(|v| !v.is_empty())?;
+    let mut best: Option<(MessageKind, String)> = None;
+    for item in list {
+        let resource_type = item
+            .get("resourceType")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let content = item
+            .get("resourceContent")
+            .and_then(Value::as_str)
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .unwrap_or(Value::Null);
+        let file_name = content
+            .get("fileName")
+            .or_else(|| content.get("linkTitle"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let (kind, label) = match resource_type {
+            "ImageElem" | "TIMImageElem" => (
+                MessageKind::Image,
+                non_empty_or(file_name, message_kind_placeholder(MessageKind::Image)),
+            ),
+            "SoundElem" | "TIMSoundElem" | "AudioElem" => (
+                MessageKind::Audio,
+                non_empty_or(file_name, message_kind_placeholder(MessageKind::Audio)),
+            ),
+            "VideoFileElem" | "TIMVideoFileElem" | "VideoElem" => (
+                MessageKind::Video,
+                non_empty_or(file_name, message_kind_placeholder(MessageKind::Video)),
+            ),
+            "FileElem" | "TIMFileElem" => {
+                let kind = message_kind_from_filename(file_name).unwrap_or(MessageKind::File);
+                (
+                    kind,
+                    non_empty_or(file_name, message_kind_placeholder(kind)),
+                )
+            }
+            other if !other.is_empty() => (
+                MessageKind::Other,
+                if file_name.is_empty() {
+                    format!("[{other}]")
+                } else {
+                    file_name.to_owned()
+                },
+            ),
+            _ => {
+                let kind = message_kind_from_filename(file_name).unwrap_or(MessageKind::Other);
+                (
+                    kind,
+                    non_empty_or(file_name, message_kind_placeholder(kind)),
+                )
+            }
+        };
+        // 多附件时优先图片/音视频，其次文件。
+        let rank = |k: MessageKind| match k {
+            MessageKind::Image => 4,
+            MessageKind::Video => 3,
+            MessageKind::Audio => 2,
+            MessageKind::File => 1,
+            _ => 0,
+        };
+        if best.as_ref().is_none_or(|(k, _)| rank(kind) >= rank(*k)) {
+            best = Some((kind, label));
+        }
+    }
+    best
+}
+
+fn non_empty_or(text: &str, fallback: &str) -> String {
+    if text.trim().is_empty() {
+        fallback.to_owned()
+    } else {
+        text.to_owned()
+    }
 }
 
 /// 平台墙钟（UTC+8）→ Unix 毫秒。
@@ -681,23 +819,55 @@ mod tests {
     }
 
     #[test]
-    fn skips_system_and_revoked() {
+    fn maps_system_and_revoked_to_readable_text() {
         let system = json!({
+            "nid": "s1",
+            "fromUserNid": "u",
             "msgType": "TIMGroupTipElem",
             "customMsgType": "SYSTEM_MSG",
             "msgText": "加入群聊",
             "msgTime": "2026-11-03 10:49:06",
             "msgStatus": "SHOW",
+            "msgId": "sys-1",
         });
-        assert!(parse_history_item(&system).is_none());
+        let message = parse_history_item(&system).expect("system");
+        assert_eq!(message.kind, MessageKind::Text);
+        assert_eq!(message.text, "加入群聊");
+
         let revoked = json!({
+            "nid": "r1",
+            "fromUserNid": "u",
             "msgType": "TIMTextElem",
             "customMsgType": "TIM_NORM_MSG",
             "msgText": "hello",
             "msgTime": "2026-11-03 10:49:06",
             "msgStatus": "REVOKE",
+            "msgId": "rev-1",
         });
-        assert!(parse_history_item(&revoked).is_none());
+        let message = parse_history_item(&revoked).expect("revoked");
+        assert_eq!(message.kind, MessageKind::Text);
+        assert_eq!(message.text, "[撤回了一条消息]");
+    }
+
+    #[test]
+    fn maps_file_resource_image_by_extension() {
+        let item = json!({
+            "nid": "n1",
+            "fromUserNid": "u1",
+            "msgType": "TIMCustomElem",
+            "customMsgType": "GROUP_MSG",
+            "msgText": "",
+            "msgTime": "2026-11-14 23:27:14",
+            "msgStatus": "SHOW",
+            "msgId": "img-1",
+            "resources": [{
+                "resourceType": "FileElem",
+                "resourceContent": "{\"url\":\"https://example.com/a.jpg\",\"fileName\":\"img_1.jpg\",\"fileSize\":12}"
+            }]
+        });
+        let message = parse_history_item(&item).expect("image");
+        assert_eq!(message.kind, MessageKind::Image);
+        assert_eq!(message.text, "img_1.jpg");
     }
 
     #[test]

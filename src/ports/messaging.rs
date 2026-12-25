@@ -18,7 +18,7 @@ pub enum ConversationKind {
     Direct,
 }
 
-/// 消息类型；目前学习通只解文本。
+/// 消息类型；前后端约定：`image/file/audio/video/text`，其余为 `other`（须带可读 text）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageKind {
@@ -28,6 +28,46 @@ pub enum MessageKind {
     Audio,
     Video,
     Other,
+}
+
+/// 按文件名后缀猜媒体 kind；认不出返回 `None`。
+pub fn message_kind_from_filename(name: &str) -> Option<MessageKind> {
+    let ext = name
+        .rsplit('.')
+        .next()
+        .filter(|s| !s.is_empty() && s.len() <= 8)?
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "heic" | "heif" | "svg" => {
+            Some(MessageKind::Image)
+        }
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "3gp" => Some(MessageKind::Video),
+        "mp3" | "m4a" | "aac" | "wav" | "amr" | "ogg" | "flac" | "opus" | "wma" => {
+            Some(MessageKind::Audio)
+        }
+        _ => None,
+    }
+}
+
+/// 某 kind 的默认占位文案（text 为空时必须填，避免前端显示「非文本消息」空白）。
+pub fn message_kind_placeholder(kind: MessageKind) -> &'static str {
+    match kind {
+        MessageKind::Text => "",
+        MessageKind::Image => "[图片]",
+        MessageKind::File => "[文件]",
+        MessageKind::Audio => "[语音]",
+        MessageKind::Video => "[视频]",
+        MessageKind::Other => "[非文本消息]",
+    }
+}
+
+/// text 为空时补占位；已有正文则原样返回。
+pub fn ensure_message_text(kind: MessageKind, text: String) -> String {
+    if text.trim().is_empty() {
+        message_kind_placeholder(kind).to_owned()
+    } else {
+        text
+    }
 }
 
 /// 一个会话（群聊或单聊）。

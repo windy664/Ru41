@@ -67,9 +67,12 @@ POST https://cloudapi.polymas.com/chatim/v1/robot/chat/history
 
 只读映射规则（Ru41）：
 
-- 跳过 `SYSTEM_MSG`（“加入群聊”等）与 `REVOKE`；
+- `SYSTEM_MSG` / 群 tip → `kind = text`（正文如「加入群聊」）；
+- `REVOKE` → `kind = text`，正文「[撤回了一条消息]」；
 - `TIMTextElem` → `kind = text`；
-- 有 `resources` → `kind = other`（当前不下载附件）；
+- `resources[]` / TIM 媒体 elem → `image` / `file` / `audio` / `video`（按 `resourceType` 与文件名后缀）；
+  第一阶段不下载附件，`text` 用文件名或 `[图片]` 等占位；
+- 未识别类型 → `kind = other`，`text` 必非空（如 `[表情]` / `[卡片]` / `[非文本消息]`）；
 - 时间按 UTC+8 → Unix 毫秒。
 
 ## 2. 发送 / 撤回 / 成员（腾讯云 IM）

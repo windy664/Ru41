@@ -156,8 +156,10 @@ GET /api/v1/messages/{platform}/conversations/{id}/history?before_id=<next_befor
 - `has_more`：是否还有更旧可拉；
 - `next_before_id`：下一页上翻用的游标；没有更旧时为 `null` / 省略；
 - `timestamp` 是 **Unix 毫秒**；
-- `kind`：`text / image / file / audio / video / other`；学习通目前只解文本，
-  图片/文件等 `kind=other`、`text` 为空；
+- `kind`：`text / image / file / audio / video / other`；
+  图片/文件/语音/视频尽量落到具体 kind；识别不了的用 `other`，但 **`text` 必非空**
+  （如 `[表情]` / `[卡片]` / `[位置]`）。系统提示与撤回也用 `text`
+  （撤回正文为「[撤回了一条消息]」）。第一阶段不返回附件 url；
 - 已撤回的消息不会再出现在历史里；
 - **响应是对象，不是裸数组**——请读 `messages` 字段。
 - UI 建议虚拟列表，只渲染可见区。
@@ -215,7 +217,7 @@ POST /api/v1/messages/{platform}/conversations/{id}/members/remove  { "member_id
 - 群 `id` 是智慧树的 `friendNid`，`native_id` 是课程 id；
 - 同学私聊 `id` 是对方 `friendNid`（如何毅 `PKaQP6z7ra`），`kind = "direct"`，
   `native_id` 为标签（如「学生」）；
-- 历史接口只返回文本/附件类消息，**跳过“加入群聊”等系统提示和已撤回消息**；
+- 历史接口含文本/附件占位/系统提示；已撤回消息保留为 `text="[撤回了一条消息]"`；
 - `timestamp` 按平台墙钟（UTC+8）换算成 Unix 毫秒；
 - 群发消息走 TIM，返回的 `id` 形如 `seq:<序号>`；撤回既接受它，也接受历史里的 `msgId`；
 - 私聊发消息返回 / 历史上翻的 `id` 形如 `c2c:{seq}_{random}_{time}`，撤回用这个完整 id；
