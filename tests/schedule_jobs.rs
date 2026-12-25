@@ -7,14 +7,20 @@ fn load(toml: &str) -> Config {
     Config::load_from(None, cwd.path(), None).unwrap().0
 }
 
-/// 全部附属插件化后内建注册表为空：schedule list 优雅返回空列表、不 panic。
-/// 插件侧的 job 注册由各自 DEF（如 planner 的 todo-remind）在加载 .so 后提供，
-/// 见 plugins/planner 的测试与端到端验证。
+/// 附属已插件化后，内建只剩 `notes`（Vault 同步，见 `src/modules/notes.rs`）。
+/// 空配置下它仍会出现在 schedule list（`enabled=false` + 未就绪 reason），不 panic。
+/// 其余 job 由插件 DEF（如 planner 的 todo-remind）在加载 .so 后提供。
 #[test]
-fn empty_builtin_registry_is_graceful() {
+fn builtin_registry_only_notes_when_empty_config() {
     let jobs = scheduled_jobs(&load(""));
+    let names: Vec<&str> = jobs.iter().map(|j| j.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["notes"],
+        "空配置下内建 job 应仅剩 notes，实际={names:?}"
+    );
     assert!(
-        jobs.is_empty(),
-        "内建模块应已全部插件化，空配置下不应有任何内建 job"
+        !jobs[0].enabled,
+        "空配置下 notes 未就绪，enabled 应为 false"
     );
 }

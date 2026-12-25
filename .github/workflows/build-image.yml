@@ -1,0 +1,86 @@
+name: build-image
+
+# 只构建并推送完整镜像（二进制 + 插件 .so），不跑 check/cli/ffi。
+# 用法：本机卡死或只想出镜像时，在 Actions 里手动 Run workflow；
+# 或：gh workflow run build-image.yml [-f tag_latest=true]
+#
+# 默认只打 :<sha>；勾选 tag_latest 才会同时更新 :latest（跳过 check 闸门，慎用）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_latest:
+        description: "同时打 :latest（跳过 CI 全绿闸门，仅紧急热修）"
+        type: boolean
+        default: false
+      ref:
+        description: "构建的 git ref（空=当前选中的分支）"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: build-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 计算标签
+        id: tags
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          {
+            echo "ghcr.io/windy664/ru41:$sha"
+            if [[ "${{ inputs.tag_latest }}" == "true" ]]; then
+              echo "ghcr.io/windy664/ru41:latest"
+            fi
+          } > /tmp/tags.txt
+          echo "tags<<EOF" >> "$GITHUB_OUTPUT"
+          cat /tmp/tags.txt >> "$GITHUB_OUTPUT"
+          echo "EOF" >> "$GITHUB_OUTPUT"
+          echo "将推送："
+          cat /tmp/tags.txt
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          build-args: RU41_GIT_HASH_OVERRIDE=${{ steps.tags.outputs.sha }}
+          tags: ${{ steps.tags.outputs.tags }}
+          push: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: 摘要
+        run: |
+          {
+            echo "### 镜像已推送"
+            echo ""
+            echo "- sha: \`${{ steps.tags.outputs.sha }}\`"
+            echo "- 拉取: \`docker pull ghcr.io/windy664/ru41:${{ steps.tags.outputs.sha }}\`"
+            if [[ "${{ inputs.tag_latest }}" == "true" ]]; then
+              echo "- 已同时更新 \`:latest\`（跳过了 check 闸门）"
+            else
+              echo "- 未动 \`:latest\`；全绿后由 publish-latest 重打，或本 workflow 勾选 tag_latest"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

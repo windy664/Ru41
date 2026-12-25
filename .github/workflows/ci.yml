@@ -105,9 +105,9 @@ jobs:
       - name: 编译网关薄壳（git 依赖 revision pin 在 Cargo.lock）
         run: cargo +1.99 build --locked --release --bin ru41-gateway --features gateway
 
-  # 构建完整镜像（二进制 + 16 插件）推到 GHCR，服务器只需 docker pull。
-  # 与 check 并行：check 约 2.5 分钟、镜像约 5 分钟，串行要等 8 分钟。
-  # 代价是 check 红了镜像照推——但镜像推了也不会自动部署，部署仍以 CI 全绿为准。
+  # 构建完整镜像（二进制 + 全部插件 .so）推到 GHCR，只打 `:<sha>`。
+  # `:latest` 由 publish-latest.yml 在 CI 全绿后重打——check 红时生产自更新不会吃到坏镜像。
+  # 与 check 并行；盯部署进度时只等本 job 即可，不必等 cli / ffi。
   # PR 不推镜像。
   image:
     # tag 推送只出 CLI 产物，不覆盖生产镜像的 :latest（镜像仍由 main 的 CI 负责）。
@@ -129,7 +129,6 @@ jobs:
           context: .
           build-args: RU41_GIT_HASH_OVERRIDE=${{ github.sha }}
           tags: |
-            ghcr.io/windy664/ru41:latest
             ghcr.io/windy664/ru41:${{ github.sha }}
           push: true
           cache-from: type=gha
