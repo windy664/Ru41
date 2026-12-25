@@ -11,7 +11,8 @@ use crate::{
     app::zhihuishu_chat::ZhihuishuChatService,
     bootstrap::config::Config,
     ports::messaging::{
-        Conversation, ConversationMember, ConversationMessage, MessagePlatform, MessagingBackend,
+        Conversation, ConversationMember, ConversationMessage, HistoryPage, MessagePlatform,
+        MessagingBackend,
     },
 };
 
@@ -74,12 +75,13 @@ impl MessageService {
         conversation_id: &str,
         days: i64,
         limit: usize,
-    ) -> Result<Vec<ConversationMessage>> {
+        before_id: Option<&str>,
+    ) -> Result<HistoryPage> {
         let backend = self.backend(platform)?;
         if !backend.capabilities().history {
             bail!("平台 {platform} 不支持拉取历史");
         }
-        backend.history(conversation_id, days, limit)
+        backend.history(conversation_id, days, limit, before_id)
     }
 
     pub fn send_text(
@@ -163,7 +165,8 @@ impl MessageService {
 mod tests {
     use super::*;
     use crate::ports::messaging::{
-        ConversationKind, ConversationMessage, MessageKind, MessagingCapabilities,
+        ConversationKind, ConversationMessage, HistoryPage, MessageKind, MessagingCapabilities,
+        paginate_messages,
     };
 
     struct Fake;
@@ -197,18 +200,23 @@ mod tests {
             &self,
             conversation_id: &str,
             _days: i64,
-            _limit: usize,
-        ) -> Result<Vec<ConversationMessage>> {
-            Ok(vec![ConversationMessage {
-                platform: "fake".into(),
-                id: "m1".into(),
-                conversation_id: conversation_id.into(),
-                sender_id: "u1".into(),
-                sender_name: None,
-                timestamp: 1,
-                text: "hi".into(),
-                kind: MessageKind::Text,
-            }])
+            limit: usize,
+            before_id: Option<&str>,
+        ) -> Result<HistoryPage> {
+            Ok(paginate_messages(
+                vec![ConversationMessage {
+                    platform: "fake".into(),
+                    id: "m1".into(),
+                    conversation_id: conversation_id.into(),
+                    sender_id: "u1".into(),
+                    sender_name: None,
+                    timestamp: 1,
+                    text: "hi".into(),
+                    kind: MessageKind::Text,
+                }],
+                limit,
+                before_id,
+            ))
         }
         fn send_text(&self, conversation_id: &str, text: &str) -> Result<ConversationMessage> {
             Ok(ConversationMessage {

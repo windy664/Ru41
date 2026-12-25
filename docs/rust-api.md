@@ -111,7 +111,9 @@ let messages = ru41.messages()?;                 // 按配置注册平台（当�
 let platforms = messages.platforms();            // id + 能力声明
 let conversations = messages.list_conversations("chaoxing")?;
 let members = messages.list_members("chaoxing", &conversations[0].id)?;
-let history = messages.history("chaoxing", &conversations[0].id, 7, 100)?;
+let page = messages.history("chaoxing", &conversations[0].id, 90, 50, None)?;
+// page.messages / page.has_more / page.next_before_id
+// 上翻：messages.history(..., Some(page.next_before_id.as_deref().unwrap()))
 let sent = messages.send_text("chaoxing", &conversations[0].id, "你好")?;
 messages.recall("chaoxing", &conversations[0].id, &sent.id)?;
 ```

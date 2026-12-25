@@ -58,13 +58,13 @@ GET /api/v1/messages/platforms
 统一消息接口**没有 SSE/WebSocket 推送**，前端先轮询：
 
 ```text
-每 5–10 秒拉一次 history?days=1&limit=100
-用 message.id（学习通）或 id/seq（智慧树）去重
+每 5–10 秒拉一次 history?days=1&limit=50
+用 message.id 去重，只把比当前最新更新的消息 append 到底部
 ```
 
-- 学习通历史没有 `sender_name`，用 `members` 按 `sender_id == member.id` 补；
+- 学习通：`sender_id` 已对齐成员表 `id`，并尽量带 `sender_name`；没有名字时再用 `members` 补；
 - 智慧树历史/TIM 拉取自带 `sender_name`；
-- 轮询窗口别太大，避免每次拉 500 条。
+- 轮询用窄窗口即可，不要每次大 `days` + 大 `limit` 全量刷新。
 
 ## 2. 会话列表
 
@@ -110,31 +110,57 @@ GET /api/v1/messages/{platform}/conversations/{id}/members
 
 - `id` 是平台成员 id（学习通是环信 uid），将来邀请/移除成员用它。
 
-## 4. 历史消息
+## 4. 历史消息（TG 式按条分页）
+
+**不要一次全量下发。** 打开会话只拿最近一页；上滑再用游标拉更旧；轮询只拉新消息。
 
 ```http
-GET /api/v1/messages/{platform}/conversations/{id}/history?days=7&limit=100
+GET /api/v1/messages/{platform}/conversations/{id}/history?limit=50
+GET /api/v1/messages/{platform}/conversations/{id}/history?before_id=<next_before_id>&limit=50
 ```
+
+| 参数 | 默认 | 范围 | 说明 |
+|------|------|------|------|
+| `limit` | `50` | 1–100 | 本页条数；首屏/上翻建议 30–50 |
+| `before_id` | 无 | 消息 `id` | 只要比这条**更旧**的消息；上翻时传当前最旧一条 / 上一页的 `next_before_id` |
+| `days` | `90` | 1–180 | 上游兜底时间窗，**不是主分页**。首屏可不传；轮询可用 `days=1` |
 
 ```json
-[
-  {
-    "platform": "chaoxing",
-    "id": "1634491135789370552",
-    "conversation_id": "334208454164483",
-    "sender_id": "423706177",
-    "timestamp": 1798124423279,
-    "text": "unified hello",
-    "kind": "text"
-  }
-]
+{
+  "messages": [
+    {
+      "platform": "chaoxing",
+      "id": "1634491135789370552",
+      "conversation_id": "334208454164483",
+      "sender_id": "423706177",
+      "sender_name": "蔡承峰",
+      "timestamp": 1798124423279,
+      "text": "unified hello",
+      "kind": "text"
+    }
+  ],
+  "has_more": true,
+  "next_before_id": "1634491135789370552"
+}
 ```
 
-- `days` 默认 7（1–30），`limit` 默认 100（1–500）；
+### 三种调用
+
+1. **打开会话（首屏）**：`GET .../history?limit=50`（不要传很小的 `days`，课程群容易空）。
+2. **上滑更旧**：`has_more === true` 时带 `before_id=next_before_id`，把新页 `messages` **prepend**。
+3. **轮询新消息**：`GET .../history?days=1&limit=50`，按 `id` 去重后 append。
+
+### 字段说明
+
+- `messages`：**时间升序**（旧 → 新）；
+- `has_more`：是否还有更旧可拉；
+- `next_before_id`：下一页上翻用的游标；没有更旧时为 `null` / 省略；
 - `timestamp` 是 **Unix 毫秒**；
 - `kind`：`text / image / file / audio / video / other`；学习通目前只解文本，
   图片/文件等 `kind=other`、`text` 为空；
-- 已撤回的消息不会再出现在历史里。
+- 已撤回的消息不会再出现在历史里；
+- **响应是对象，不是裸数组**——请读 `messages` 字段。
+- UI 建议虚拟列表，只渲染可见区。
 
 ## 5. 发消息
 

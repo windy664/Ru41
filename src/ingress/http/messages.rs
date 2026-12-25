@@ -15,7 +15,10 @@ use serde::Deserialize;
 use super::{ApiError, ApiState, blocking, blocking_input};
 use crate::{
     app::messages::MessageService,
-    ports::messaging::{Conversation, ConversationMember, ConversationMessage, MessagePlatform},
+    ports::messaging::{
+        Conversation, ConversationMember, ConversationMessage, HISTORY_DEFAULT_LIMIT,
+        HISTORY_MAX_LIMIT, HistoryPage, MessagePlatform,
+    },
 };
 
 fn service(state: &ApiState) -> Result<Arc<MessageService>, ApiError> {
@@ -42,6 +45,9 @@ pub(super) struct HistoryQuery {
     days: Option<i64>,
     #[serde(default)]
     limit: Option<usize>,
+    /// 只要比这条更旧的消息（本页最旧一条的 id）；首屏不传。
+    #[serde(default)]
+    before_id: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -115,12 +121,19 @@ pub(super) async fn history(
     State(state): State<ApiState>,
     Path((platform, id)): Path<(String, String)>,
     Query(query): Query<HistoryQuery>,
-) -> Result<Json<Vec<ConversationMessage>>, ApiError> {
+) -> Result<Json<HistoryPage>, ApiError> {
     let service = platform_service(&state, &platform)?;
     let days = query.days.unwrap_or(90).clamp(1, 180);
-    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    let limit = query
+        .limit
+        .unwrap_or(HISTORY_DEFAULT_LIMIT)
+        .clamp(1, HISTORY_MAX_LIMIT);
+    let before_id = query.before_id;
     Ok(Json(
-        blocking(move || service.history(&platform, &id, days, limit)).await?,
+        blocking(move || {
+            service.history(&platform, &id, days, limit, before_id.as_deref())
+        })
+        .await?,
     ))
 }
 

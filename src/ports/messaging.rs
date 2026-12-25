@@ -81,6 +81,61 @@ pub struct ConversationMessage {
     pub kind: MessageKind,
 }
 
+/// 历史分页（TG 式：按条数 + `before_id` 游标，不一次全量下发）。
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct HistoryPage {
+    /// 时间升序（旧 → 新）。
+    pub messages: Vec<ConversationMessage>,
+    /// 是否还有更旧的消息可拉。
+    pub has_more: bool,
+    /// 下一页上翻应传的 `before_id`（本页最旧一条）；没有更旧时为 `null`。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_before_id: Option<String>,
+}
+
+/// 历史拉取默认 / 上限（与 HTTP 层一致，贴近 TG/TIM 单页量级）。
+pub const HISTORY_DEFAULT_LIMIT: usize = 50;
+pub const HISTORY_MAX_LIMIT: usize = 100;
+/// 后端为分页准备的候选池上限（再在内存里按 `before_id` 切片）。
+pub const HISTORY_POOL_CAP: usize = 500;
+
+/// 把已按时间升序（或未排序）的候选消息切成一页。
+///
+/// - 无 `before_id`：取最新 `limit` 条；
+/// - 有 `before_id`：取该 id **之前**（更旧）的最新 `limit` 条；
+/// - 锚点不在池里：返回空页（`has_more=false`）。
+pub fn paginate_messages(
+    mut pool: Vec<ConversationMessage>,
+    limit: usize,
+    before_id: Option<&str>,
+) -> HistoryPage {
+    let limit = limit.max(1);
+    pool.sort_by(|a, b| a.timestamp.cmp(&b.timestamp).then_with(|| a.id.cmp(&b.id)));
+    if let Some(before) = before_id.map(str::trim).filter(|id| !id.is_empty()) {
+        match pool.iter().position(|message| message.id == before) {
+            Some(pos) => pool.truncate(pos),
+            None => {
+                return HistoryPage {
+                    messages: Vec::new(),
+                    has_more: false,
+                    next_before_id: None,
+                };
+            }
+        }
+    }
+    let has_more = pool.len() > limit;
+    if pool.len() > limit {
+        let skip = pool.len() - limit;
+        pool.drain(..skip);
+    }
+    let next_before_id = pool.first().map(|message| message.id.clone());
+    HistoryPage {
+        messages: pool,
+        has_more,
+        next_before_id,
+    }
+}
+
 /// 后端能力；前端据此决定显示哪些按钮。
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MessagingCapabilities {
@@ -143,7 +198,8 @@ pub trait MessagingBackend: Send + Sync {
         conversation_id: &str,
         days: i64,
         limit: usize,
-    ) -> Result<Vec<ConversationMessage>>;
+        before_id: Option<&str>,
+    ) -> Result<HistoryPage>;
 
     fn send_text(&self, conversation_id: &str, text: &str) -> Result<ConversationMessage>;
 
@@ -176,5 +232,63 @@ pub trait MessagingBackend: Send + Sync {
             name: self.display_name().to_owned(),
             capabilities: self.capabilities(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn msg(id: &str, ts: i64) -> ConversationMessage {
+        ConversationMessage {
+            platform: "t".into(),
+            id: id.into(),
+            conversation_id: "c".into(),
+            sender_id: "u".into(),
+            sender_name: None,
+            timestamp: ts,
+            text: id.into(),
+            kind: MessageKind::Text,
+        }
+    }
+
+    #[test]
+    fn paginate_takes_newest_page_first() {
+        let page = paginate_messages(vec![msg("a", 1), msg("b", 2), msg("c", 3)], 2, None);
+        assert_eq!(
+            page.messages
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["b", "c"]
+        );
+        assert!(page.has_more);
+        assert_eq!(page.next_before_id.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn paginate_before_id_loads_older() {
+        let page = paginate_messages(
+            vec![msg("a", 1), msg("b", 2), msg("c", 3)],
+            2,
+            Some("b"),
+        );
+        assert_eq!(
+            page.messages
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a"]
+        );
+        assert!(!page.has_more);
+        assert_eq!(page.next_before_id.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn paginate_unknown_before_id_is_empty() {
+        let page = paginate_messages(vec![msg("a", 1)], 10, Some("missing"));
+        assert!(page.messages.is_empty());
+        assert!(!page.has_more);
+        assert!(page.next_before_id.is_none());
     }
 }

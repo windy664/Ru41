@@ -106,8 +106,9 @@ Rust 实现：`src/adapters/zhihuishu_tim.rs`（登录、CRC32 校验、a2/tinyi
 - **内存短缓存（2026-12-25）**：群列表 30s、通讯录 5min、UserSig 25min、历史 8s、
   成员 30s；课程 relation 请求并行。发送/撤回/加撤成员会失效对应缓存。
   之前每次进页签都会对每门课串行打上游（约 2s+）。
-- **历史窗口**：`days` 默认 90、最大 180（HTTP/服务层）。课程群若只有更早的作业讨论，
-  `days=7` 会得到空列表——上游其实有消息，只是被窗口滤掉；系统提示（加入群聊）也会被跳过。
+- **历史分页（TG 式）**：`limit` 默认 50、最大 100；用 `before_id` 上翻更旧一页。
+  响应是 `{messages, has_more, next_before_id}`，不是裸数组。`days` 默认 90、最大 180，
+  只作上游兜底时间窗——课程群若只有更早的作业讨论，`days=7` 会空；系统提示也会被跳过。
 - **自建 `@TGS#` 群**：不在智慧树关系列表；`conversations` 会从 TIM
   `recentcontact.page_get` 把 `@TGS#...` 孤儿群合并进来。
 
@@ -115,7 +116,9 @@ Rust 实现：`src/adapters/zhihuishu_tim.rs`（登录、CRC32 校验、a2/tinyi
 curl -H "Authorization: Bearer $RU41_API_TOKEN" \
   "http://127.0.0.1:4141/api/v1/messages/zhihuishu/conversations"
 curl -H "Authorization: Bearer $RU41_API_TOKEN" \
-  "http://127.0.0.1:4141/api/v1/messages/zhihuishu/conversations/<friendNid>/history?days=30&limit=100"
+  "http://127.0.0.1:4141/api/v1/messages/zhihuishu/conversations/<friendNid>/history?limit=50"
+curl -H "Authorization: Bearer $RU41_API_TOKEN" \
+  "http://127.0.0.1:4141/api/v1/messages/zhihuishu/conversations/<friendNid>/history?before_id=<next_before_id>&limit=50"
 ```
 
 ## 4. 建群实验（2026-12-25）

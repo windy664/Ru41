@@ -12,8 +12,8 @@ use ru41::{
     ports::{
         agent::BackendRegistry,
         messaging::{
-            Conversation, ConversationKind, ConversationMember, ConversationMessage, MessageKind,
-            MessagingBackend, MessagingCapabilities,
+            Conversation, ConversationKind, ConversationMember, ConversationMessage, HistoryPage,
+            MessageKind, MessagingBackend, MessagingCapabilities, paginate_messages,
         },
         storage::TaskStore,
     },
@@ -64,18 +64,35 @@ impl MessagingBackend for Fake {
         &self,
         conversation_id: &str,
         _days: i64,
-        _limit: usize,
-    ) -> Result<Vec<ConversationMessage>> {
-        Ok(vec![ConversationMessage {
-            platform: "fake".into(),
-            id: "m1".into(),
-            conversation_id: conversation_id.into(),
-            sender_id: "u1".into(),
-            sender_name: None,
-            timestamp: 1,
-            text: "hi".into(),
-            kind: MessageKind::Text,
-        }])
+        limit: usize,
+        before_id: Option<&str>,
+    ) -> Result<HistoryPage> {
+        Ok(paginate_messages(
+            vec![
+                ConversationMessage {
+                    platform: "fake".into(),
+                    id: "m0".into(),
+                    conversation_id: conversation_id.into(),
+                    sender_id: "u1".into(),
+                    sender_name: None,
+                    timestamp: 1,
+                    text: "older".into(),
+                    kind: MessageKind::Text,
+                },
+                ConversationMessage {
+                    platform: "fake".into(),
+                    id: "m1".into(),
+                    conversation_id: conversation_id.into(),
+                    sender_id: "u1".into(),
+                    sender_name: None,
+                    timestamp: 2,
+                    text: "hi".into(),
+                    kind: MessageKind::Text,
+                },
+            ],
+            limit,
+            before_id,
+        ))
     }
 
     fn send_text(&self, conversation_id: &str, text: &str) -> Result<ConversationMessage> {
@@ -201,7 +218,20 @@ async fn history_and_members_route_through_service() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("\"messages\""));
     assert!(body.contains("\"id\":\"m1\""));
+    assert!(body.contains("\"has_more\""));
+
+    let (status, body) = request(
+        &app,
+        "GET",
+        "/api/v1/messages/fake/conversations/c1/history?before_id=m1&limit=10",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("\"id\":\"m0\""));
+    assert!(body.contains("\"has_more\":false"));
 
     let (status, body) = request(
         &app,

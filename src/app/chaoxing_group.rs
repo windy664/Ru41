@@ -13,8 +13,8 @@ use crate::{
     },
     bootstrap::config::Config,
     ports::messaging::{
-        Conversation, ConversationKind, ConversationMember, ConversationMessage, MessageKind,
-        MessagingBackend, MessagingCapabilities,
+        Conversation, ConversationKind, ConversationMember, ConversationMessage, HISTORY_POOL_CAP,
+        HistoryPage, MessageKind, MessagingBackend, MessagingCapabilities, paginate_messages,
     },
 };
 
@@ -177,19 +177,20 @@ impl MessagingBackend for ChaoxingGroupService {
         conversation_id: &str,
         days: i64,
         limit: usize,
-    ) -> Result<Vec<ConversationMessage>> {
+        before_id: Option<&str>,
+    ) -> Result<HistoryPage> {
         let em_group_id = self.em_group_id(conversation_id)?;
         let names = self.sender_names(conversation_id).unwrap_or_default();
-        Ok(
-            ChaoxingGroupService::history(self, &em_group_id, days, limit)?
-                .into_iter()
-                .map(|msg| {
-                    let mut message = message_from_group(&em_group_id, msg);
-                    message.sender_name = names.get(&message.sender_id).cloned();
-                    message
-                })
-                .collect(),
-        )
+        // 先拉 days 窗口内的候选池，再按 before_id / limit 切片（TG 式分页）。
+        let pool = ChaoxingGroupService::history(self, &em_group_id, days, HISTORY_POOL_CAP)?
+            .into_iter()
+            .map(|msg| {
+                let mut message = message_from_group(&em_group_id, msg);
+                message.sender_name = names.get(&message.sender_id).cloned();
+                message
+            })
+            .collect();
+        Ok(paginate_messages(pool, limit, before_id))
     }
 
     fn send_text(&self, conversation_id: &str, text: &str) -> Result<ConversationMessage> {

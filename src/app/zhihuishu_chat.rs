@@ -16,8 +16,8 @@ use crate::{
     },
     bootstrap::config::Config,
     ports::messaging::{
-        Conversation, ConversationKind, ConversationMember, ConversationMessage, MessagingBackend,
-        MessagingCapabilities,
+        Conversation, ConversationKind, ConversationMember, ConversationMessage, HISTORY_POOL_CAP,
+        HistoryPage, MessagingBackend, MessagingCapabilities, paginate_messages,
     },
 };
 
@@ -35,7 +35,7 @@ struct ZhihuishuSection {
 pub struct ZhihuishuChatService {
     client: ZhihuishuChatClient,
     members_cache: Mutex<HashMap<String, (Instant, Vec<ConversationMember>)>>,
-    /// 覆盖 REST + TIM 两条历史路径；key = `{id}|{days}|{limit}`。
+    /// 覆盖 REST + TIM 两条历史路径；key = `{id}|{days}`（整池缓存，再按 limit/before_id 切片）。
     history_cache: Mutex<HashMap<String, (Instant, Vec<ConversationMessage>)>>,
 }
 
@@ -103,15 +103,14 @@ impl ZhihuishuChatService {
             .collect())
     }
 
-    fn fetch_history(
+    fn fetch_history_pool(
         &self,
         conversation_id: &str,
         days: i64,
-        limit: usize,
     ) -> Result<Vec<ConversationMessage>> {
         // TIM 自动生成的群（@TGS#...）不在智慧树 REST 历史里，改用 TIM 漫游。
         if conversation_id.starts_with("@TGS#") {
-            if let Ok(messages) = self.client.history(conversation_id, days, limit)
+            if let Ok(messages) = self.client.history(conversation_id, days, HISTORY_POOL_CAP)
                 && !messages.is_empty()
             {
                 return Ok(messages
@@ -133,7 +132,9 @@ impl ZhihuishuChatService {
             let group = conversation_id.to_owned();
             let messages = block_on(async move {
                 let mut connection = TimConnection::connect(&user, &sig).await?;
-                connection.group_messages(&group, limit).await
+                connection
+                    .group_messages_pool(&group, HISTORY_POOL_CAP)
+                    .await
             })?;
             return Ok(messages
                 .into_iter()
@@ -157,7 +158,7 @@ impl ZhihuishuChatService {
         }
         Ok(self
             .client
-            .history(conversation_id, days, limit)?
+            .history(conversation_id, days, HISTORY_POOL_CAP)?
             .into_iter()
             .map(|message| ConversationMessage {
                 platform: "zhihuishu".to_owned(),
@@ -297,31 +298,34 @@ impl MessagingBackend for ZhihuishuChatService {
         conversation_id: &str,
         days: i64,
         limit: usize,
-    ) -> Result<Vec<ConversationMessage>> {
+        before_id: Option<&str>,
+    ) -> Result<HistoryPage> {
         // 课程群常常几天没人说话；30 天窗口会把十一二月的作业讨论全滤掉。
         let days = days.clamp(1, 180);
-        let limit = limit.clamp(1, 500);
-        let cache_key = format!("{conversation_id}|{days}|{limit}");
-        {
+        let cache_key = format!("{conversation_id}|{days}");
+        let pool = {
             let guard = self
                 .history_cache
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some((at, messages)) = guard.get(&cache_key)
-                && at.elapsed() < HISTORY_TTL
-            {
-                return Ok(messages.clone());
+            guard
+                .get(&cache_key)
+                .filter(|(at, _)| at.elapsed() < HISTORY_TTL)
+                .map(|(_, messages)| messages.clone())
+        };
+        let pool = match pool {
+            Some(messages) => messages,
+            None => {
+                let messages = self.fetch_history_pool(conversation_id, days)?;
+                let mut guard = self
+                    .history_cache
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.insert(cache_key, (Instant::now(), messages.clone()));
+                messages
             }
-        }
-        let messages = self.fetch_history(conversation_id, days, limit)?;
-        {
-            let mut guard = self
-                .history_cache
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.insert(cache_key, (Instant::now(), messages.clone()));
-        }
-        Ok(messages)
+        };
+        Ok(paginate_messages(pool, limit, before_id))
     }
 
     fn create_conversation(&self, name: &str) -> Result<Conversation> {

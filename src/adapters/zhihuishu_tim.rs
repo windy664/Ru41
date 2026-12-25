@@ -612,7 +612,18 @@ impl TimConnection {
         group_id: &str,
         limit: usize,
     ) -> Result<Vec<TimMessage>> {
+        self.group_messages_pool(group_id, limit).await
+    }
+
+    /// 为分页准备候选池：从最新往旧多拉几页，直到凑满 `limit` 或没有更旧消息。
+    /// TIM 单次最多约 100 条，所以大池会循环 `ReqMsgSeq`。
+    pub async fn group_messages_pool(
+        &mut self,
+        group_id: &str,
+        limit: usize,
+    ) -> Result<Vec<TimMessage>> {
         ensure!(!group_id.trim().is_empty(), "群 id 不能为空");
+        let limit = limit.max(1);
         let info = self.self_group_info(group_id).await?;
         let group = info
             .get("GroupInfo")
@@ -620,73 +631,59 @@ impl TimConnection {
             .and_then(|v| v.first())
             .cloned()
             .unwrap_or(Value::Null);
-        let next_seq = intish(&group, &["NextMsgSeq", "nextMsgSeq"])
+        let mut req_seq = intish(&group, &["NextMsgSeq", "nextMsgSeq"])
             .or_else(|| intish(&group, &["MsgSeq", "msgSeq"]).map(|seq| seq + 1))
             .unwrap_or(1);
-        let body = self
-            .request(
-                GROUP_MSG_GET,
-                json!({
-                    "WithRecalledMsg": 0,
-                    "GroupId": group_id,
-                    "ReqMsgNumber": limit.clamp(1, 100),
-                    "ReqMsgSeq": next_seq
-                }),
-            )
-            .await?;
-        let list = body
-            .get("RspMsgList")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let mut out = Vec::new();
-        for item in list {
-            let Some(element) = item
-                .get("MsgBody")
+        let mut out: Vec<TimMessage> = Vec::new();
+        let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        while out.len() < limit && req_seq > 0 {
+            let batch_n = (limit - out.len()).clamp(1, 100);
+            let body = self
+                .request(
+                    GROUP_MSG_GET,
+                    json!({
+                        "WithRecalledMsg": 0,
+                        "GroupId": group_id,
+                        "ReqMsgNumber": batch_n,
+                        "ReqMsgSeq": req_seq
+                    }),
+                )
+                .await?;
+            let list = body
+                .get("RspMsgList")
                 .and_then(Value::as_array)
-                .and_then(|v| v.first())
-            else {
-                continue;
-            };
-            let msg_type = element
-                .get("MsgType")
-                .and_then(Value::as_str)
+                .cloned()
                 .unwrap_or_default();
-            let text = element
-                .pointer("/MsgContent/Text")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            if msg_type != "TIMTextElem" && text.is_empty() {
-                continue;
+            if list.is_empty() {
+                break;
             }
-            let group_info = item.get("GroupInfo").cloned().unwrap_or(Value::Null);
-            let sender_id = item
-                .get("From_Account")
-                .and_then(Value::as_str)
-                .or_else(|| group_info.get("From_Account").and_then(Value::as_str))
-                .unwrap_or_default()
-                .to_owned();
-            let sender_name = group_info
-                .get("From_AccountNick")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            let timestamp = intish(&item, &["MsgTimeStamp", "MsgTime", "MsgClientTime"])
-                .map(|seconds| seconds * 1000)
-                .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
-            out.push(TimMessage {
-                sequence: intish(&item, &["MsgSeq", "MsgSequence", "sequence"]).map(|v| v as u64),
-                sender_id,
-                sender_name,
-                timestamp,
-                text,
-                kind: if msg_type == "TIMTextElem" {
-                    MessageKind::Text
-                } else {
-                    MessageKind::Other
-                },
-            });
+            let mut oldest_seq: Option<u64> = None;
+            let mut added = 0usize;
+            for item in list {
+                let Some(message) = parse_tim_group_message(&item) else {
+                    continue;
+                };
+                if let Some(seq) = message.sequence {
+                    if !seen.insert(seq) {
+                        continue;
+                    }
+                    oldest_seq = Some(oldest_seq.map_or(seq, |cur| cur.min(seq)));
+                }
+                out.push(message);
+                added += 1;
+            }
+            if added == 0 {
+                break;
+            }
+            let Some(oldest) = oldest_seq else {
+                break;
+            };
+            // 下一页：只要严格更旧的 seq。
+            let next = oldest.saturating_sub(1) as i64;
+            if next <= 0 || next >= req_seq {
+                break;
+            }
+            req_seq = next;
         }
         out.sort_by_key(|message| message.timestamp);
         if out.len() > limit {
@@ -801,6 +798,52 @@ fn stringish(body: &Value, keys: &[&str]) -> String {
         }
     }
     String::new()
+}
+
+fn parse_tim_group_message(item: &Value) -> Option<TimMessage> {
+    let element = item
+        .get("MsgBody")
+        .and_then(Value::as_array)
+        .and_then(|v| v.first())?;
+    let msg_type = element
+        .get("MsgType")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let text = element
+        .pointer("/MsgContent/Text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    if msg_type != "TIMTextElem" && text.is_empty() {
+        return None;
+    }
+    let group_info = item.get("GroupInfo").cloned().unwrap_or(Value::Null);
+    let sender_id = item
+        .get("From_Account")
+        .and_then(Value::as_str)
+        .or_else(|| group_info.get("From_Account").and_then(Value::as_str))
+        .unwrap_or_default()
+        .to_owned();
+    let sender_name = group_info
+        .get("From_AccountNick")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let timestamp = intish(item, &["MsgTimeStamp", "MsgTime", "MsgClientTime"])
+        .map(|seconds| seconds * 1000)
+        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+    Some(TimMessage {
+        sequence: intish(item, &["MsgSeq", "MsgSequence", "sequence"]).map(|v| v as u64),
+        sender_id,
+        sender_name,
+        timestamp,
+        text,
+        kind: if msg_type == "TIMTextElem" {
+            MessageKind::Text
+        } else {
+            MessageKind::Other
+        },
+    })
 }
 
 fn intish(body: &Value, keys: &[&str]) -> Option<i64> {

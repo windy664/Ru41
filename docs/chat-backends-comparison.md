@@ -36,7 +36,7 @@
 
 | 能力 | 学习通 | 智慧树 |
 |---|---|---|
-| 群历史 | ✅ Easemob 漫游，按 `days` 取 | ✅ 智慧树 REST，按 `days` + `limit` |
+| 群历史 | ✅ Easemob 漫游；统一接口 TG 式 `limit`+`before_id` 分页 | ✅ REST/TIM；同上，响应 `{messages,has_more,next_before_id}` |
 | `@TGS#` 群历史 | — | ✅ 自动回退 TIM `group_msg_get` |
 | 发送者姓名 | ✅ `sender_id`=成员 uid，并尽量带 `sender_name` | ✅ 历史/TIM 都带 `sender_name` |
 | 消息类型 | ⚠️ 只解析文本，图片/文件为空 | ⚠️ 文本 + 附件占位（`other`），不下载 |

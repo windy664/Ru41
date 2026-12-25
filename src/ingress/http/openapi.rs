@@ -67,6 +67,7 @@ pub(super) fn openapi_spec() -> Value {
                 "Conversation": component_schema::<crate::ports::messaging::Conversation>(),
                 "ConversationMember": component_schema::<crate::ports::messaging::ConversationMember>(),
                 "ConversationMessage": component_schema::<crate::ports::messaging::ConversationMessage>(),
+                "HistoryPage": component_schema::<crate::ports::messaging::HistoryPage>(),
                 "CreateConversationRequest": component_schema::<super::messages::CreateConversation>(),
                 "RenameConversationRequest": component_schema::<super::messages::RenameConversation>(),
                 "MessageAddMembersRequest": component_schema::<super::messages::AddMembers>(),
@@ -255,12 +256,13 @@ pub(super) fn openapi_spec() -> Value {
                     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
                     "responses": {"200": {"description": "成员列表", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/ConversationMember"}}}}}, "404": {"description": "未知平台"}}}},
             "/messages/{platform}/conversations/{id}/history": {
-                "get": {"summary": "会话历史消息", "parameters": [
+                "get": {"summary": "会话历史消息（TG 式分页）", "parameters": [
                     {"name": "platform", "in": "path", "required": true, "schema": {"type": "string"}},
                     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
                     {"name": "days", "in": "query", "schema": {"type": "integer", "default": 90, "minimum": 1, "maximum": 180}},
-                    {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500}}],
-                    "responses": {"200": {"description": "消息列表（时间升序）", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/ConversationMessage"}}}}}, "400": {"description": "不支持或失败"}, "404": {"description": "未知平台"}}}},
+                    {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 50, "minimum": 1, "maximum": 100}},
+                    {"name": "before_id", "in": "query", "schema": {"type": "string"}, "description": "只要比这条更旧的消息；上翻时传上一页的 next_before_id"}],
+                    "responses": {"200": {"description": "分页历史（messages 时间升序）", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/HistoryPage"}}}}, "400": {"description": "不支持或失败"}, "404": {"description": "未知平台"}}}},
             "/messages/{platform}/conversations/{id}/messages": {
                 "post": {"summary": "发送文本消息", "parameters": [
                     {"name": "platform", "in": "path", "required": true, "schema": {"type": "string"}},
