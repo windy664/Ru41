@@ -35,6 +35,18 @@ pub struct ZhihuishuGroup {
     pub unread: i64,
 }
 
+/// 一条通讯录联系人（智慧树 v2 好友列表，含**真实姓名**）。
+#[derive(Clone, Debug)]
+pub struct ZhihuishuContact {
+    pub id: String,
+    pub name: String,
+    pub avatar: Option<String>,
+    pub tag: Option<String>,
+    pub source: Option<String>,
+    pub course_names: Option<String>,
+    pub unread: i64,
+}
+
 /// 一条群历史消息（只读）。
 #[derive(Clone, Debug)]
 pub struct ZhihuishuMessage {
@@ -102,6 +114,88 @@ impl ZhihuishuChatClient {
             school_id: cfg.school_id,
             user_nid: cfg.user_nid,
         }))
+    }
+
+    /// 通讯录（v2 好友列表）；`friendNickName` 是平台真实姓名，
+    /// 与 TIM 资料里的昵称（可能是微信名）不同。
+    pub fn contacts(&self) -> Result<Vec<ZhihuishuContact>> {
+        let mut out = Vec::new();
+        let mut page = 1i64;
+        loop {
+            let value = self.post_json(
+                "/chatim-user/v2/query/friend/list",
+                &json!({
+                    "userNid": self.user_nid,
+                    "terminalType": "PC",
+                    "roleTypeForPC": "PC_STUDENT",
+                    "pageNo": page,
+                    "pageSize": 50,
+                    "excludeFriendNids": []
+                }),
+            )?;
+            let data = value.get("data").cloned().unwrap_or(Value::Null);
+            let list = data
+                .get("list")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if list.is_empty() {
+                break;
+            }
+            for item in list {
+                let Some(id) = item.get("friendNid").and_then(Value::as_str) else {
+                    continue;
+                };
+                let name = item
+                    .get("friendNickName")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(id)
+                    .to_owned();
+                let avatar = item
+                    .get("friendAvatar")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let course_names = item.get("courseNames").and_then(|v| {
+                    v.as_str().map(str::to_owned).or_else(|| {
+                        v.as_array().map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join("、")
+                        })
+                    })
+                });
+                out.push(ZhihuishuContact {
+                    id: id.to_owned(),
+                    name,
+                    avatar,
+                    tag: item
+                        .get("friendUserTagDesc")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    source: item
+                        .get("friendSource")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    course_names,
+                    unread: item
+                        .get("unreadMsgNumber")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0),
+                });
+            }
+            let total_page = data
+                .get("totalPage")
+                .and_then(Value::as_i64)
+                .unwrap_or(page);
+            if page >= total_page {
+                break;
+            }
+            page += 1;
+        }
+        Ok(out)
     }
 
     /// 当前登录用户 id（TIM identifier）。

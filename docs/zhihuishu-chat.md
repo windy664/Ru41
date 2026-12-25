@@ -130,10 +130,15 @@ curl -H "Authorization: Bearer $RU41_API_TOKEN" \
 - `getFriendList` → 空（智慧树没有把同学做成 TIM 好友）；
 - `getConversationList` → 12 个会话：课程群 6 个 + AI 助手单聊若干
   （“小德”“安安”“职引”等）；**没有真人学生单聊**；
-- 同学名单只能从**群成员**拿：`get_group_member_info` + `profile.portrait_get_all`
-  （已接入统一接口的 `members`）；
+- 同学名单从**群成员**拿：`get_group_member_info` + `profile.portrait_get_all`；
+- **真实姓名来源**：`POST /chatim-user/v2/query/friend/list`
+  body `{"userNid":"<自己>","terminalType":"PC","roleTypeForPC":"PC_STUDENT","pageNo":1,"pageSize":50,"excludeFriendNids":[]}`
+  → `data.list[].friendNid / friendNickName / friendUserTagDesc / friendAvatar / courseNames`；
+  官方前端的通讯录就是这条（何毅的 `friendNickName` 是“何毅”，不是 TIM 昵称“在何之洲”）；
+- Ru41 的 `members` 现在会先取通讯录，把 TIM 昵称替换成平台真名（取不到才回退昵称）；
 - 对真人学生直接 `getMessageList({conversationID: "C2C<uid>"})` 返回 0 条；
-  说明双方没有已存在的单聊。要“开一个单聊”只能发第一条消息——**不发**。
+  说明双方没有已存在的单聊。要“开一个单聊”只能发第一条消息——**不发**；
+- 通讯录里 `appType = USER_SINGLE_CHAT`，点开就是空单聊；只读能进，发消息才算建立会话。
 
 结论：
 

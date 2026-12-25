@@ -5,6 +5,7 @@
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::{
@@ -114,15 +115,29 @@ impl MessagingBackend for ZhihuishuChatService {
             let mut connection = TimConnection::connect(&user, &sig).await?;
             connection.group_members(&group).await
         })?;
+        // TIM 资料的 nick 可能是微信名；通讯录 v2 的 friendNickName 才是平台真名。
+        let contacts = self.client.contacts().unwrap_or_default();
+        let by_id: HashMap<&str, &crate::adapters::zhihuishu::ZhihuishuContact> = contacts
+            .iter()
+            .map(|contact| (contact.id.as_str(), contact))
+            .collect();
         Ok(members
             .into_iter()
-            .map(|member| ConversationMember {
-                platform: "zhihuishu".to_owned(),
-                id: member.id,
-                native_id: None,
-                name: member.name,
-                avatar: member.avatar,
-                role: member.role,
+            .map(|member| {
+                let contact = by_id.get(member.id.as_str());
+                ConversationMember {
+                    platform: "zhihuishu".to_owned(),
+                    id: member.id.clone(),
+                    native_id: None,
+                    name: contact
+                        .map(|contact| contact.name.clone())
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or(member.name),
+                    avatar: contact
+                        .and_then(|contact| contact.avatar.clone())
+                        .or(member.avatar),
+                    role: member.role,
+                }
             })
             .collect())
     }
