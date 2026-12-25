@@ -1,4 +1,5 @@
 mod affairs;
+mod avatar;
 mod calendar;
 mod calendar_cloud;
 mod chaoxing_groups;
@@ -55,6 +56,8 @@ pub struct ApiState {
     pub messages: Option<Arc<MessageService>>,
     /// 内嵌课程 AI 网关代理；未启用时为 None。
     pub gateway: Option<Arc<gateway::GatewayProxy>>,
+    /// 学习通头像代理缓存。
+    pub avatar_cache: Arc<avatar::AvatarCache>,
     /// SQLite 路径：`/status` 用它判断是否有 worker 持有租约。
     pub db_path: Option<std::path::PathBuf>,
     /// 按任务的运行事件流；None 时 `/tasks/{id}/stream` 返回 503。
@@ -94,6 +97,7 @@ impl ApiState {
             chaoxing_groups: None,
             messages: None,
             gateway: None,
+            avatar_cache: Arc::new(avatar::AvatarCache::new()),
             db_path: None,
             run_events: None,
             affairs: None,
@@ -244,6 +248,7 @@ pub fn router(state: ApiState) -> Router {
             "/api/v1/chaoxing/groups/{id}/members/remove",
             post(chaoxing_groups::remove_member),
         )
+        .route("/api/v1/messages/avatar", get(avatar::proxy))
         .route("/v1", any(gateway::proxy))
         .route("/v1/{*path}", any(gateway::proxy))
         .route("/api/v1/messages/platforms", get(messages::platforms))

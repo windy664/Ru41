@@ -241,6 +241,10 @@ pub(super) fn openapi_spec() -> Value {
                 "post": {"summary": "移除成员（未做生产测试）", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
                     "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RemoveMemberRequest"}}}},
                     "responses": {"200": {"description": "已移除"}, "400": {"description": "移除失败"}, "503": {"description": "未配置学习通凭证"}}}},
+            "/messages/avatar": {
+                "get": {"summary": "学习通头像代理（必须带 Referer 的 CDN）", "parameters": [
+                    {"name": "url", "in": "query", "required": true, "schema": {"type": "string", "description": "原始头像 URL（urlencoded）"}}],
+                    "responses": {"200": {"description": "图片字节", "content": {"image/jpeg": {}}}, "400": {"description": "URL 非法或域名不在白名单"}, "502": {"description": "上游失败"}}}},
             "/messages/platforms": {
                 "get": {"summary": "统一消息平台列表与能力",
                     "responses": {"200": {"description": "平台列表", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/MessagePlatform"}}}}}}}},

@@ -164,6 +164,36 @@ GET /api/v1/messages/{platform}/conversations/{id}/history?before_id=<next_befor
 - **响应是对象，不是裸数组**——请读 `messages` 字段。
 - UI 建议虚拟列表，只渲染可见区。
 
+
+## 4.5 头像代理（学习通 CDN 需要 Referer）
+
+学习通头像直连会 302 到 `p.cldisk.com`，不带 Referer 时 403；Flutter
+`Image.network` 默认不带，所以头像会变占位。前端统一走 Ru41 代理：
+
+```http
+GET /api/v1/messages/avatar?url=<encodeURIComponent(原始 avatar)>
+Authorization: Bearer <RU41_API_TOKEN>
+```
+
+Flutter：
+
+```dart
+final src = Uri.encodeComponent(member.avatar!);
+Image.network(
+  '$base/api/v1/messages/avatar?url=$src',
+  headers: {'Authorization': 'Bearer $token'},
+  errorBuilder: (_, __, ___) => const Icon(Icons.person),
+)
+```
+
+- 只代理白名单图床：`photo.chaoxing.com`、`p.cldisk.com`、
+  `p.ananas.chaoxing.com`、`im.chaoxing.com`，重定向逐跳校验（防 SSRF）；
+- 服务端带 `Referer: https://photo.chaoxing.com/` 和浏览器 UA，跟随 302；
+- 返回图片字节 + 原始 `Content-Type`，带 `Cache-Control: public, max-age=86400`；
+- 服务端还有 24 小时内存缓存（最多 128 条），不会每次都打 CDN；
+- 失败返回 400/502，前端用 `errorBuilder` 占位即可；
+- 智慧树头像可以直接用原 URL，也可以走同一个代理（域名不在白名单会 400）。
+
 ## 5. 发消息
 
 ```http
