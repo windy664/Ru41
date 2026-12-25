@@ -268,11 +268,7 @@ mod tests {
 
     #[test]
     fn paginate_before_id_loads_older() {
-        let page = paginate_messages(
-            vec![msg("a", 1), msg("b", 2), msg("c", 3)],
-            2,
-            Some("b"),
-        );
+        let page = paginate_messages(vec![msg("a", 1), msg("b", 2), msg("c", 3)], 2, Some("b"));
         assert_eq!(
             page.messages
                 .iter()

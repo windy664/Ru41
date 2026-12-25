@@ -542,11 +542,7 @@ impl MessagingBackend for ZhihuishuChatService {
                 .map(|sequence| format!("seq:{sequence}"))
                 .unwrap_or_else(|| format!("tim:{}", chrono::Utc::now().timestamp_millis()))
         };
-        let sender_name = if direct {
-            Some("我".to_owned())
-        } else {
-            None
-        };
+        let sender_name = if direct { Some("我".to_owned()) } else { None };
         Ok(ConversationMessage {
             platform: "zhihuishu".to_owned(),
             id,

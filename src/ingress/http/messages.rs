@@ -130,10 +130,8 @@ pub(super) async fn history(
         .clamp(1, HISTORY_MAX_LIMIT);
     let before_id = query.before_id;
     Ok(Json(
-        blocking(move || {
-            service.history(&platform, &id, days, limit, before_id.as_deref())
-        })
-        .await?,
+        blocking(move || service.history(&platform, &id, days, limit, before_id.as_deref()))
+            .await?,
     ))
 }
 
