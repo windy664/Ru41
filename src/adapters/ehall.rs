@@ -198,11 +198,14 @@ impl EhallClient {
         } else {
             return Ok(None);
         };
-        let tgt = self
-            .cas
-            .load_session()
-            .cas_tgt
-            .context("ehall 没有可用 TGT")?;
+        // ehall 表单用 ehall 的 TGT；jwxt/第二课堂用 jwxt 的 TGT
+        // （实测 ehall TGT 换不了 jwxt 的 ST，jwxt TGT 可以）。
+        let tgt = if service.contains("jwxt.gzus.edu.cn") || service.contains("/gzuslogin") {
+            read_session(&self.jwxt_session_path).and_then(|session| session.cas_tgt)
+        } else {
+            self.cas.load_session().cas_tgt
+        }
+        .context("缺少对应系统的 CAS TGT（请先让 jwxt/ehall 登录过）")?;
         let st = self.cas.service_ticket_for(&tgt, &service).await?;
         let mut url = url::Url::parse(&service)
             .with_context(|| format!("launch service 不是合法 URL：{service}"))?;
