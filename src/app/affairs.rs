@@ -115,8 +115,7 @@ impl AffairsService {
             .url
             .clone()
             .unwrap_or_else(|| self.client.base().to_owned());
-        if card.kind == "form" {
-            let (url, expires_at) = self.client.launch_ticket().await?;
+        if let Some((url, expires_at)) = self.client.launch_ticket(&target, card.kind).await? {
             return Ok(Some(AffairsLaunch {
                 url,
                 target,
@@ -234,10 +233,8 @@ fn parse_tabs(value: &Value) -> Vec<AffairsTab> {
                         .filter_map(|category| {
                             let id = text(category, "id");
                             let name = text(category, "name");
-                            (!id.is_empty() && !name.is_empty()).then_some(AffairsCategory {
-                                id,
-                                name,
-                            })
+                            (!id.is_empty() && !name.is_empty())
+                                .then_some(AffairsCategory { id, name })
                         })
                         .collect()
                 })

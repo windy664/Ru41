@@ -41,8 +41,10 @@ POST /api/v1/affairs/{id}/launch
  "target":"https://ehall.gzus.edu.cn/bpm/r?...","expires_at":1798...}
 ```
 
-- `form`：后端换一次性 ST，前端 WebView 先加载 `url` 再跳 `target`；
-- `link`：`url == target`，直接打开；
+- `form` / ehall 自身：走 `/shiro-cas`；
+- jwxt `/sso/lyiotlogin`、第二课堂 `/gzuslogin`：用目标 URL 作为 CAS service；
+- 其他第三方：`url == target`，直接打开；
+- 前端 WebView 先加载 `url`（种会话）再跳 `target`；
 - 不向前端暴露 Cookie/JWT。
 
 未配置 CAS 凭证时接口返回 `503 affairs_unavailable`；ehall 拉取/验票失败返回 502。

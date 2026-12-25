@@ -316,8 +316,13 @@ impl CasClient {
         Err(last_error.unwrap_or_else(|| anyhow::anyhow!("验证码识别连续失败，请检查模板库")))
     }
 
-    /// TGT → ST（免验证码）。
+    /// TGT → ST（使用本客户端的 service）。
     pub async fn service_ticket(&self, tgt: &str) -> Result<String> {
+        self.service_ticket_for(tgt, &self.cfg.service).await
+    }
+
+    /// TGT → ST（免验证码）；可覆盖 service（如 ehall 之外的目标系统）。
+    pub async fn service_ticket_for(&self, tgt: &str, service: &str) -> Result<String> {
         let text = self
             .http
             .post(format!(
@@ -325,10 +330,7 @@ impl CasClient {
                 self.cfg.cas_base,
                 tgt.trim_start_matches('/')
             ))
-            .form(&[
-                ("service", self.cfg.service.as_str()),
-                ("loginToken", "loginToken"),
-            ])
+            .form(&[("service", service), ("loginToken", "loginToken")])
             .send()
             .await
             .context("CAS 换 ST 请求失败")?

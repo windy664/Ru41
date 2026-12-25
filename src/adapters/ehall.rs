@@ -186,17 +186,28 @@ impl EhallClient {
     }
 
     /// 为一次打开换取一次性 ST；返回可先加载的启动 URL。
-    pub async fn launch_ticket(&self) -> Result<(String, i64)> {
+    ///
+    /// ehall 表单 / ehall 自身走 `/shiro-cas`；jwxt、第二课堂等已知 SSO
+    /// 入口用目标 URL 作为 CAS service；未知第三方直接返回 None（前端直开）。
+    pub async fn launch_ticket(&self, target: &str, kind: &str) -> Result<Option<(String, i64)>> {
         self.ensure().await?;
+        let service = if kind == "form" || target.contains("ehall.gzus.edu.cn") {
+            self.cas.config().service.clone()
+        } else if target.contains("/sso/lyiotlogin") || target.contains("/gzuslogin") {
+            target.to_owned()
+        } else {
+            return Ok(None);
+        };
         let tgt = self
             .cas
             .load_session()
             .cas_tgt
             .context("ehall 没有可用 TGT")?;
-        let st = self.cas.service_ticket(&tgt).await?;
-        let url = format!("{}?ticket={}", self.cas.config().service, st);
-        let expires_at = crate::util::now() + 120;
-        Ok((url, expires_at))
+        let st = self.cas.service_ticket_for(&tgt, &service).await?;
+        let mut url = url::Url::parse(&service)
+            .with_context(|| format!("launch service 不是合法 URL：{service}"))?;
+        url.query_pairs_mut().append_pair("ticket", &st);
+        Ok(Some((url.to_string(), crate::util::now() + 120)))
     }
 }
 
