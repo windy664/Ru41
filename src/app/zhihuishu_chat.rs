@@ -77,8 +77,9 @@ impl MessagingBackend for ZhihuishuChatService {
             create_conversation: false,
             rename_conversation: false,
             dissolve_conversation: false,
-            add_members: false,
-            remove_members: false,
+            // 邀请/移除已在自建测试群 + 真实成员验证（验证后已移除）。
+            add_members: true,
+            remove_members: true,
             direct: false,
         }
     }
@@ -335,8 +336,9 @@ mod tests {
             create_conversation: false,
             rename_conversation: false,
             dissolve_conversation: false,
-            add_members: false,
-            remove_members: false,
+            // 邀请/移除已在自建测试群 + 真实成员验证（验证后已移除）。
+            add_members: true,
+            remove_members: true,
             direct: false,
         };
         assert!(caps.history && caps.members && caps.send_text && caps.recall);

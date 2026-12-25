@@ -91,8 +91,8 @@ Rust 实现：`src/adapters/zhihuishu_tim.rs`（登录、CRC32 校验、a2/tinyi
 
 - 适配器：`src/adapters/zhihuishu.rs`（REST 历史）+ `src/adapters/zhihuishu_tim.rs`（TIM）
 - 平台后端：`src/app/zhihuishu_chat.rs`（`MessagingBackend for zhihuishu`）
-- 能力：`members / history / send_text / recall = true`；
-  建群/改名/解散/邀请/移除仍为 `false`
+- 能力：`members / history / send_text / recall / add_members / remove_members = true`；
+  建群/改名/解散仍为 `false`
 - 发送返回的 `id` 形如 `seq:<TIM 序号>`；撤回既接受它，也接受历史里的 `msgId`
   （按历史反查 `msgSeq`）；
 - `@TGS#...` 的 TIM 群不在智慧树 REST 历史里，`history` 会自动改用 TIM
@@ -145,5 +145,7 @@ curl -H "Authorization: Bearer $RU41_API_TOKEN" \
 
 - 发送/撤回/拉取只在**自建测试群**验证；不往课程群/他人群发言；
 - **加入群聊**：入口没有意义（用户 2026-12-25 明确指出），不再验证；
-- 建群/改名/解散/邀请/移除：TIM 协议代码在，但**未作为能力开放**
-  （建群是孤儿群、无法解散；能力声明 `false`）。
+- 建群/改名/解散：TIM 协议代码在，但**未作为能力开放**
+  （建群是孤儿群、无法解散；能力声明 `false`）；
+- 邀请/移除：已在自建测试群 + 一名真实成员验证（验证后立即移除），能力已开放；
+  **不要批量邀请/移除，也不要对陌生人做测试**。

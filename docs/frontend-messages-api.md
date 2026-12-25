@@ -8,7 +8,7 @@
 | platform | 名称 | 状态 |
 |---|---|---|
 | `chaoxing` | 学习通（环信群聊） | 已接入并实测 |
-| `zhihuishu` | 智慧树群聊 | 列表/历史/成员/发消息/撤回（自建测试群已实测） |
+| `zhihuishu` | 智慧树群聊 | 列表/历史/成员/发消息/撤回/邀请/移除（自建测试群已实测） |
 
 > 旧的 `/api/v1/chaoxing/groups` 仍然可用（兼容），新代码建议用本接口。
 
@@ -161,8 +161,8 @@ POST /api/v1/messages/{platform}/conversations/{id}/members/remove  { "member_id
 
 - `platform = "zhihuishu"`；凭证复用 polymas 的 cookie 文件
   （`POLYMAS_COOKIE_FILE`，缺省 `~/.local/share/polymas-openai/cookies.json`）；
-- 已提供：**群列表**、**群历史**、**群成员**、**发消息**、**撤回**；
-- 未提供：建群、改名、解散、邀请/移除（能力声明 `false`）；
+- 已提供：**群列表**、**群历史**、**群成员**、**发消息**、**撤回**、**邀请/移除成员**；
+- 未提供：建群、改名、解散（能力声明 `false`）；
 - 群 `id` 是智慧树的 `friendNid`，`native_id` 是课程 id；
 - 历史接口只返回文本/附件类消息，**跳过“加入群聊”等系统提示和已撤回消息**；
 - `timestamp` 按平台墙钟（UTC+8）换算成 Unix 毫秒；
