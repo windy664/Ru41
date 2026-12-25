@@ -220,8 +220,13 @@ fn parse_tabs(value: &Value) -> Vec<AffairsTab> {
             if id.is_empty() {
                 return None;
             }
-            let categories = item
-                .get("sort")
+            // 实际接口的 sort 是「JSON 字符串」：[{id,name},…]。
+            let sort = match item.get("sort") {
+                Some(Value::String(raw)) => serde_json::from_str::<Value>(raw).ok(),
+                other => other.cloned(),
+            };
+            let categories: Vec<AffairsCategory> = sort
+                .as_ref()
                 .and_then(Value::as_array)
                 .map(|items| {
                     items
@@ -229,13 +234,15 @@ fn parse_tabs(value: &Value) -> Vec<AffairsTab> {
                         .filter_map(|category| {
                             let id = text(category, "id");
                             let name = text(category, "name");
-                            (!id.is_empty() && !name.is_empty())
-                                .then_some(AffairsCategory { id, name })
+                            (!id.is_empty() && !name.is_empty()).then_some(AffairsCategory {
+                                id,
+                                name,
+                            })
                         })
                         .collect()
                 })
                 .unwrap_or_default();
-            Some(AffairsTab {
+            (!categories.is_empty()).then(|| AffairsTab {
                 id,
                 name: text(item, "name"),
                 categories,
