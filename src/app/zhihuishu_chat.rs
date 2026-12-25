@@ -134,6 +134,52 @@ impl MessagingBackend for ZhihuishuChatService {
     ) -> Result<Vec<ConversationMessage>> {
         let days = days.clamp(1, 30);
         let limit = limit.clamp(1, 500);
+        // TIM 自动生成的群（@TGS#...）不在智慧树 REST 历史里，改用 TIM 漫游。
+        if conversation_id.starts_with("@TGS#") {
+            if let Ok(messages) = self.client.history(conversation_id, days, limit)
+                && !messages.is_empty()
+            {
+                return Ok(messages
+                    .into_iter()
+                    .map(|message| ConversationMessage {
+                        platform: "zhihuishu".to_owned(),
+                        id: message.id,
+                        conversation_id: conversation_id.to_owned(),
+                        sender_id: message.sender_id,
+                        sender_name: message.sender_name,
+                        timestamp: message.timestamp,
+                        text: message.text,
+                        kind: message.kind,
+                    })
+                    .collect());
+            }
+            let user = self.client.user_id().to_owned();
+            let sig = self.client.user_sig()?;
+            let group = conversation_id.to_owned();
+            let messages = block_on(async move {
+                let mut connection = TimConnection::connect(&user, &sig).await?;
+                connection.group_messages(&group, limit).await
+            })?;
+            return Ok(messages
+                .into_iter()
+                .map(|message| {
+                    let id = message
+                        .sequence
+                        .map(|sequence| format!("seq:{sequence}"))
+                        .unwrap_or_else(|| format!("tim:{}", message.timestamp));
+                    ConversationMessage {
+                        platform: "zhihuishu".to_owned(),
+                        id,
+                        conversation_id: conversation_id.to_owned(),
+                        sender_id: message.sender_id,
+                        sender_name: message.sender_name,
+                        timestamp: message.timestamp,
+                        text: message.text,
+                        kind: message.kind,
+                    }
+                })
+                .collect());
+        }
         Ok(self
             .client
             .history(conversation_id, days, limit)?

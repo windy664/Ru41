@@ -1,8 +1,8 @@
 # 智慧树群聊接入记录（2026-12-25）
 
 > 目标：把智慧树群聊接进 Ru41 的统一消息接口。
-> 已接入：群列表、历史、成员、发送、撤回。
-> **发送/撤回代码已按官方 SDK 帧复刻，但没有跑真实发送测试**（不要往别人群里发言）。
+> 已接入：群列表、历史、成员、发送、撤回、TIM 群消息拉取。
+> 发送/撤回/接收都只在**自建的临时测试群**验证过；不要往别人/课程群里发言。
 > 不进群（用户明确说过加入群聊接口没有意义）。
 
 ## 1. 已实测接口
@@ -85,7 +85,7 @@ POST https://cloudapi.polymas.com/chatim/v1/robot/chat/history
   - 成员：`get_group_self_member_info` + `get_group_member_info` + `profile.portrait_get_all`
 
 Rust 实现：`src/adapters/zhihuishu_tim.rs`（登录、CRC32 校验、a2/tinyid、上述命令）。
-**登录 + 成员列表已用真实账号验证**；发送/撤回只复刻了官方帧，未实际发送。
+已验证：登录、成员、发消息、拉取消息（`group_msg_get`）、撤回。
 
 ## 3. Ru41 侧实现
 
@@ -94,7 +94,9 @@ Rust 实现：`src/adapters/zhihuishu_tim.rs`（登录、CRC32 校验、a2/tinyi
 - 能力：`members / history / send_text / recall = true`；
   建群/改名/解散/邀请/移除仍为 `false`
 - 发送返回的 `id` 形如 `seq:<TIM 序号>`；撤回既接受它，也接受历史里的 `msgId`
-  （按历史反查 `msgSeq`）
+  （按历史反查 `msgSeq`）；
+- `@TGS#...` 的 TIM 群不在智慧树 REST 历史里，`history` 会自动改用 TIM
+  `group_msg_get` 拉取
 - 配置：`[sources.zhihuishu].polymas_cookie_path` 或环境变量 `POLYMAS_COOKIE_FILE`
 
 ```bash
@@ -117,11 +119,13 @@ curl -H "Authorization: Bearer $RU41_API_TOKEN" \
 - 因此「TIM 建群」**没有作为智慧树能力开放**：能力声明里建群/改名/解散仍是 `false`。
   真正的“智慧树建群”需要平台自己的接口（尚未找到/未验证）。
 
-> 测试遗留群：`@TGS#1IG5LOLVB`，名称 `ru41-tim-test-1798192706（可删）`。
-> 用户侧无法解散，需要平台/腾讯云后台清理。
+> 测试遗留群：`@TGS#1IG5LOLVB`，已改名为中性的「临时测试群（可删）」；
+> 里面发过几条测试消息都已撤回。用户侧无法解散，需要平台/腾讯云后台清理。
+> **平台可见的测试名称/消息不要带项目名**。
 
 ## 5. 明确不做 / 未验证
 
-- **不跑真实发送测试**：发送/撤回只做代码实现，测试阶段不往任何群发言；
+- 发送/撤回/拉取只在**自建测试群**验证；不往课程群/他人群发言；
 - **加入群聊**：入口没有意义（用户 2026-12-25 明确指出），不再验证；
-- 建群/改名/解散/邀请/移除：暂未接入（能力声明 `false`）。
+- 建群/改名/解散/邀请/移除：TIM 协议代码在，但**未作为能力开放**
+  （建群是孤儿群、无法解散；能力声明 `false`）。

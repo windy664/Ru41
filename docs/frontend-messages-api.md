@@ -8,7 +8,7 @@
 | platform | 名称 | 状态 |
 |---|---|---|
 | `chaoxing` | 学习通（环信群聊） | 已接入并实测 |
-| `zhihuishu` | 智慧树群聊 | 列表/历史/成员/发消息/撤回（发送未实测） |
+| `zhihuishu` | 智慧树群聊 | 列表/历史/成员/发消息/撤回（自建测试群已实测） |
 
 > 旧的 `/api/v1/chaoxing/groups` 仍然可用（兼容），新代码建议用本接口。
 
@@ -168,7 +168,8 @@ POST /api/v1/messages/{platform}/conversations/{id}/members/remove  { "member_id
 - `timestamp` 按平台墙钟（UTC+8）换算成 Unix 毫秒；
 - 发消息走腾讯云 IM（TIM），返回的 `id` 形如 `seq:<序号>`；
   撤回既接受它，也接受历史里的 `msgId`；
-- ⚠️ 发送/撤回代码已实现，但**测试阶段不要真的往群里发言**。
+- ✅ 发送/撤回/拉取均已在**自建测试群**验证；仍不要往课程群/他人群发言。
+- `@TGS#...` 的 TIM 群历史会自动走 TIM 拉取（不走智慧树 REST）。
 
 ## 9. 错误
 

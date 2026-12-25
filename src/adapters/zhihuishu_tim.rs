@@ -8,8 +8,8 @@
 //! - 撤回 `group_open_http_svc.group_msg_recall`；
 //! - 群成员先取 `get_group_self_member_info`，再 `get_group_member_info`。
 //!
-//! ⚠️ 本模块的写操作（发消息/撤回）**没有跑真实发送测试**；只读的登录/成员
-//! 列表已用真实账号验证。测试时不要往别人群里发言。
+//! ⚠️ 发消息/撤回只在自己的测试群里验证过；**不要往别人/课程群里发言**。
+//! 登录、成员、拉取消息都用真实账号验证过。
 
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
@@ -18,6 +18,8 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+
+use crate::ports::messaging::MessageKind;
 
 /// 智慧树使用的腾讯云 IM SDKAppID（从 UserSig 的 `TLS.sdkappid` 解出）。
 pub const SDKAPPID: i64 = 1_600_078_850;
@@ -33,6 +35,7 @@ const DESTROY_GROUP: &str = "group_open_http_svc.destroy_group";
 const MODIFY_GROUP: &str = "group_open_http_svc.modify_group_base_info";
 const ADD_GROUP_MEMBER: &str = "group_open_http_svc.add_group_member";
 const DELETE_GROUP_MEMBER: &str = "group_open_http_svc.delete_group_member";
+const GROUP_MSG_GET: &str = "group_open_http_svc.group_msg_get";
 const SEND_GROUP_MSG: &str = "group_open_http_svc.send_group_msg";
 const RECALL_GROUP_MSG: &str = "group_open_http_svc.group_msg_recall";
 const SELF_MEMBER_INFO: &str = "group_open_http_svc.get_group_self_member_info";
@@ -49,6 +52,17 @@ pub struct TimMember {
     pub name: String,
     pub avatar: Option<String>,
     pub role: Option<String>,
+}
+
+/// 一条 TIM 群消息（拉取用）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimMessage {
+    pub sequence: Option<u64>,
+    pub sender_id: String,
+    pub sender_name: Option<String>,
+    pub timestamp: i64,
+    pub text: String,
+    pub kind: MessageKind,
 }
 
 /// 发送回执。
@@ -210,27 +224,30 @@ impl TimConnection {
         }
     }
 
+    async fn self_group_info(&mut self, group_id: &str) -> Result<Value> {
+        self.request(
+            SELF_MEMBER_INFO,
+            json!({
+                "GroupIdList": [group_id],
+                "ResponseFilter": {
+                    "GroupBaseInfoFilter": [
+                        "Type", "Name", "Introduction", "Notification", "FaceUrl",
+                        "Owner_Account", "CreateTime", "InfoSeq", "LastInfoTime",
+                        "LastMsgTime", "MemberNum", "MaxMemberNum", "ApplyJoinOption",
+                        "NextMsgSeq", "ShutUpAllMember", "InviteJoinOption"
+                    ],
+                    "MemberInfoFilter": ["Role", "JoinTime", "MsgSeq", "MsgFlag", "NameCard"]
+                }
+            }),
+        )
+        .await
+    }
+
     /// 群成员（含昵称/头像）。
     pub async fn group_members(&mut self, group_id: &str) -> Result<Vec<TimMember>> {
         ensure!(!group_id.trim().is_empty(), "群 id 不能为空");
         // 与官方 SDK 一致：先拉一次 self member info，再拉成员列表。
-        let _ = self
-            .request(
-                SELF_MEMBER_INFO,
-                json!({
-                    "GroupIdList": [group_id],
-                    "ResponseFilter": {
-                        "GroupBaseInfoFilter": [
-                            "Type", "Name", "Introduction", "Notification", "FaceUrl",
-                            "Owner_Account", "CreateTime", "InfoSeq", "LastInfoTime",
-                            "LastMsgTime", "MemberNum", "MaxMemberNum", "ApplyJoinOption",
-                            "NextMsgSeq", "ShutUpAllMember", "InviteJoinOption"
-                        ],
-                        "MemberInfoFilter": ["Role", "JoinTime", "MsgSeq", "MsgFlag", "NameCard"]
-                    }
-                }),
-            )
-            .await?;
+        let _ = self.self_group_info(group_id).await?;
         let mut members = Vec::new();
         let mut offset = 0i64;
         loop {
@@ -341,7 +358,7 @@ impl TimConnection {
         Ok(())
     }
 
-    /// 发一条群文本消息（**未做真实发送测试**）。
+    /// 发一条群文本消息（只在自建测试群验证过）。
     pub async fn send_group_text(&mut self, group_id: &str, text: &str) -> Result<TimSendAck> {
         ensure!(!group_id.trim().is_empty(), "群 id 不能为空");
         ensure!(!text.trim().is_empty(), "消息内容不能为空");
@@ -397,6 +414,95 @@ impl TimConnection {
             sequence: intish(&body, &["MsgSeq", "msgSeq", "sequence"]).map(|v| v as u64),
             time: intish(&body, &["MsgTime", "msgTime", "time"]),
         })
+    }
+
+    /// 拉取群漫游消息（最近的 `limit` 条，按时间升序）。
+    pub async fn group_messages(
+        &mut self,
+        group_id: &str,
+        limit: usize,
+    ) -> Result<Vec<TimMessage>> {
+        ensure!(!group_id.trim().is_empty(), "群 id 不能为空");
+        let info = self.self_group_info(group_id).await?;
+        let group = info
+            .get("GroupInfo")
+            .and_then(Value::as_array)
+            .and_then(|v| v.first())
+            .cloned()
+            .unwrap_or(Value::Null);
+        let next_seq = intish(&group, &["NextMsgSeq", "nextMsgSeq"])
+            .or_else(|| intish(&group, &["MsgSeq", "msgSeq"]).map(|seq| seq + 1))
+            .unwrap_or(1);
+        let body = self
+            .request(
+                GROUP_MSG_GET,
+                json!({
+                    "WithRecalledMsg": 0,
+                    "GroupId": group_id,
+                    "ReqMsgNumber": limit.clamp(1, 100),
+                    "ReqMsgSeq": next_seq
+                }),
+            )
+            .await?;
+        let list = body
+            .get("RspMsgList")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for item in list {
+            let Some(element) = item
+                .get("MsgBody")
+                .and_then(Value::as_array)
+                .and_then(|v| v.first())
+            else {
+                continue;
+            };
+            let msg_type = element
+                .get("MsgType")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let text = element
+                .pointer("/MsgContent/Text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            if msg_type != "TIMTextElem" && text.is_empty() {
+                continue;
+            }
+            let group_info = item.get("GroupInfo").cloned().unwrap_or(Value::Null);
+            let sender_id = item
+                .get("From_Account")
+                .and_then(Value::as_str)
+                .or_else(|| group_info.get("From_Account").and_then(Value::as_str))
+                .unwrap_or_default()
+                .to_owned();
+            let sender_name = group_info
+                .get("From_AccountNick")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let timestamp = intish(&item, &["MsgTimeStamp", "MsgTime", "MsgClientTime"])
+                .map(|seconds| seconds * 1000)
+                .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+            out.push(TimMessage {
+                sequence: intish(&item, &["MsgSeq", "MsgSequence", "sequence"]).map(|v| v as u64),
+                sender_id,
+                sender_name,
+                timestamp,
+                text,
+                kind: if msg_type == "TIMTextElem" {
+                    MessageKind::Text
+                } else {
+                    MessageKind::Other
+                },
+            });
+        }
+        out.sort_by_key(|message| message.timestamp);
+        if out.len() > limit {
+            out.drain(..out.len() - limit);
+        }
+        Ok(out)
     }
 
     /// 建一个群（**会真实创建**；测试后请用 [`Self::dismiss_group`] 解散）。
@@ -464,7 +570,7 @@ impl TimConnection {
         Ok(())
     }
 
-    /// 撤回一条群消息（**未做真实撤回测试**）。
+    /// 撤回一条群消息（只在自建测试群验证过）。
     pub async fn recall_group_message(&mut self, group_id: &str, sequence: u64) -> Result<()> {
         ensure!(!group_id.trim().is_empty(), "群 id 不能为空");
         ensure!(sequence > 0, "消息序号不能为 0");
