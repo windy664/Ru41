@@ -13,9 +13,10 @@ use std::pin::Pin;
 use std::time::Duration;
 
 struct NotesJob {
-    backend: Box<dyn NotesBackend>,
+    backend: Option<Box<dyn NotesBackend>>,
     vault: std::path::PathBuf,
     interval: Duration,
+    reason: Option<String>,
 }
 
 impl PollJob for NotesJob {
@@ -27,11 +28,19 @@ impl PollJob for NotesJob {
         &self,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<serde_json::Value>> + Send + '_>> {
         Box::pin(async move {
+            let Some(backend) = self.backend.as_ref() else {
+                anyhow::bail!(
+                    "{}",
+                    self.reason
+                        .clone()
+                        .unwrap_or_else(|| "笔记后端未就绪".into())
+                );
+            };
             let request = NotesSyncRequest {
                 vault: self.vault.clone(),
                 full: false,
             };
-            let report = self.backend.sync(&request).await?;
+            let report = backend.sync(&request).await?;
             Ok(serde_json::to_value(report)?)
         })
     }
@@ -63,22 +72,34 @@ pub static DEF: ModuleDef = ModuleDef {
         if name != "notes" {
             return Ok(None);
         }
-        if !config
+        let ready = config
             .notes
-            .sync_ready(config.obsidian.vault_path.as_deref())
-        {
-            return Ok(None);
-        }
-        let backend = backend::build(config)?;
+            .sync_ready(config.obsidian.vault_path.as_deref());
+        let (backend, vault, reason) = if ready {
+            match (backend::build(config), backend::vault_path(config)) {
+                (Ok(b), Ok(v)) => (Some(b), v, None),
+                (Err(e), _) | (_, Err(e)) => (None, Default::default(), Some(e.to_string())),
+            }
+        } else {
+            (
+                None,
+                Default::default(),
+                Some(
+                    "[notes] 未就绪：需要 vault_path（或 [obsidian].vault_path）且 backend != none"
+                        .to_string(),
+                ),
+            )
+        };
         Ok(Some(Box::new(NotesJob {
             backend,
-            vault: backend::vault_path(config)?,
+            vault,
             interval: Duration::from_secs(
                 config
                     .notes
                     .interval_secs
                     .unwrap_or(NotesSection::DEFAULT_INTERVAL_SECS),
             ),
+            reason,
         })))
     },
     qq_handlers: |_, _| Ok(Vec::new()),
@@ -88,8 +109,6 @@ pub static DEF: ModuleDef = ModuleDef {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn registered_in_slice() {
         let names: Vec<&str> = crate::modules::MODULES.iter().map(|d| d.name).collect();
