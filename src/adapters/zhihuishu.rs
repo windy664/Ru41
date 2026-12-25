@@ -16,11 +16,43 @@ use polymas::{
 };
 use reqwest::blocking::Client;
 use serde_json::{Value, json};
-use std::{path::Path, time::Duration};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use crate::ports::messaging::MessageKind;
 
 const CHINA_OFFSET_SECS: i32 = 8 * 3600;
+/// 群列表变化少；前端进页签会反复打，短缓存避免每门课串行上游。
+const GROUPS_TTL: Duration = Duration::from_secs(30);
+const CONTACTS_TTL: Duration = Duration::from_secs(5 * 60);
+/// UserSig 上游签发后可复用较久；失效时下次请求会刷新。
+const USER_SIG_TTL: Duration = Duration::from_secs(25 * 60);
+/// 历史给前端轮询用，TTL 短一点，发送/撤回会主动失效。
+const HISTORY_TTL: Duration = Duration::from_secs(8);
+
+struct TtlEntry<T> {
+    at: Instant,
+    value: T,
+}
+
+fn cache_get<T: Clone>(slot: &Mutex<Option<TtlEntry<T>>>, ttl: Duration) -> Option<T> {
+    let guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .as_ref()
+        .and_then(|entry| (entry.at.elapsed() < ttl).then(|| entry.value.clone()))
+}
+
+fn cache_set<T>(slot: &Mutex<Option<TtlEntry<T>>>, value: T) {
+    let mut guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = Some(TtlEntry {
+        at: Instant::now(),
+        value,
+    });
+}
 
 /// 一个智慧树群聊（来自课程关系列表）。
 #[derive(Clone, Debug)]
@@ -67,6 +99,11 @@ pub struct ZhihuishuChatClient {
     headers: reqwest::header::HeaderMap,
     school_id: String,
     user_nid: String,
+    groups_cache: Mutex<Option<TtlEntry<Vec<ZhihuishuGroup>>>>,
+    contacts_cache: Mutex<Option<TtlEntry<Vec<ZhihuishuContact>>>>,
+    user_sig_cache: Mutex<Option<TtlEntry<String>>>,
+    /// key = `{group_id}|{days}|{limit}`
+    history_cache: Mutex<HashMap<String, TtlEntry<Vec<ZhihuishuMessage>>>>,
 }
 
 impl ZhihuishuChatClient {
@@ -113,12 +150,25 @@ impl ZhihuishuChatClient {
             headers: header_map,
             school_id: cfg.school_id,
             user_nid: cfg.user_nid,
+            groups_cache: Mutex::new(None),
+            contacts_cache: Mutex::new(None),
+            user_sig_cache: Mutex::new(None),
+            history_cache: Mutex::new(HashMap::new()),
         }))
     }
 
     /// 通讯录（v2 好友列表）；`friendNickName` 是平台真实姓名，
     /// 与 TIM 资料里的昵称（可能是微信名）不同。
     pub fn contacts(&self) -> Result<Vec<ZhihuishuContact>> {
+        if let Some(cached) = cache_get(&self.contacts_cache, CONTACTS_TTL) {
+            return Ok(cached);
+        }
+        let out = self.fetch_contacts()?;
+        cache_set(&self.contacts_cache, out.clone());
+        Ok(out)
+    }
+
+    fn fetch_contacts(&self) -> Result<Vec<ZhihuishuContact>> {
         let mut out = Vec::new();
         let mut page = 1i64;
         loop {
@@ -205,13 +255,27 @@ impl ZhihuishuChatClient {
 
     /// 取 TIM UserSig（官方 Web SDK 登录用）。
     pub fn user_sig(&self) -> Result<String> {
+        if let Some(cached) = cache_get(&self.user_sig_cache, USER_SIG_TTL) {
+            return Ok(cached);
+        }
         let value = self.post_json("/chatim-user/v1/query/user-sig", &json!({}))?;
-        value
+        let sig = value
             .pointer("/data/userSig")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
-            .context("智慧树没有返回 userSig（登录态可能失效）")
+            .context("智慧树没有返回 userSig（登录态可能失效）")?;
+        cache_set(&self.user_sig_cache, sig.clone());
+        Ok(sig)
+    }
+
+    /// 丢掉某个群的历史缓存（发送/撤回后调用）。
+    pub fn invalidate_history(&self, group_id: &str) {
+        let mut guard = self
+            .history_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.retain(|key, _| !key.starts_with(&format!("{group_id}|")));
     }
 
     fn post_json(&self, path: &str, body: &Value) -> Result<Value> {
@@ -237,6 +301,15 @@ impl ZhihuishuChatClient {
 
     /// 全部课程里当前账号加入的群聊。
     pub fn groups(&self) -> Result<Vec<ZhihuishuGroup>> {
+        if let Some(cached) = cache_get(&self.groups_cache, GROUPS_TTL) {
+            return Ok(cached);
+        }
+        let out = self.fetch_groups()?;
+        cache_set(&self.groups_cache, out.clone());
+        Ok(out)
+    }
+
+    fn fetch_groups(&self) -> Result<Vec<ZhihuishuGroup>> {
         let courses = self.post_json(
             "/student-course/student/index/queryStudentCourse",
             &json!({
@@ -253,7 +326,7 @@ impl ZhihuishuChatClient {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let mut out = Vec::new();
+        let mut jobs = Vec::new();
         for course in list {
             let course_id = course
                 .get("courseId")
@@ -281,55 +354,86 @@ impl ZhihuishuChatClient {
             if course_id.is_empty() || term.is_empty() {
                 continue;
             }
-            let relations = self.post_json(
-                "/polymasApp/user/relation/new/agent/list",
-                &json!({
-                    "userNid": self.user_nid,
-                    "terminalType": "PC",
-                    "term": term,
-                    "roleTypeForPC": "PC_STUDENT",
-                    "courseId": course_id,
-                }),
-            )?;
-            let items = relations
-                .get("data")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            for item in items {
-                if item.get("appType").and_then(Value::as_str) != Some("GROUP_CHAT") {
+            jobs.push((course_id, course_name, term));
+        }
+
+        // 每门课一次 relation 请求；并行把冷启动从「课程数 × RTT」压到「≈1 × RTT」。
+        let results: Vec<Result<Vec<ZhihuishuGroup>>> = std::thread::scope(|scope| {
+            jobs.iter()
+                .map(|(course_id, course_name, term)| {
+                    scope.spawn(|| self.fetch_course_groups(course_id, course_name, term))
+                })
+                .map(|handle| handle.join().expect("智慧树群列表线程"))
+                .collect()
+        });
+
+        let mut out = Vec::new();
+        for result in results {
+            for group in result? {
+                if out
+                    .iter()
+                    .any(|existing: &ZhihuishuGroup| existing.id == group.id)
+                {
                     continue;
                 }
-                let Some(group_id) = item.get("friendNid").and_then(Value::as_str) else {
-                    continue;
-                };
-                if out.iter().any(|g: &ZhihuishuGroup| g.id == group_id) {
-                    continue;
-                }
-                let name = item
-                    .get("friendNickName")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(&course_name)
-                    .to_owned();
-                let avatar = item
-                    .get("friendAvatar")
-                    .and_then(Value::as_str)
-                    .and_then(|text| text.split(',').next())
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-                out.push(ZhihuishuGroup {
-                    id: group_id.to_owned(),
-                    course_id: course_id.clone(),
-                    course_name: course_name.clone(),
-                    name,
-                    avatar,
-                    unread: item
-                        .get("unreadMsgNumber")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(0),
-                });
+                out.push(group);
             }
+        }
+        Ok(out)
+    }
+
+    fn fetch_course_groups(
+        &self,
+        course_id: &str,
+        course_name: &str,
+        term: &str,
+    ) -> Result<Vec<ZhihuishuGroup>> {
+        let relations = self.post_json(
+            "/polymasApp/user/relation/new/agent/list",
+            &json!({
+                "userNid": self.user_nid,
+                "terminalType": "PC",
+                "term": term,
+                "roleTypeForPC": "PC_STUDENT",
+                "courseId": course_id,
+            }),
+        )?;
+        let items = relations
+            .get("data")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for item in items {
+            if item.get("appType").and_then(Value::as_str) != Some("GROUP_CHAT") {
+                continue;
+            }
+            let Some(group_id) = item.get("friendNid").and_then(Value::as_str) else {
+                continue;
+            };
+            let name = item
+                .get("friendNickName")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(course_name)
+                .to_owned();
+            let avatar = item
+                .get("friendAvatar")
+                .and_then(Value::as_str)
+                .and_then(|text| text.split(',').next())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            out.push(ZhihuishuGroup {
+                id: group_id.to_owned(),
+                course_id: course_id.to_owned(),
+                course_name: course_name.to_owned(),
+                name,
+                avatar,
+                unread: item
+                    .get("unreadMsgNumber")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0),
+            });
         }
         Ok(out)
     }
@@ -342,8 +446,45 @@ impl ZhihuishuChatClient {
         limit: usize,
     ) -> Result<Vec<ZhihuishuMessage>> {
         ensure!(!group_id.trim().is_empty(), "群 id 不能为空");
+        let days = days.max(1);
+        let limit = limit.max(1);
+        let cache_key = format!("{group_id}|{days}|{limit}");
+        {
+            let guard = self
+                .history_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(entry) = guard.get(&cache_key)
+                && entry.at.elapsed() < HISTORY_TTL
+            {
+                return Ok(entry.value.clone());
+            }
+        }
+        let collected = self.fetch_history(group_id, days, limit)?;
+        {
+            let mut guard = self
+                .history_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.insert(
+                cache_key,
+                TtlEntry {
+                    at: Instant::now(),
+                    value: collected.clone(),
+                },
+            );
+        }
+        Ok(collected)
+    }
+
+    fn fetch_history(
+        &self,
+        group_id: &str,
+        days: i64,
+        limit: usize,
+    ) -> Result<Vec<ZhihuishuMessage>> {
         let now = chrono::Utc::now().timestamp_millis();
-        let start = now - days.max(1) * 24 * 3600 * 1000;
+        let start = now - days * 24 * 3600 * 1000;
         let page_size = limit.clamp(1, 50);
         let mut collected: Vec<ZhihuishuMessage> = Vec::new();
         let mut page = 1i64;
@@ -472,6 +613,22 @@ fn parse_platform_time(text: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ttl_cache_hit_and_expire() {
+        let slot: Mutex<Option<TtlEntry<i32>>> = Mutex::new(None);
+        assert!(cache_get(&slot, Duration::from_secs(10)).is_none());
+        cache_set(&slot, 7);
+        assert_eq!(cache_get(&slot, Duration::from_secs(10)), Some(7));
+        // 过期：把 at 拨到很久以前
+        {
+            let mut guard = slot.lock().unwrap();
+            if let Some(entry) = guard.as_mut() {
+                entry.at = Instant::now() - Duration::from_secs(60);
+            }
+        }
+        assert!(cache_get(&slot, Duration::from_secs(10)).is_none());
+    }
 
     #[test]
     fn parses_text_message() {

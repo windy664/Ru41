@@ -7,6 +7,8 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use crate::{
     adapters::{
@@ -19,6 +21,9 @@ use crate::{
     },
 };
 
+const MEMBERS_TTL: Duration = Duration::from_secs(30);
+const HISTORY_TTL: Duration = Duration::from_secs(8);
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct ZhihuishuSection {
@@ -29,6 +34,9 @@ struct ZhihuishuSection {
 /// 智慧树群聊服务。
 pub struct ZhihuishuChatService {
     client: ZhihuishuChatClient,
+    members_cache: Mutex<HashMap<String, (Instant, Vec<ConversationMember>)>>,
+    /// 覆盖 REST + TIM 两条历史路径；key = `{id}|{days}|{limit}`。
+    history_cache: Mutex<HashMap<String, (Instant, Vec<ConversationMessage>)>>,
 }
 
 impl ZhihuishuChatService {
@@ -48,108 +56,36 @@ impl ZhihuishuChatService {
         let Some(client) = ZhihuishuChatClient::from_cookie_file(&path)? else {
             return Ok(None);
         };
-        Ok(Some(Self { client }))
-    }
-}
-
-fn default_cookie_path() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
-    polymas::upstream::consts::default_cookie_file(&home).into()
-}
-
-impl MessagingBackend for ZhihuishuChatService {
-    fn platform(&self) -> &str {
-        "zhihuishu"
+        Ok(Some(Self {
+            client,
+            members_cache: Mutex::new(HashMap::new()),
+            history_cache: Mutex::new(HashMap::new()),
+        }))
     }
 
-    fn display_name(&self) -> &str {
-        "智慧树"
+    fn invalidate_members(&self, conversation_id: &str) {
+        let mut guard = self
+            .members_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.remove(conversation_id);
     }
 
-    fn capabilities(&self) -> MessagingCapabilities {
-        MessagingCapabilities {
-            members: true,
-            history: true,
-            send_text: true,
-            recall: true,
-            // TIM 的 create_group 能建群，但生成的是 @TGS#... 孤儿群：
-            // 不进 Zhihuishu 关系列表，destroy_group 恒 10004 forbidden。
-            // 真正的“智慧树建群”要走平台自己的接口，暂不开放。
-            create_conversation: false,
-            rename_conversation: false,
-            dissolve_conversation: false,
-            // 邀请/移除已在自建测试群 + 真实成员验证（验证后已移除）。
-            add_members: true,
-            remove_members: true,
-            direct: false,
-        }
+    fn invalidate_history(&self, conversation_id: &str) {
+        self.client.invalidate_history(conversation_id);
+        let mut guard = self
+            .history_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.retain(|key, _| !key.starts_with(&format!("{conversation_id}|")));
     }
 
-    fn list_conversations(&self) -> Result<Vec<Conversation>> {
-        Ok(self
-            .client
-            .groups()?
-            .into_iter()
-            .map(|group| Conversation {
-                platform: "zhihuishu".to_owned(),
-                id: group.id,
-                native_id: Some(group.course_id),
-                name: if group.name == group.course_name || group.course_name.is_empty() {
-                    group.name
-                } else {
-                    format!("{} · {}", group.course_name, group.name)
-                },
-                avatar: group.avatar,
-                kind: ConversationKind::Group,
-                member_count: None,
-                disabled: false,
-            })
-            .collect())
-    }
-
-    fn list_members(&self, conversation_id: &str) -> Result<Vec<ConversationMember>> {
-        let user = self.client.user_id().to_owned();
-        let sig = self.client.user_sig()?;
-        let group = conversation_id.to_owned();
-        let members = block_on(async move {
-            let mut connection = TimConnection::connect(&user, &sig).await?;
-            connection.group_members(&group).await
-        })?;
-        // TIM 资料的 nick 可能是微信名；通讯录 v2 的 friendNickName 才是平台真名。
-        let contacts = self.client.contacts().unwrap_or_default();
-        let by_id: HashMap<&str, &crate::adapters::zhihuishu::ZhihuishuContact> = contacts
-            .iter()
-            .map(|contact| (contact.id.as_str(), contact))
-            .collect();
-        Ok(members
-            .into_iter()
-            .map(|member| {
-                let contact = by_id.get(member.id.as_str());
-                ConversationMember {
-                    platform: "zhihuishu".to_owned(),
-                    id: member.id.clone(),
-                    native_id: None,
-                    name: contact
-                        .map(|contact| contact.name.clone())
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or(member.name),
-                    avatar: contact
-                        .and_then(|contact| contact.avatar.clone())
-                        .or(member.avatar),
-                    role: member.role,
-                }
-            })
-            .collect())
-    }
-
-    fn history(
+    fn fetch_history(
         &self,
         conversation_id: &str,
         days: i64,
         limit: usize,
     ) -> Result<Vec<ConversationMessage>> {
-        let days = days.clamp(1, 30);
-        let limit = limit.clamp(1, 500);
         // TIM 自动生成的群（@TGS#...）不在智慧树 REST 历史里，改用 TIM 漫游。
         if conversation_id.starts_with("@TGS#") {
             if let Ok(messages) = self.client.history(conversation_id, days, limit)
@@ -212,6 +148,147 @@ impl MessagingBackend for ZhihuishuChatService {
             })
             .collect())
     }
+}
+
+fn default_cookie_path() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_default();
+    polymas::upstream::consts::default_cookie_file(&home).into()
+}
+
+impl MessagingBackend for ZhihuishuChatService {
+    fn platform(&self) -> &str {
+        "zhihuishu"
+    }
+
+    fn display_name(&self) -> &str {
+        "智慧树"
+    }
+
+    fn capabilities(&self) -> MessagingCapabilities {
+        MessagingCapabilities {
+            members: true,
+            history: true,
+            send_text: true,
+            recall: true,
+            // TIM 的 create_group 能建群，但生成的是 @TGS#... 孤儿群：
+            // 不进 Zhihuishu 关系列表，destroy_group 恒 10004 forbidden。
+            // 真正的“智慧树建群”要走平台自己的接口，暂不开放。
+            create_conversation: false,
+            rename_conversation: false,
+            dissolve_conversation: false,
+            // 邀请/移除已在自建测试群 + 真实成员验证（验证后已移除）。
+            add_members: true,
+            remove_members: true,
+            direct: false,
+        }
+    }
+
+    fn list_conversations(&self) -> Result<Vec<Conversation>> {
+        Ok(self
+            .client
+            .groups()?
+            .into_iter()
+            .map(|group| Conversation {
+                platform: "zhihuishu".to_owned(),
+                id: group.id,
+                native_id: Some(group.course_id),
+                name: if group.name == group.course_name || group.course_name.is_empty() {
+                    group.name
+                } else {
+                    format!("{} · {}", group.course_name, group.name)
+                },
+                avatar: group.avatar,
+                kind: ConversationKind::Group,
+                member_count: None,
+                disabled: false,
+            })
+            .collect())
+    }
+
+    fn list_members(&self, conversation_id: &str) -> Result<Vec<ConversationMember>> {
+        {
+            let guard = self
+                .members_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((at, members)) = guard.get(conversation_id)
+                && at.elapsed() < MEMBERS_TTL
+            {
+                return Ok(members.clone());
+            }
+        }
+        let user = self.client.user_id().to_owned();
+        let sig = self.client.user_sig()?;
+        let group = conversation_id.to_owned();
+        let members = block_on(async move {
+            let mut connection = TimConnection::connect(&user, &sig).await?;
+            connection.group_members(&group).await
+        })?;
+        // TIM 资料的 nick 可能是微信名；通讯录 v2 的 friendNickName 才是平台真名。
+        let contacts = self.client.contacts().unwrap_or_default();
+        let by_id: HashMap<&str, &crate::adapters::zhihuishu::ZhihuishuContact> = contacts
+            .iter()
+            .map(|contact| (contact.id.as_str(), contact))
+            .collect();
+        let mapped: Vec<ConversationMember> = members
+            .into_iter()
+            .map(|member| {
+                let contact = by_id.get(member.id.as_str());
+                ConversationMember {
+                    platform: "zhihuishu".to_owned(),
+                    id: member.id.clone(),
+                    native_id: None,
+                    name: contact
+                        .map(|contact| contact.name.clone())
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or(member.name),
+                    avatar: contact
+                        .and_then(|contact| contact.avatar.clone())
+                        .or(member.avatar),
+                    role: member.role,
+                }
+            })
+            .collect();
+        {
+            let mut guard = self
+                .members_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.insert(conversation_id.to_owned(), (Instant::now(), mapped.clone()));
+        }
+        Ok(mapped)
+    }
+
+    fn history(
+        &self,
+        conversation_id: &str,
+        days: i64,
+        limit: usize,
+    ) -> Result<Vec<ConversationMessage>> {
+        let days = days.clamp(1, 30);
+        let limit = limit.clamp(1, 500);
+        let cache_key = format!("{conversation_id}|{days}|{limit}");
+        {
+            let guard = self
+                .history_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((at, messages)) = guard.get(&cache_key)
+                && at.elapsed() < HISTORY_TTL
+            {
+                return Ok(messages.clone());
+            }
+        }
+        let messages = self.fetch_history(conversation_id, days, limit)?;
+        {
+            let mut guard = self
+                .history_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.insert(cache_key, (Instant::now(), messages.clone()));
+        }
+        Ok(messages)
+    }
 
     fn create_conversation(&self, name: &str) -> Result<Conversation> {
         let user = self.client.user_id().to_owned();
@@ -263,7 +340,9 @@ impl MessagingBackend for ZhihuishuChatService {
         block_on(async move {
             let mut connection = TimConnection::connect(&user, &sig).await?;
             connection.add_group_members(&group, &member_ids).await
-        })
+        })?;
+        self.invalidate_members(conversation_id);
+        Ok(())
     }
 
     fn remove_member(&self, conversation_id: &str, member_id: &str) -> Result<()> {
@@ -274,7 +353,9 @@ impl MessagingBackend for ZhihuishuChatService {
         block_on(async move {
             let mut connection = TimConnection::connect(&user, &sig).await?;
             connection.remove_group_member(&group, &member_id).await
-        })
+        })?;
+        self.invalidate_members(conversation_id);
+        Ok(())
     }
 
     fn send_text(&self, conversation_id: &str, text: &str) -> Result<ConversationMessage> {
@@ -287,6 +368,7 @@ impl MessagingBackend for ZhihuishuChatService {
             let mut connection = TimConnection::connect(&user, &sig).await?;
             connection.send_group_text(&group, &body).await
         })?;
+        self.invalidate_history(conversation_id);
         let id = ack
             .sequence
             .map(|sequence| format!("seq:{sequence}"))
@@ -323,7 +405,9 @@ impl MessagingBackend for ZhihuishuChatService {
         block_on(async move {
             let mut connection = TimConnection::connect(&user, &sig).await?;
             connection.recall_group_message(&group, sequence).await
-        })
+        })?;
+        self.invalidate_history(conversation_id);
+        Ok(())
     }
 }
 

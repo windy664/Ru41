@@ -98,6 +98,14 @@ Rust 实现：`src/adapters/zhihuishu_tim.rs`（登录、CRC32 校验、a2/tinyi
 - `@TGS#...` 的 TIM 群不在智慧树 REST 历史里，`history` 会自动改用 TIM
   `group_msg_get` 拉取
 - 配置：`[sources.zhihuishu].polymas_cookie_path` 或环境变量 `POLYMAS_COOKIE_FILE`
+- **生产（2026-12-25）**：`ru41-api` / `ru41-mimo-worker` 必须挂 sidecar 续期的
+  cookie，并设 `POLYMAS_COOKIE_FILE=/home/node/.local/share/polymas-openai/cookies.json`
+  （宿主机源：`~/Projects/zhihuishu-sidecar/data/cookies.json`）。未挂时
+  `GET /api/v1/messages/platforms` 只有 `chaoxing`。不要挂到 `/data/...` 下再靠
+  symlink——会被 `/data` 卷盖住。
+- **内存短缓存（2026-12-25）**：群列表 30s、通讯录 5min、UserSig 25min、历史 8s、
+  成员 30s；课程 relation 请求并行。发送/撤回/加撤成员会失效对应缓存。
+  之前每次进页签都会对每门课串行打上游（约 2s+）。
 
 ```bash
 curl -H "Authorization: Bearer $RU41_API_TOKEN" \

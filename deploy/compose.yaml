@@ -33,11 +33,15 @@ services:
       - ../.ru41:/data
       - ../.ru41/plugins:/etc/ru41/plugins:ro
       - ${RU41_CODEX_HOME:-../.ru41/codex-home}:/home/node/.codex
+      # 智慧树聊天：polymas cookie。生产挂 sidecar 续期的 cookies.json；
+      # 未挂时 zhihuishu 不会进 /api/v1/messages/platforms。
+      - ${POLYMAS_COOKIE_HOST:-${HOME}/.local/share/polymas-openai/cookies.json}:/home/node/.local/share/polymas-openai/cookies.json:ro
     # CODEX_HOME 默认在镜像里指向 /data/codex（.ru41/codex 由容器以 root 创建，
     # 部署用户的 uid 写不进去）；改挂部署用户持有的 codex-home（config.toml + auth.json）。
     environment:
       CODEX_HOME: /home/node/.codex
       RU41_STREAM_THINKING: "1"
+      POLYMAS_COOKIE_FILE: /home/node/.local/share/polymas-openai/cookies.json
     command:
       - --config
       - /etc/ru41/ru41.toml
@@ -232,7 +236,17 @@ services:
   serve:
     <<: *ru41-common
     profiles: [api]
-    volumes: *ru41-volumes
+    volumes:
+      - ../ru41.toml:/etc/ru41/ru41.toml:ro
+      - ../.ru41:/data
+      - ../.ru41/plugins:/etc/ru41/plugins:ro
+      - ../plugins.d:/etc/ru41/plugins.d:ro
+      # 智慧树聊天 cookie；与 worker 同路径。未挂时 /api/v1/messages/platforms 只有 chaoxing。
+      - ${POLYMAS_COOKIE_HOST:-${HOME}/.local/share/polymas-openai/cookies.json}:/home/node/.local/share/polymas-openai/cookies.json:ro
+    environment:
+      RU41_CONFIG: /etc/ru41/ru41.toml
+      RU41_DB: /data/state.db
+      POLYMAS_COOKIE_FILE: /home/node/.local/share/polymas-openai/cookies.json
     command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "serve", "--listen", "0.0.0.0:4141"]
     ports:
       - "127.0.0.1:4141:4141"
