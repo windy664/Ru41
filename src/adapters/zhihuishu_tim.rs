@@ -401,13 +401,15 @@ impl TimConnection {
                 }),
             )
             .await?;
-        // C2C 回执常见字段：MsgKey = `{seq}_{random}_{timestamp}`；MsgSeq 也可能缺失。
+        // C2C 回执常见字段：MsgKey = `{seq}_{random}_{timestamp}`；MsgSeq 常缺失。
+        // 请求里固定 MsgSeq=1，历史 msgKey 也是 `1_<random>_<time>`，回执缺省时用本地值拼撤回 id。
         let msg_key = stringish(&body, &["MsgKey", "msgKey"]);
         let (key_seq, key_random, key_time) = parse_c2c_msg_key(&msg_key);
         Ok(TimSendAck {
             sequence: intish(&body, &["MsgSeq", "msgSeq"])
                 .map(|v| v as u64)
-                .or(key_seq),
+                .or(key_seq)
+                .or(Some(1)),
             random: intish(&body, &["MsgRandom", "msgRandom"])
                 .map(|v| v as u32)
                 .or(key_random)

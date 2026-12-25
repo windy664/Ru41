@@ -103,14 +103,33 @@ impl ZhihuishuChatService {
             .collect())
     }
 
-    /// 真人同学私聊：通讯录里 `REAL_USER` + `USER_SINGLE_CHAT`。
+    /// 真人同学私聊：通讯录命中，或显式 `direct:<friendNid>`，
+    /// 或课程群列表可用且该 id 不在群里（通讯录短暂失败时的兜底）。
     fn is_direct_peer(&self, conversation_id: &str) -> bool {
-        self.client
-            .contacts()
-            .ok()
-            .into_iter()
-            .flatten()
-            .any(|contact| contact.id == conversation_id && contact.is_classmate_direct())
+        let id = conversation_id
+            .strip_prefix("direct:")
+            .unwrap_or(conversation_id);
+        if id.starts_with("@TGS#") {
+            return false;
+        }
+        if conversation_id.starts_with("direct:") {
+            return true;
+        }
+        if let Ok(contacts) = self.client.contacts() {
+            return contacts
+                .iter()
+                .any(|contact| contact.id == id && contact.is_classmate_direct());
+        }
+        match self.client.groups() {
+            Ok(groups) => !groups.iter().any(|group| group.id == id),
+            Err(_) => false,
+        }
+    }
+
+    fn peer_id<'a>(&self, conversation_id: &'a str) -> &'a str {
+        conversation_id
+            .strip_prefix("direct:")
+            .unwrap_or(conversation_id)
     }
 
     fn map_rest_message(
@@ -147,9 +166,10 @@ impl ZhihuishuChatService {
     ) -> Result<Vec<ConversationMessage>> {
         // 同学私聊：REST `/chatim/.../history` 的 toUserNid = 对方 friendNid。
         if self.is_direct_peer(conversation_id) {
+            let peer = self.peer_id(conversation_id).to_owned();
             return Ok(self
                 .client
-                .history(conversation_id, days, HISTORY_POOL_CAP)?
+                .history(&peer, days, HISTORY_POOL_CAP)?
                 .into_iter()
                 .map(|message| Self::map_rest_message(conversation_id, message, true))
                 .collect());
@@ -237,25 +257,30 @@ impl MessagingBackend for ZhihuishuChatService {
     }
 
     fn list_conversations(&self) -> Result<Vec<Conversation>> {
-        let mut out: Vec<Conversation> = self
-            .client
-            .groups()?
-            .into_iter()
-            .map(|group| Conversation {
-                platform: "zhihuishu".to_owned(),
-                id: group.id,
-                native_id: Some(group.course_id),
-                name: if group.name == group.course_name || group.course_name.is_empty() {
-                    group.name
-                } else {
-                    format!("{} · {}", group.course_name, group.name)
-                },
-                avatar: group.avatar,
-                kind: ConversationKind::Group,
-                member_count: None,
-                disabled: false,
-            })
-            .collect();
+        // 课程列表/通讯录任一端登录态抖动时，不要整表 500——能返回的部分都返回。
+        let mut out: Vec<Conversation> = match self.client.groups() {
+            Ok(groups) => groups
+                .into_iter()
+                .map(|group| Conversation {
+                    platform: "zhihuishu".to_owned(),
+                    id: group.id,
+                    native_id: Some(group.course_id),
+                    name: if group.name == group.course_name || group.course_name.is_empty() {
+                        group.name
+                    } else {
+                        format!("{} · {}", group.course_name, group.name)
+                    },
+                    avatar: group.avatar,
+                    kind: ConversationKind::Group,
+                    member_count: None,
+                    disabled: false,
+                })
+                .collect(),
+            Err(error) => {
+                eprintln!("[zhihuishu] 课程群列表失败，继续拼其他会话: {error:#}");
+                Vec::new()
+            }
+        };
         // TIM 自建的 `@TGS#...` 孤儿群不进智慧树关系列表，从最近会话补进来方便联调。
         if let Ok(extra) = self.tim_orphan_groups() {
             for group in extra {
@@ -266,34 +291,48 @@ impl MessagingBackend for ZhihuishuChatService {
             }
         }
         // 真人同学私聊（排除 AI 学伴 / 群）。
-        if let Ok(contacts) = self.client.contacts() {
-            for contact in contacts.into_iter().filter(|c| c.is_classmate_direct()) {
-                if out.iter().any(|existing| existing.id == contact.id) {
-                    continue;
+        match self.client.contacts() {
+            Ok(contacts) => {
+                for contact in contacts.into_iter().filter(|c| c.is_classmate_direct()) {
+                    if out.iter().any(|existing| existing.id == contact.id) {
+                        continue;
+                    }
+                    out.push(Conversation {
+                        platform: "zhihuishu".to_owned(),
+                        id: contact.id,
+                        native_id: contact.tag.clone(),
+                        name: contact.name,
+                        avatar: contact.avatar,
+                        kind: ConversationKind::Direct,
+                        member_count: Some(2),
+                        disabled: false,
+                    });
                 }
-                out.push(Conversation {
-                    platform: "zhihuishu".to_owned(),
-                    id: contact.id,
-                    native_id: contact.tag.clone(),
-                    name: contact.name,
-                    avatar: contact.avatar,
-                    kind: ConversationKind::Direct,
-                    member_count: Some(2),
-                    disabled: false,
-                });
             }
+            Err(error) => {
+                eprintln!("[zhihuishu] 通讯录失败，同学私聊暂未并入列表: {error:#}");
+            }
+        }
+        if out.is_empty() {
+            anyhow::bail!("智慧树会话列表为空（课程群与通讯录都不可用，请检查 polymas cookie）");
         }
         Ok(out)
     }
 
     fn list_members(&self, conversation_id: &str) -> Result<Vec<ConversationMember>> {
         if self.is_direct_peer(conversation_id) {
+            let peer_id = self.peer_id(conversation_id);
             let contacts = self.client.contacts().unwrap_or_default();
-            let peer = contacts
-                .iter()
-                .find(|contact| contact.id == conversation_id)
-                .with_context(|| format!("通讯录里没有同学 {conversation_id}"))?;
+            let peer = contacts.iter().find(|contact| contact.id == peer_id);
             let me_id = self.client.user_id().to_owned();
+            let (peer_name, peer_avatar, peer_tag) = match peer {
+                Some(contact) => (
+                    contact.name.clone(),
+                    contact.avatar.clone(),
+                    contact.tag.clone(),
+                ),
+                None => (peer_id.to_owned(), None, None),
+            };
             return Ok(vec![
                 ConversationMember {
                     platform: "zhihuishu".to_owned(),
@@ -305,10 +344,10 @@ impl MessagingBackend for ZhihuishuChatService {
                 },
                 ConversationMember {
                     platform: "zhihuishu".to_owned(),
-                    id: peer.id.clone(),
-                    native_id: peer.tag.clone(),
-                    name: peer.name.clone(),
-                    avatar: peer.avatar.clone(),
+                    id: peer_id.to_owned(),
+                    native_id: peer_tag,
+                    name: peer_name,
+                    avatar: peer_avatar,
                     role: Some("peer".to_owned()),
                 },
             ]);
@@ -481,7 +520,7 @@ impl MessagingBackend for ZhihuishuChatService {
         let user = self.client.user_id().to_owned();
         let sender = user.clone();
         let sig = self.client.user_sig()?;
-        let peer = conversation_id.to_owned();
+        let peer = self.peer_id(conversation_id).to_owned();
         let body = text.to_owned();
         let direct = self.is_direct_peer(conversation_id);
         let ack = block_on(async move {
@@ -526,7 +565,7 @@ impl MessagingBackend for ZhihuishuChatService {
     fn recall(&self, conversation_id: &str, message_id: &str) -> Result<()> {
         let user = self.client.user_id().to_owned();
         let sig = self.client.user_sig()?;
-        let peer = conversation_id.to_owned();
+        let peer = self.peer_id(conversation_id).to_owned();
         if self.is_direct_peer(conversation_id) {
             let key = message_id
                 .strip_prefix("c2c:")

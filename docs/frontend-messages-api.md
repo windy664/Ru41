@@ -208,14 +208,18 @@ POST /api/v1/messages/{platform}/conversations/{id}/members/remove  { "member_id
 
 - `platform = "zhihuishu"`；凭证复用 polymas 的 cookie 文件
   （`POLYMAS_COOKIE_FILE`，缺省 `~/.local/share/polymas-openai/cookies.json`）；
-- 已提供：**群列表**、**群历史**、**群成员**、**发消息**、**撤回**、**邀请/移除成员**；
+- 已提供：**群列表**、**群历史**、**群成员**、**发消息**、**撤回**、**邀请/移除成员**、
+  **同学私聊**（`capabilities.direct = true`）；
 - 未提供：建群、改名、解散（能力声明 `false`）；
+- **AI 学伴**（小德/安安/职引）不进统一消息列表——走 polymas 网关，不是同学 IM；
 - 群 `id` 是智慧树的 `friendNid`，`native_id` 是课程 id；
+- 同学私聊 `id` 是对方 `friendNid`（如何毅 `PKaQP6z7ra`），`kind = "direct"`，
+  `native_id` 为标签（如「学生」）；
 - 历史接口只返回文本/附件类消息，**跳过“加入群聊”等系统提示和已撤回消息**；
 - `timestamp` 按平台墙钟（UTC+8）换算成 Unix 毫秒；
-- 发消息走腾讯云 IM（TIM），返回的 `id` 形如 `seq:<序号>`；
-  撤回既接受它，也接受历史里的 `msgId`；
-- ✅ 发送/撤回/拉取均已在**自建测试群**验证；仍不要往课程群/他人群发言。
+- 群发消息走 TIM，返回的 `id` 形如 `seq:<序号>`；撤回既接受它，也接受历史里的 `msgId`；
+- 私聊发消息返回 / 历史上翻的 `id` 形如 `c2c:{seq}_{random}_{time}`，撤回用这个完整 id；
+- ✅ 群：自建测试群已验证；私聊：对何毅发送「。」已验证。仍不要往课程群乱发言。
 - `@TGS#...` 的 TIM 群历史会自动走 TIM 拉取（不走智慧树 REST）。
 
 ## 9. 错误
