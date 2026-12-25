@@ -401,14 +401,20 @@ impl TimConnection {
                 }),
             )
             .await?;
+        // C2C 回执常见字段：MsgKey = `{seq}_{random}_{timestamp}`；MsgSeq 也可能缺失。
+        let msg_key = stringish(&body, &["MsgKey", "msgKey"]);
+        let (key_seq, key_random, key_time) = parse_c2c_msg_key(&msg_key);
         Ok(TimSendAck {
-            sequence: intish(&body, &["MsgSeq", "msgSeq"]).map(|v| v as u64),
-            random: Some(
-                intish(&body, &["MsgRandom", "msgRandom"])
-                    .map(|v| v as u32)
-                    .unwrap_or(random),
-            ),
-            time: intish(&body, &["MsgTimeStamp", "MsgTime", "msgTime"]).or(Some(client_time)),
+            sequence: intish(&body, &["MsgSeq", "msgSeq"])
+                .map(|v| v as u64)
+                .or(key_seq),
+            random: intish(&body, &["MsgRandom", "msgRandom"])
+                .map(|v| v as u32)
+                .or(key_random)
+                .or(Some(random)),
+            time: intish(&body, &["MsgTimeStamp", "MsgTime", "msgTime"])
+                .or(key_time)
+                .or(Some(client_time)),
         })
     }
 
@@ -784,6 +790,15 @@ fn message_text(message: Message) -> Option<String> {
 
 fn random_seq() -> u64 {
     rand::random::<u64>() % 2_415_919_103
+}
+
+/// 解析 C2C `MsgKey`：`{seq}_{random}_{timestampSeconds}`。
+fn parse_c2c_msg_key(msg_key: &str) -> (Option<u64>, Option<u32>, Option<i64>) {
+    let mut parts = msg_key.split('_');
+    let seq = parts.next().and_then(|s| s.parse::<u64>().ok());
+    let random = parts.next().and_then(|s| s.parse::<u32>().ok());
+    let time = parts.next().and_then(|s| s.parse::<i64>().ok());
+    (seq, random, time)
 }
 
 fn stringish(body: &Value, keys: &[&str]) -> String {

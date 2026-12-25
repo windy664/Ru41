@@ -77,6 +77,18 @@ pub struct ZhihuishuContact {
     pub source: Option<String>,
     pub course_names: Option<String>,
     pub unread: i64,
+    /// `friendUserType`：`REAL_USER` / `SMART_ROBOT` / `GROUP` …
+    pub user_type: Option<String>,
+    /// `appType`：`USER_SINGLE_CHAT` / `AUTO_SMART_ROBOT` / `GROUP_CHAT` …
+    pub app_type: Option<String>,
+}
+
+impl ZhihuishuContact {
+    /// 真人同学私聊（排除 AI 学伴与群）。
+    pub fn is_classmate_direct(&self) -> bool {
+        self.user_type.as_deref() == Some("REAL_USER")
+            && self.app_type.as_deref() == Some("USER_SINGLE_CHAT")
+    }
 }
 
 /// 一条群历史消息（只读）。
@@ -91,6 +103,8 @@ pub struct ZhihuishuMessage {
     pub kind: MessageKind,
     /// TIM 消息序号（撤回用）。
     pub seq: Option<u64>,
+    /// C2C 撤回三元组：`{seq}_{random}_{timestamp}`（秒）。
+    pub msg_key: Option<String>,
 }
 
 /// 智慧树群聊只读客户端。
@@ -234,6 +248,14 @@ impl ZhihuishuChatClient {
                         .get("unreadMsgNumber")
                         .and_then(Value::as_i64)
                         .unwrap_or(0),
+                    user_type: item
+                        .get("friendUserType")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    app_type: item
+                        .get("appType")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
                 });
             }
             let total_page = data
@@ -589,6 +611,11 @@ fn parse_history_item(item: &Value) -> Option<ZhihuishuMessage> {
         v.as_u64()
             .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
     });
+    let msg_key = item
+        .get("msgKey")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     Some(ZhihuishuMessage {
         id,
         sender_id,
@@ -597,6 +624,7 @@ fn parse_history_item(item: &Value) -> Option<ZhihuishuMessage> {
         text,
         kind,
         seq,
+        msg_key,
     })
 }
 

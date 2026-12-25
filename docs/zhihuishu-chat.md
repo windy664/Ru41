@@ -155,15 +155,16 @@ curl -H "Authorization: Bearer $RU41_API_TOKEN" \
 - Ru41 的 `members` 现在会先取通讯录，把 TIM 昵称替换成平台真名（取不到才回退昵称）；
 - 对真人学生直接 `getMessageList({conversationID: "C2C<uid>"})` 在未聊过时返回 0 条；
   发第一条 C2C 才会建立会话。适配器里已有 `send_c2c_text` / `recall_c2c_message`；
-- **2026-12-25**：对何毅（`PKaQP6z7ra`）实测发送 C2C「。」，TIM 返回成功
-  （无 ErrorCode）；统一消息 HTTP 仍未开放 `direct`（`capabilities.direct=false`）。
+- **2026-12-25**：对何毅（`PKaQP6z7ra`）实测发送 C2C「。」；统一消息已开放
+  `capabilities.direct=true`：通讯录真人进 `conversations`（`kind=direct`），
+  历史走 REST，发送/撤回走 TIM；消息 id 为 `c2c:{seq}_{random}_{time}`。
 
 结论：
 
 - 能进**群对话**（列表/历史/成员/发撤回，已进统一接口）；
-- **同学私聊**底层 TIM C2C 可发，但还没挂进 `/api/v1/messages`；
-- AI 学伴会话是另一类 C2C（助手账号），也未进统一接口；
-- 通讯录范围以群成员 / friend list 为准。
+- **同学私聊**已进统一接口（仅 `REAL_USER` + `USER_SINGLE_CHAT`，不含 AI 学伴）；
+- AI 学伴仍走 polymas 网关，不进 `/api/v1/messages`；
+- 通讯录范围以 friend list 为准。
 
 ## 6. 明确不做 / 未验证
 

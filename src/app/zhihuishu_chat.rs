@@ -3,7 +3,7 @@
 //! 复用 `adapters::zhihuishu`（底层是 polymas 的 cookie/请求头/上游常量）。
 //! 发送/撤回/建群等写操作**不接入**：当前只读，避免在他人聊天里发言。
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -103,11 +103,57 @@ impl ZhihuishuChatService {
             .collect())
     }
 
+    /// 真人同学私聊：通讯录里 `REAL_USER` + `USER_SINGLE_CHAT`。
+    fn is_direct_peer(&self, conversation_id: &str) -> bool {
+        self.client
+            .contacts()
+            .ok()
+            .into_iter()
+            .flatten()
+            .any(|contact| contact.id == conversation_id && contact.is_classmate_direct())
+    }
+
+    fn map_rest_message(
+        conversation_id: &str,
+        message: crate::adapters::zhihuishu::ZhihuishuMessage,
+        prefer_c2c_key: bool,
+    ) -> ConversationMessage {
+        let id = if prefer_c2c_key {
+            message
+                .msg_key
+                .as_deref()
+                .filter(|key| !key.is_empty())
+                .map(|key| format!("c2c:{key}"))
+                .unwrap_or(message.id)
+        } else {
+            message.id
+        };
+        ConversationMessage {
+            platform: "zhihuishu".to_owned(),
+            id,
+            conversation_id: conversation_id.to_owned(),
+            sender_id: message.sender_id,
+            sender_name: message.sender_name,
+            timestamp: message.timestamp,
+            text: message.text,
+            kind: message.kind,
+        }
+    }
+
     fn fetch_history_pool(
         &self,
         conversation_id: &str,
         days: i64,
     ) -> Result<Vec<ConversationMessage>> {
+        // 同学私聊：REST `/chatim/.../history` 的 toUserNid = 对方 friendNid。
+        if self.is_direct_peer(conversation_id) {
+            return Ok(self
+                .client
+                .history(conversation_id, days, HISTORY_POOL_CAP)?
+                .into_iter()
+                .map(|message| Self::map_rest_message(conversation_id, message, true))
+                .collect());
+        }
         // TIM 自动生成的群（@TGS#...）不在智慧树 REST 历史里，改用 TIM 漫游。
         if conversation_id.starts_with("@TGS#") {
             if let Ok(messages) = self.client.history(conversation_id, days, HISTORY_POOL_CAP)
@@ -115,16 +161,7 @@ impl ZhihuishuChatService {
             {
                 return Ok(messages
                     .into_iter()
-                    .map(|message| ConversationMessage {
-                        platform: "zhihuishu".to_owned(),
-                        id: message.id,
-                        conversation_id: conversation_id.to_owned(),
-                        sender_id: message.sender_id,
-                        sender_name: message.sender_name,
-                        timestamp: message.timestamp,
-                        text: message.text,
-                        kind: message.kind,
-                    })
+                    .map(|message| Self::map_rest_message(conversation_id, message, false))
                     .collect());
             }
             let user = self.client.user_id().to_owned();
@@ -156,20 +193,12 @@ impl ZhihuishuChatService {
                 })
                 .collect());
         }
+        // 课程群：REST 历史。
         Ok(self
             .client
             .history(conversation_id, days, HISTORY_POOL_CAP)?
             .into_iter()
-            .map(|message| ConversationMessage {
-                platform: "zhihuishu".to_owned(),
-                id: message.id,
-                conversation_id: conversation_id.to_owned(),
-                sender_id: message.sender_id,
-                sender_name: message.sender_name,
-                timestamp: message.timestamp,
-                text: message.text,
-                kind: message.kind,
-            })
+            .map(|message| Self::map_rest_message(conversation_id, message, false))
             .collect())
     }
 }
@@ -203,7 +232,7 @@ impl MessagingBackend for ZhihuishuChatService {
             // 邀请/移除已在自建测试群 + 真实成员验证（验证后已移除）。
             add_members: true,
             remove_members: true,
-            direct: false,
+            direct: true,
         }
     }
 
@@ -236,10 +265,54 @@ impl MessagingBackend for ZhihuishuChatService {
                 out.push(group);
             }
         }
+        // 真人同学私聊（排除 AI 学伴 / 群）。
+        if let Ok(contacts) = self.client.contacts() {
+            for contact in contacts.into_iter().filter(|c| c.is_classmate_direct()) {
+                if out.iter().any(|existing| existing.id == contact.id) {
+                    continue;
+                }
+                out.push(Conversation {
+                    platform: "zhihuishu".to_owned(),
+                    id: contact.id,
+                    native_id: contact.tag.clone(),
+                    name: contact.name,
+                    avatar: contact.avatar,
+                    kind: ConversationKind::Direct,
+                    member_count: Some(2),
+                    disabled: false,
+                });
+            }
+        }
         Ok(out)
     }
 
     fn list_members(&self, conversation_id: &str) -> Result<Vec<ConversationMember>> {
+        if self.is_direct_peer(conversation_id) {
+            let contacts = self.client.contacts().unwrap_or_default();
+            let peer = contacts
+                .iter()
+                .find(|contact| contact.id == conversation_id)
+                .with_context(|| format!("通讯录里没有同学 {conversation_id}"))?;
+            let me_id = self.client.user_id().to_owned();
+            return Ok(vec![
+                ConversationMember {
+                    platform: "zhihuishu".to_owned(),
+                    id: me_id,
+                    native_id: None,
+                    name: "我".to_owned(),
+                    avatar: None,
+                    role: Some("self".to_owned()),
+                },
+                ConversationMember {
+                    platform: "zhihuishu".to_owned(),
+                    id: peer.id.clone(),
+                    native_id: peer.tag.clone(),
+                    name: peer.name.clone(),
+                    avatar: peer.avatar.clone(),
+                    role: Some("peer".to_owned()),
+                },
+            ]);
+        }
         {
             let guard = self
                 .members_cache
@@ -371,6 +444,10 @@ impl MessagingBackend for ZhihuishuChatService {
     }
 
     fn add_members(&self, conversation_id: &str, member_ids: &[String]) -> Result<()> {
+        ensure!(
+            !self.is_direct_peer(conversation_id),
+            "同学私聊不支持邀请成员"
+        );
         let user = self.client.user_id().to_owned();
         let sig = self.client.user_sig()?;
         let group = conversation_id.to_owned();
@@ -384,6 +461,10 @@ impl MessagingBackend for ZhihuishuChatService {
     }
 
     fn remove_member(&self, conversation_id: &str, member_id: &str) -> Result<()> {
+        ensure!(
+            !self.is_direct_peer(conversation_id),
+            "同学私聊不支持移除成员"
+        );
         let user = self.client.user_id().to_owned();
         let sig = self.client.user_sig()?;
         let group = conversation_id.to_owned();
@@ -400,23 +481,39 @@ impl MessagingBackend for ZhihuishuChatService {
         let user = self.client.user_id().to_owned();
         let sender = user.clone();
         let sig = self.client.user_sig()?;
-        let group = conversation_id.to_owned();
+        let peer = conversation_id.to_owned();
         let body = text.to_owned();
+        let direct = self.is_direct_peer(conversation_id);
         let ack = block_on(async move {
             let mut connection = TimConnection::connect(&user, &sig).await?;
-            connection.send_group_text(&group, &body).await
+            if direct {
+                connection.send_c2c_text(&peer, &body).await
+            } else {
+                connection.send_group_text(&peer, &body).await
+            }
         })?;
         self.invalidate_history(conversation_id);
-        let id = ack
-            .sequence
-            .map(|sequence| format!("seq:{sequence}"))
-            .unwrap_or_else(|| format!("tim:{}", chrono::Utc::now().timestamp_millis()));
+        let id = if direct {
+            match (ack.sequence, ack.random, ack.time) {
+                (Some(seq), Some(random), Some(time)) => format!("c2c:{seq}_{random}_{time}"),
+                _ => format!("tim:{}", chrono::Utc::now().timestamp_millis()),
+            }
+        } else {
+            ack.sequence
+                .map(|sequence| format!("seq:{sequence}"))
+                .unwrap_or_else(|| format!("tim:{}", chrono::Utc::now().timestamp_millis()))
+        };
+        let sender_name = if direct {
+            Some("我".to_owned())
+        } else {
+            None
+        };
         Ok(ConversationMessage {
             platform: "zhihuishu".to_owned(),
             id,
             conversation_id: conversation_id.to_owned(),
             sender_id: sender,
-            sender_name: None,
+            sender_name,
             timestamp: ack
                 .time
                 .map(|seconds| seconds * 1000)
@@ -427,6 +524,39 @@ impl MessagingBackend for ZhihuishuChatService {
     }
 
     fn recall(&self, conversation_id: &str, message_id: &str) -> Result<()> {
+        let user = self.client.user_id().to_owned();
+        let sig = self.client.user_sig()?;
+        let peer = conversation_id.to_owned();
+        if self.is_direct_peer(conversation_id) {
+            let key = message_id
+                .strip_prefix("c2c:")
+                .unwrap_or(message_id)
+                .to_owned();
+            let (seq, random, time) = {
+                let mut parts = key.split('_');
+                let seq = parts
+                    .next()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .context("私聊撤回 id 缺少 seq（期望 c2c:seq_random_time）")?;
+                let random = parts
+                    .next()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .context("私聊撤回 id 缺少 random")?;
+                let time = parts
+                    .next()
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .context("私聊撤回 id 缺少 timestamp")?;
+                (seq, random, time)
+            };
+            block_on(async move {
+                let mut connection = TimConnection::connect(&user, &sig).await?;
+                connection
+                    .recall_c2c_message(&peer, seq, random, time)
+                    .await
+            })?;
+            self.invalidate_history(conversation_id);
+            return Ok(());
+        }
         let sequence = if let Some(rest) = message_id.strip_prefix("seq:") {
             rest.parse::<u64>().context("撤回序号不是数字")?
         } else {
@@ -437,12 +567,9 @@ impl MessagingBackend for ZhihuishuChatService {
                 .and_then(|message| message.seq)
                 .with_context(|| format!("最近 30 天找不到消息 {message_id} 的 TIM 序号"))?
         };
-        let user = self.client.user_id().to_owned();
-        let sig = self.client.user_sig()?;
-        let group = conversation_id.to_owned();
         block_on(async move {
             let mut connection = TimConnection::connect(&user, &sig).await?;
-            connection.recall_group_message(&group, sequence).await
+            connection.recall_group_message(&peer, sequence).await
         })?;
         self.invalidate_history(conversation_id);
         Ok(())
@@ -476,9 +603,9 @@ mod tests {
             // 邀请/移除已在自建测试群 + 真实成员验证（验证后已移除）。
             add_members: true,
             remove_members: true,
-            direct: false,
+            direct: true,
         };
-        assert!(caps.history && caps.members && caps.send_text && caps.recall);
+        assert!(caps.history && caps.members && caps.send_text && caps.recall && caps.direct);
         assert!(!caps.create_conversation && !caps.dissolve_conversation);
     }
 }
