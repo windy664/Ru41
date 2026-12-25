@@ -140,26 +140,30 @@ curl -H "Authorization: Bearer $RU41_API_TOKEN" \
 
 ## 5. 通讯录 / 单聊探查（2026-12-25）
 
-只读拉过 TIM 的通讯录与会话，**没有给任何真人发消息**：
+和 **polymas-openai 课程 AI 网关**不是同一条链路：网关是 OpenAI 兼容的学伴
+对话；同学/群聊走腾讯云 IM（TIM）。两边**共用** polymas 的 cookie / 请求头 /
+`user-sig`，但协议与产品面不同。
 
 - `getFriendList` → 空（智慧树没有把同学做成 TIM 好友）；
-- `getConversationList` → 12 个会话：课程群 6 个 + AI 助手单聊若干
-  （“小德”“安安”“职引”等）；**没有真人学生单聊**；
+- `getConversationList` → 课程群 + AI 助手单聊若干（“小德”“安安”“职引”等）；
+  真人学生单聊在没发过消息前通常不出现；
 - 同学名单从**群成员**拿：`get_group_member_info` + `profile.portrait_get_all`；
 - **真实姓名来源**：`POST /chatim-user/v2/query/friend/list`
   body `{"userNid":"<自己>","terminalType":"PC","roleTypeForPC":"PC_STUDENT","pageNo":1,"pageSize":50,"excludeFriendNids":[]}`
   → `data.list[].friendNid / friendNickName / friendUserTagDesc / friendAvatar / courseNames`；
   官方前端的通讯录就是这条（何毅的 `friendNickName` 是“何毅”，不是 TIM 昵称“在何之洲”）；
 - Ru41 的 `members` 现在会先取通讯录，把 TIM 昵称替换成平台真名（取不到才回退昵称）；
-- 对真人学生直接 `getMessageList({conversationID: "C2C<uid>"})` 返回 0 条；
-  说明双方没有已存在的单聊。要“开一个单聊”只能发第一条消息——**不发**；
-- 通讯录里 `appType = USER_SINGLE_CHAT`，点开就是空单聊；只读能进，发消息才算建立会话。
+- 对真人学生直接 `getMessageList({conversationID: "C2C<uid>"})` 在未聊过时返回 0 条；
+  发第一条 C2C 才会建立会话。适配器里已有 `send_c2c_text` / `recall_c2c_message`；
+- **2026-12-25**：对何毅（`PKaQP6z7ra`）实测发送 C2C「。」，TIM 返回成功
+  （无 ErrorCode）；统一消息 HTTP 仍未开放 `direct`（`capabilities.direct=false`）。
 
 结论：
 
-- 能进**群对话**（列表/历史/成员）；
-- 不能在不发消息的前提下进学生**单聊**（没有现成会话）；
-- 通讯录范围以群成员为准。
+- 能进**群对话**（列表/历史/成员/发撤回，已进统一接口）；
+- **同学私聊**底层 TIM C2C 可发，但还没挂进 `/api/v1/messages`；
+- AI 学伴会话是另一类 C2C（助手账号），也未进统一接口；
+- 通讯录范围以群成员 / friend list 为准。
 
 ## 6. 明确不做 / 未验证
 
