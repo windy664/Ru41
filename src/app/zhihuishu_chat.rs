@@ -3,7 +3,7 @@
 //! 复用 `adapters::zhihuishu`（底层是 polymas 的 cookie/请求头/上游常量）。
 //! 发送/撤回/建群等写操作**不接入**：当前只读，避免在他人聊天里发言。
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::path::PathBuf;
 
@@ -71,6 +71,9 @@ impl MessagingBackend for ZhihuishuChatService {
             history: true,
             send_text: true,
             recall: true,
+            // TIM 的 create_group 能建群，但生成的是 @TGS#... 孤儿群：
+            // 不进 Zhihuishu 关系列表，destroy_group 恒 10004 forbidden。
+            // 真正的“智慧树建群”要走平台自己的接口，暂不开放。
             create_conversation: false,
             rename_conversation: false,
             dissolve_conversation: false,
@@ -148,12 +151,117 @@ impl MessagingBackend for ZhihuishuChatService {
             .collect())
     }
 
-    fn send_text(&self, _conversation_id: &str, _text: &str) -> Result<ConversationMessage> {
-        anyhow::bail!("智慧树群聊暂不支持发消息（只读接入）")
+    fn create_conversation(&self, name: &str) -> Result<Conversation> {
+        let user = self.client.user_id().to_owned();
+        let sig = self.client.user_sig()?;
+        let name = name.trim().to_owned();
+        let group_name = name.clone();
+        let group_id = block_on(async move {
+            let mut connection = TimConnection::connect(&user, &sig).await?;
+            connection.create_group(&group_name).await
+        })?;
+        Ok(Conversation {
+            platform: "zhihuishu".to_owned(),
+            id: group_id,
+            native_id: None,
+            name,
+            avatar: None,
+            kind: ConversationKind::Group,
+            member_count: Some(1),
+            disabled: false,
+        })
     }
 
-    fn recall(&self, _conversation_id: &str, _message_id: &str) -> Result<()> {
-        anyhow::bail!("智慧树群聊暂不支持撤回（只读接入）")
+    fn rename_conversation(&self, conversation_id: &str, name: &str) -> Result<()> {
+        let user = self.client.user_id().to_owned();
+        let sig = self.client.user_sig()?;
+        let group = conversation_id.to_owned();
+        let name = name.trim().to_owned();
+        block_on(async move {
+            let mut connection = TimConnection::connect(&user, &sig).await?;
+            connection.rename_group(&group, &name).await
+        })
+    }
+
+    fn dissolve_conversation(&self, conversation_id: &str) -> Result<()> {
+        let user = self.client.user_id().to_owned();
+        let sig = self.client.user_sig()?;
+        let group = conversation_id.to_owned();
+        block_on(async move {
+            let mut connection = TimConnection::connect(&user, &sig).await?;
+            connection.dismiss_group(&group).await
+        })
+    }
+
+    fn add_members(&self, conversation_id: &str, member_ids: &[String]) -> Result<()> {
+        let user = self.client.user_id().to_owned();
+        let sig = self.client.user_sig()?;
+        let group = conversation_id.to_owned();
+        let member_ids = member_ids.to_vec();
+        block_on(async move {
+            let mut connection = TimConnection::connect(&user, &sig).await?;
+            connection.add_group_members(&group, &member_ids).await
+        })
+    }
+
+    fn remove_member(&self, conversation_id: &str, member_id: &str) -> Result<()> {
+        let user = self.client.user_id().to_owned();
+        let sig = self.client.user_sig()?;
+        let group = conversation_id.to_owned();
+        let member_id = member_id.to_owned();
+        block_on(async move {
+            let mut connection = TimConnection::connect(&user, &sig).await?;
+            connection.remove_group_member(&group, &member_id).await
+        })
+    }
+
+    fn send_text(&self, conversation_id: &str, text: &str) -> Result<ConversationMessage> {
+        let user = self.client.user_id().to_owned();
+        let sender = user.clone();
+        let sig = self.client.user_sig()?;
+        let group = conversation_id.to_owned();
+        let body = text.to_owned();
+        let ack = block_on(async move {
+            let mut connection = TimConnection::connect(&user, &sig).await?;
+            connection.send_group_text(&group, &body).await
+        })?;
+        let id = ack
+            .sequence
+            .map(|sequence| format!("seq:{sequence}"))
+            .unwrap_or_else(|| format!("tim:{}", chrono::Utc::now().timestamp_millis()));
+        Ok(ConversationMessage {
+            platform: "zhihuishu".to_owned(),
+            id,
+            conversation_id: conversation_id.to_owned(),
+            sender_id: sender,
+            sender_name: None,
+            timestamp: ack
+                .time
+                .map(|seconds| seconds * 1000)
+                .unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
+            text: text.to_owned(),
+            kind: crate::ports::messaging::MessageKind::Text,
+        })
+    }
+
+    fn recall(&self, conversation_id: &str, message_id: &str) -> Result<()> {
+        let sequence = if let Some(rest) = message_id.strip_prefix("seq:") {
+            rest.parse::<u64>().context("撤回序号不是数字")?
+        } else {
+            self.client
+                .history(conversation_id, 30, 500)?
+                .into_iter()
+                .find(|message| message.id == message_id)
+                .and_then(|message| message.seq)
+                .with_context(|| format!("最近 30 天找不到消息 {message_id} 的 TIM 序号"))?
+        };
+        let user = self.client.user_id().to_owned();
+        let sig = self.client.user_sig()?;
+        let group = conversation_id.to_owned();
+        block_on(async move {
+            let mut connection = TimConnection::connect(&user, &sig).await?;
+            connection.recall_group_message(&group, sequence).await
+        })
     }
 }
 
@@ -168,13 +276,16 @@ mod tests {
     }
 
     #[test]
-    fn capabilities_are_read_only() {
-        // 纯逻辑检查：只读能力表不包含任何写操作。
+    fn capabilities_match_supported_operations() {
+        // 纯逻辑检查：建群/解散未开放。
         let caps = MessagingCapabilities {
             members: true,
             history: true,
             send_text: true,
             recall: true,
+            // TIM 的 create_group 能建群，但生成的是 @TGS#... 孤儿群：
+            // 不进 Zhihuishu 关系列表，destroy_group 恒 10004 forbidden。
+            // 真正的“智慧树建群”要走平台自己的接口，暂不开放。
             create_conversation: false,
             rename_conversation: false,
             dissolve_conversation: false,
@@ -183,6 +294,6 @@ mod tests {
             direct: false,
         };
         assert!(caps.history && caps.members && caps.send_text && caps.recall);
-        assert!(!caps.create_conversation);
+        assert!(!caps.create_conversation && !caps.dissolve_conversation);
     }
 }

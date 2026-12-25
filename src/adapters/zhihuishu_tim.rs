@@ -28,6 +28,11 @@ const SDKABILITY: i64 = 75_689_843;
 const PLATFORM_WEB: i64 = 7;
 const WS_URL: &str = "wss://wss.im.qcloud.com/info";
 
+const CREATE_GROUP: &str = "group_open_http_svc.create_group";
+const DESTROY_GROUP: &str = "group_open_http_svc.destroy_group";
+const MODIFY_GROUP: &str = "group_open_http_svc.modify_group_base_info";
+const ADD_GROUP_MEMBER: &str = "group_open_http_svc.add_group_member";
+const DELETE_GROUP_MEMBER: &str = "group_open_http_svc.delete_group_member";
 const SEND_GROUP_MSG: &str = "group_open_http_svc.send_group_msg";
 const RECALL_GROUP_MSG: &str = "group_open_http_svc.group_msg_recall";
 const SELF_MEMBER_INFO: &str = "group_open_http_svc.get_group_self_member_info";
@@ -392,6 +397,71 @@ impl TimConnection {
             sequence: intish(&body, &["MsgSeq", "msgSeq", "sequence"]).map(|v| v as u64),
             time: intish(&body, &["MsgTime", "msgTime", "time"]),
         })
+    }
+
+    /// 建一个群（**会真实创建**；测试后请用 [`Self::dismiss_group`] 解散）。
+    pub async fn create_group(&mut self, name: &str) -> Result<String> {
+        ensure!(!name.trim().is_empty(), "群名不能为空");
+        let body = self
+            .request(
+                CREATE_GROUP,
+                json!({
+                    "Type": "Private",
+                    "Name": name,
+                    "Owner_Account": self.user_id,
+                    "WebPushFlag": 1,
+                    "FaceUrl": ""
+                }),
+            )
+            .await?;
+        let group_id = stringish(&body, &["GroupId", "groupID", "GroupID"]);
+        ensure!(!group_id.is_empty(), "TIM 建群没有返回 GroupId");
+        Ok(group_id)
+    }
+
+    /// 解散群（群主）。
+    pub async fn dismiss_group(&mut self, group_id: &str) -> Result<()> {
+        ensure!(!group_id.trim().is_empty(), "群 id 不能为空");
+        self.request(DESTROY_GROUP, json!({ "GroupId": group_id }))
+            .await?;
+        Ok(())
+    }
+
+    /// 改群名。
+    pub async fn rename_group(&mut self, group_id: &str, name: &str) -> Result<()> {
+        ensure!(!group_id.trim().is_empty(), "群 id 不能为空");
+        ensure!(!name.trim().is_empty(), "群名不能为空");
+        self.request(MODIFY_GROUP, json!({ "GroupId": group_id, "Name": name }))
+            .await?;
+        Ok(())
+    }
+
+    /// 邀请成员（**未做真实邀请测试**）。
+    pub async fn add_group_members(&mut self, group_id: &str, user_ids: &[String]) -> Result<()> {
+        ensure!(!group_id.trim().is_empty(), "群 id 不能为空");
+        ensure!(!user_ids.is_empty(), "成员列表不能为空");
+        let members: Vec<Value> = user_ids
+            .iter()
+            .map(|id| json!({ "Member_Account": id }))
+            .collect();
+        self.request(
+            ADD_GROUP_MEMBER,
+            json!({ "GroupId": group_id, "MemberList": members }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// 移除成员（**未做真实移除测试**）。
+    pub async fn remove_group_member(&mut self, group_id: &str, user_id: &str) -> Result<()> {
+        ensure!(!group_id.trim().is_empty(), "群 id 不能为空");
+        ensure!(!user_id.trim().is_empty(), "成员 id 不能为空");
+        self.request(
+            DELETE_GROUP_MEMBER,
+            json!({ "GroupId": group_id, "MemberToDel_Account": [user_id] }),
+        )
+        .await?;
+        Ok(())
     }
 
     /// 撤回一条群消息（**未做真实撤回测试**）。

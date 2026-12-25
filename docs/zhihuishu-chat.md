@@ -104,7 +104,23 @@ curl -H "Authorization: Bearer $RU41_API_TOKEN" \
   "http://127.0.0.1:4141/api/v1/messages/zhihuishu/conversations/<friendNid>/history?days=30&limit=100"
 ```
 
-## 4. 明确不做 / 未验证
+## 4. 建群实验（2026-12-25）
+
+用 TIM 客户端协议实测：
+
+- `group_open_http_svc.create_group`
+  body `{"Type":"Private","Name":"...","Owner_Account":"<uid>","WebPushFlag":1,"FaceUrl":""}`
+  → **可以建群**，返回 `GroupId`（形如 `@TGS#1IG5LOLVB`）；
+- 但这是一个**孤儿群**：不在智慧树 `relation/new/agent/list` 里，智慧树 UI 看不到；
+- `group_open_http_svc.destroy_group`（`{"GroupId":"..."}`）对普通账号恒返回
+  `10004 forbidden`，官方 Web SDK 也一样——**用户无法自行解散**；
+- 因此「TIM 建群」**没有作为智慧树能力开放**：能力声明里建群/改名/解散仍是 `false`。
+  真正的“智慧树建群”需要平台自己的接口（尚未找到/未验证）。
+
+> 测试遗留群：`@TGS#1IG5LOLVB`，名称 `ru41-tim-test-1798192706（可删）`。
+> 用户侧无法解散，需要平台/腾讯云后台清理。
+
+## 5. 明确不做 / 未验证
 
 - **不跑真实发送测试**：发送/撤回只做代码实现，测试阶段不往任何群发言；
 - **加入群聊**：入口没有意义（用户 2026-12-25 明确指出），不再验证；
