@@ -9,7 +9,7 @@ use ru41::bootstrap::assembly::{
 use ru41::bootstrap::store::{open_run_events, open_store, resolve as resolve_store};
 use ru41::{
     app::{
-        calendar_cloud::{CalendarCloudOptions, merge_occurrences},
+        calendar_cloud::{CalendarCloudOptions, cache_cloud_occurrences, merge_occurrences},
         schedule::ScheduleService,
         task::TaskService,
         todo::TodoService,
@@ -701,6 +701,7 @@ async fn main() -> Result<()> {
                 }
                 EventCommand::List { days } => {
                     let mut items = service.upcoming(now, days, 100)?;
+                    let cache_store = service.store().clone();
                     if let Some(cloud) = cloud {
                         let end = now + days * 86_400;
                         match tokio::task::spawn_blocking(move || {
@@ -708,7 +709,15 @@ async fn main() -> Result<()> {
                         })
                         .await
                         {
-                            Ok(Ok(remote)) => items = merge_occurrences(items, remote),
+                            Ok(Ok(remote)) => {
+                                cache_cloud_occurrences(
+                                    &cache_store,
+                                    &remote,
+                                    options.offset_seconds,
+                                    now,
+                                );
+                                items = merge_occurrences(items, remote);
+                            }
                             Ok(Err(error)) => {
                                 eprintln!("[calendar] 读取学习通日程失败，回退本地缓存: {error:#}")
                             }
@@ -739,6 +748,7 @@ async fn main() -> Result<()> {
                     let (starts_at, ends_at, _) = parse_event_when(&when, now, &options)
                         .with_context(|| format!("无法解析时间：{when}"))?;
                     let mut items = service.conflicts(starts_at, ends_at, now)?;
+                    let cache_store = service.store().clone();
                     if let Some(cloud) = cloud {
                         let scan_end = ends_at.max(now + 86_400);
                         match tokio::task::spawn_blocking(move || {
@@ -747,6 +757,12 @@ async fn main() -> Result<()> {
                         .await
                         {
                             Ok(Ok(remote)) => {
+                                cache_cloud_occurrences(
+                                    &cache_store,
+                                    &remote,
+                                    options.offset_seconds,
+                                    now,
+                                );
                                 let remote = remote
                                     .into_iter()
                                     .filter(|occurrence| {

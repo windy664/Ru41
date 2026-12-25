@@ -37,7 +37,9 @@ pub use error::{ApiError, ApiErrorKind};
 
 use crate::{
     app::{
-        calendar_cloud::{CalendarCloudService, CloudEvent},
+        calendar_cloud::{
+            CalendarCloudOptions, CalendarCloudService, CloudEvent, merge_occurrences,
+        },
         chaoxing_group::ChaoxingGroupService,
         interactions::InteractionService,
         knowledge::KnowledgeService,
@@ -241,6 +243,11 @@ impl Ru41 {
             service = service.with_knowledge(knowledge);
         }
         service = service.with_local_offset(self.todo_options.offset_seconds);
+        service = service.with_cloud(
+            CalendarCloudOptions::from_config(&self.config, self.todo_options)
+                .ok()
+                .flatten(),
+        );
         Ok(Some(service))
     }
 }
@@ -258,7 +265,16 @@ impl Ru41 {
     }
 
     pub fn add_event(&self, input: EventInput) -> Result<EventItem, ApiError> {
-        self.events().add(input, self.now()).map_err(ApiError::from)
+        let now = self.now();
+        let item = self.events().add(input, now).map_err(ApiError::from)?;
+        // 学习通是规范的日程来源；本地缓存先落盘，云端失败由镜像重试。
+        if let Ok(Some(options)) =
+            CalendarCloudOptions::from_config(&self.config, self.todo_options)
+            && let Err(error) = options.service().push_event(&item, now)
+        {
+            eprintln!("[calendar] 学习通日程写入失败（等镜像重试）: {error:#}");
+        }
+        Ok(item)
     }
 
     pub fn upcoming_events(
@@ -266,9 +282,32 @@ impl Ru41 {
         days: i64,
         limit: usize,
     ) -> Result<Vec<EventOccurrence>, ApiError> {
-        self.events()
-            .upcoming(self.now(), days, limit)
-            .map_err(ApiError::from)
+        let now = self.now();
+        let mut items = self
+            .events()
+            .upcoming(now, days, limit)
+            .map_err(ApiError::from)?;
+        if let Ok(Some(options)) =
+            CalendarCloudOptions::from_config(&self.config, self.todo_options)
+        {
+            match options
+                .service()
+                .occurrences_between(now, now + days * 86_400)
+            {
+                Ok(remote) => {
+                    crate::app::calendar_cloud::cache_cloud_occurrences(
+                        &self.store,
+                        &remote,
+                        self.todo_options.offset_seconds,
+                        now,
+                    );
+                    items = merge_occurrences(items, remote);
+                }
+                Err(error) => eprintln!("[calendar] 读取学习通日程失败，回退本地缓存: {error:#}"),
+            }
+        }
+        items.truncate(limit);
+        Ok(items)
     }
 
     pub fn enqueue_task(&self, request_key: &str, prompt: &str) -> Result<EnqueueResult, ApiError> {

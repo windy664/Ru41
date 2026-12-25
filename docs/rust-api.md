@@ -69,7 +69,7 @@ let ru41 = Ru41::builder()
 |---|---|---|
 | `tasks()` | `TaskService` | 入队、查询、取消、重试、attempts |
 | `todos()` | `TodoService` | 待办增删查改、提醒 |
-| `events()` | `ScheduleService` | 本地日程增删、周期展开、冲突、提醒（迁移期保留） |
+| `events()` | `ScheduleService` | 本地日程缓存增删、周期展开、冲突、提醒 |
 | `calendar_cloud()` | `Option<CalendarCloudService>` | 学习通云端日程读写（未配置凭证/Cookie 返回 `None`） |
 | `chaoxing_groups()` | `Option<ChaoxingGroupService>` | 学习通群列表/成员/建群/改名（未配置返回 `None`） |
 | `secrets()` | `SecretService` | 凭据增删查、解封、`exec` / `exec_blocking`、审计 |
@@ -80,7 +80,7 @@ let ru41 = Ru41::builder()
 便利方法（自动带上注入的时钟）：
 
 - `add_todo` / `list_todos`
-- `add_event` / `upcoming_events`
+- `add_event` / `upcoming_events`（先落本地缓存，再写穿/合并学习通云端）
 - `upcoming_cloud_events`（学习通云端；未配置返回空）
 - `enqueue_task` / `list_tasks`
 

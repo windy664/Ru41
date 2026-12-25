@@ -1,14 +1,18 @@
-//! `/api/v1/calendar`：日程事件的查询、创建、取消与冲突检测。
+//! `/api/v1/calendar`：日程查询、创建、取消与冲突检测（前端主接口）。
 //!
-//! 复用 `app::schedule::ScheduleService`；与 `/api/v1/events`（持久化事件流 SSE）
-//! 不是同一件事，路径刻意分开。
+//! 2026-12-25 起学习通日程是规范来源：
+//! - 读：本地缓存 + 云端最新结果合并（云端失败自动回退缓存）；
+//! - 写：先落本地缓存（提醒立即可见），再写穿学习通；
+//! - `/api/v1/calendar/cloud` 是运维/调试用的内部接口。
 //!
-//! LEGACY / 迁移期：学习通云端读写已接入 `/api/v1/calendar/cloud`；
-//! 本组接口保留用于兼容与回滚，**不要删除**。
+//! 与 `/api/v1/events`（持久化事件流 SSE）不是同一件事，路径刻意分开。
 
 use super::{ApiError, ApiState, blocking, blocking_input};
 use crate::{
-    app::schedule::ScheduleService,
+    app::{
+        calendar_cloud::{cache_cloud_occurrences, merge_occurrences},
+        schedule::ScheduleService,
+    },
     domain::schedule::{EventInput, EventItem, EventOccurrence, EventRecurrence, EventSource},
 };
 use axum::{
@@ -79,16 +83,29 @@ pub(super) async fn list(
             ));
         }
     };
-    let items = if let Some((from, to)) = window {
-        // from/to 是绝对 Unix 秒，直接按 [from,to) 展开；时区只影响周期事件
-        // 的本地日/周次展开（occurrences_between 内部用 todo offset）。
-        blocking(move || ScheduleService::new(store, options).occurrences_between(from, to, limit))
-            .await?
-    } else {
-        let days = query.days.unwrap_or(7).clamp(1, 365);
-        let now = crate::util::now();
-        blocking(move || ScheduleService::new(store, options).upcoming(now, days, limit)).await?
-    };
+    let cloud = s.calendar_cloud.clone();
+    let cache_store = store.clone();
+    let now = crate::util::now();
+    let days = query.days.unwrap_or(7).clamp(1, 365);
+    let (from, to) = window.unwrap_or((now, now + days * 86_400));
+    let items = blocking(move || {
+        let mut items =
+            ScheduleService::new(store, options).occurrences_between(from, to, limit)?;
+        if let Some(cloud) = cloud {
+            // 云端最新结果与本地缓存合并：缓存负责周期/离线，云端负责新鲜度。
+            match cloud.occurrences_between(from, to) {
+                Ok(remote) => {
+                    cache_cloud_occurrences(&cache_store, &remote, options.offset_seconds, now);
+                    items = merge_occurrences(items, remote);
+                }
+                Err(error) => eprintln!("[calendar] 读取学习通日程失败，回退本地缓存: {error:#}"),
+            }
+        }
+        items.sort_by_key(|item| item.starts_at);
+        items.truncate(limit);
+        Ok::<_, anyhow::Error>(items)
+    })
+    .await?;
     Ok(Json(items))
 }
 
@@ -98,7 +115,26 @@ pub(super) async fn today(
     let options = s.todo_options;
     let now = crate::util::now();
     let store = s.store.clone();
-    let items = blocking(move || ScheduleService::new(store, options).today(now)).await?;
+    let cloud = s.calendar_cloud.clone();
+    let cache_store = store.clone();
+    let items = blocking(move || {
+        let mut items = ScheduleService::new(store, options).today(now)?;
+        if let Some(cloud) = cloud {
+            let offset = options.offset_seconds as i64;
+            let local = now - offset;
+            let day_start = local - local.rem_euclid(86_400) + offset;
+            match cloud.occurrences_between(day_start, day_start + 86_400) {
+                Ok(remote) => {
+                    cache_cloud_occurrences(&cache_store, &remote, options.offset_seconds, now);
+                    items = merge_occurrences(items, remote);
+                }
+                Err(error) => eprintln!("[calendar] 读取学习通日程失败，回退本地缓存: {error:#}"),
+            }
+        }
+        items.sort_by_key(|item| item.starts_at);
+        Ok::<Vec<EventOccurrence>, anyhow::Error>(items)
+    })
+    .await?;
     Ok(Json(items))
 }
 
@@ -109,8 +145,33 @@ pub(super) async fn conflicts(
     let options = s.todo_options;
     let now = crate::util::now();
     let store = s.store.clone();
+    let cloud = s.calendar_cloud.clone();
+    let cache_store = store.clone();
+    let (start, end) = (query.start, query.end);
     let items = blocking_input(move || {
-        ScheduleService::new(store, options).conflicts(query.start, query.end, now)
+        let mut items = ScheduleService::new(store, options).conflicts(start, end, now)?;
+        if let Some(cloud) = cloud {
+            let scan_end = end.max(now + 86_400);
+            match cloud.occurrences_between(start, scan_end) {
+                Ok(remote) => {
+                    cache_cloud_occurrences(&cache_store, &remote, options.offset_seconds, now);
+                    let remote = remote
+                        .into_iter()
+                        .filter(|occurrence| {
+                            occurrence.starts_at < end && occurrence.ends_at > start
+                        })
+                        .collect();
+                    items = merge_occurrences(items, remote)
+                        .into_iter()
+                        .filter(|occurrence| {
+                            occurrence.starts_at < end && occurrence.ends_at > start
+                        })
+                        .collect();
+                }
+                Err(error) => eprintln!("[calendar] 读取学习通日程失败，回退本地缓存: {error:#}"),
+            }
+        }
+        Ok::<Vec<EventOccurrence>, anyhow::Error>(items)
     })
     .await?;
     Ok(Json(items))
@@ -123,8 +184,9 @@ pub(super) async fn create(
     let options = s.todo_options;
     let now = crate::util::now();
     let store = s.store.clone();
+    let cloud = s.calendar_cloud.clone();
     let item = blocking_input(move || {
-        ScheduleService::new(store, options).add(
+        let item = ScheduleService::new(store, options).add(
             EventInput {
                 title: input.title,
                 starts_at: input.starts_at,
@@ -137,7 +199,14 @@ pub(super) async fn create(
                 }),
             },
             now,
-        )
+        )?;
+        // 学习通是规范来源；本地缓存已落盘，推送失败由镜像重试。
+        if let Some(cloud) = cloud
+            && let Err(error) = cloud.push_event(&item, now)
+        {
+            eprintln!("[calendar] 学习通日程写入失败（等镜像重试）: {error:#}");
+        }
+        Ok::<EventItem, anyhow::Error>(item)
     })
     .await?;
     Ok((StatusCode::CREATED, Json(item)))
@@ -150,7 +219,16 @@ pub(super) async fn cancel(
     let options = s.todo_options;
     let now = crate::util::now();
     let store = s.store.clone();
-    let item =
-        blocking_input(move || ScheduleService::new(store, options).cancel(&id, now)).await?;
+    let cloud = s.calendar_cloud.clone();
+    let item = blocking_input(move || {
+        let item = ScheduleService::new(store, options).cancel(&id, now)?;
+        if let Some(cloud) = cloud
+            && let Err(error) = cloud.remove_event(&item, now)
+        {
+            eprintln!("[calendar] 学习通日程删除失败（等镜像重试）: {error:#}");
+        }
+        Ok::<EventItem, anyhow::Error>(item)
+    })
+    .await?;
     Ok(Json(item))
 }

@@ -39,6 +39,14 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
             ru41::bootstrap::assembly::vault_client(&resolved),
             notifier,
             resolved,
+        )
+        .with_cloud(
+            ru41::app::calendar_cloud::CalendarCloudOptions::from_config(
+                config,
+                config.todo.options()?,
+            )
+            .ok()
+            .flatten(),
         );
         // 知识库索引进插件副本就失去 local-embed（插件不带 ONNX）：
         // 接线失败降级为无知识模式，不影响 git 同步本体；索引用宿主 CLI

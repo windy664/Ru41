@@ -334,11 +334,17 @@ impl ObsidianService {
                     && src.source_id.as_deref() == Some(source.as_str())
                     && item.status == EventStatus::Active
                 {
-                    service.cancel(&item.id, now)?;
+                    let cancelled = service.cancel(&item.id, now)?;
+                    if let Some(cloud) = self.cloud.clone() {
+                        crate::app::calendar_cloud::spawn_remove_event(cloud, cancelled, now);
+                    }
                 }
             }
             for input in inputs {
-                service.add(input.clone(), now)?;
+                let item = service.add(input.clone(), now)?;
+                if let Some(cloud) = self.cloud.clone() {
+                    crate::app::calendar_cloud::spawn_push_event(cloud, item, now);
+                }
             }
         }
         Ok(())
@@ -754,9 +760,7 @@ pub fn organize_prompt(
          \"events\":[{{\"source\":\"04-Life-生活/Travel-出行/2026年11月/2026-11-14-香港出行规划.md\",\
          \"title\":\"高铁 G6550 西九龙→常平\",\"date\":\"2026-11-14\",\"start\":\"18:54\",\"end\":\"19:47\",\
          \"location\":\"西九龙站\"}}],\"skipped\":[\"Inbox/img.png\"]}}\n\
-         ```\n\
-         若底座要求「最后一条消息必须是带 `summary` 字段的 JSON 对象」，\
-         就把上面整个代码块原样放进 `summary` 字段的值里——宿主两种形态都认。"
+         ```"
     ));
     out
 }

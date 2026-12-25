@@ -14,14 +14,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use chrono::{Duration as ChronoDuration, FixedOffset, NaiveDate, NaiveTime, TimeZone};
 use serde::{Deserialize, Serialize};
 
 use ru41::{
     adapters::chaoxing::calendar::{ChaoxingCalendarClient, format_local, parse_local},
     domain::{
         schedule::{EVENT_KIND, EventItem, EventSource, EventStatus},
-        timetable::{TimetableSnapshot, snapshot_meetings},
+        timetable::timetable_keys,
         todo::TodoOptions,
     },
     ports::storage::TaskStore,
@@ -361,7 +360,12 @@ fn mirror_cloud_events(
         if class_keys.contains(&(event.title.clone(), starts_at)) {
             continue;
         }
-        let title: String = event.title.chars().take(500).collect();
+        // 云端没有地点字段，出站时约定为「标题 @地点」；入站解析回结构化字段，
+        // 这样本地缓存/前端看到的地点与出站一致，合并去重也不会重复。
+        let (title, location) =
+            ru41::app::calendar_cloud::split_title_location(event.title.as_str());
+        let title: String = title.chars().take(500).collect();
+        let location = location.map(|value| value.chars().take(200).collect::<String>());
         if title.trim().is_empty() {
             continue;
         }
@@ -374,6 +378,7 @@ fn mirror_cloud_events(
         if old.as_ref().is_some_and(|item| {
             item.status == EventStatus::Active
                 && item.title == title
+                && item.location == location
                 && item.starts_at == starts_at
                 && item.ends_at == ends_at
         }) {
@@ -387,7 +392,7 @@ fn mirror_cloud_events(
             status: EventStatus::Active,
             starts_at,
             ends_at,
-            location: None,
+            location,
             recurrence: ru41::domain::schedule::EventRecurrence::None,
             reminded_starts,
             created_at,
@@ -425,7 +430,11 @@ fn mirror_cloud_events(
             continue;
         }
         // 课表类条目由 jwxt/本地事件负责，不要保留云端镜像副本。
-        if class_keys.contains(&(item.title.clone(), item.starts_at)) {
+        let mirror_title = ru41::app::calendar_cloud::title_with_location(
+            &item.title,
+            item.location.as_deref(),
+        );
+        if class_keys.contains(&(mirror_title, item.starts_at)) {
             let mut item = item;
             item.status = EventStatus::Cancelled;
             item.updated_at = now;
@@ -461,77 +470,4 @@ fn mirror_cloud_events(
         cancelled += 1;
     }
     Ok((pulled, cancelled))
-}
-
-/// 从 `jwxt_timetable` + `jwxt_meta` 算出窗口内的课表键 `(课程 @教室, 开始秒)`。
-/// 用于反向镜像去重：课表类云端条目由本地课表/事件负责，不再抄一份本地镜像。
-fn timetable_keys(
-    store: &Arc<dyn TaskStore>,
-    window_start: i64,
-    window_end: i64,
-    offset_seconds: i32,
-) -> Result<BTreeSet<(String, i64)>> {
-    let mut out = BTreeSet::new();
-    let Some(meta_doc) = store.document("jwxt_meta", "reader")? else {
-        return Ok(out);
-    };
-    let meta: serde_json::Value = serde_json::from_value(meta_doc.value)?;
-    let Some(semester_start) = meta
-        .get("semester_start")
-        .and_then(serde_json::Value::as_str)
-        .and_then(|text| NaiveDate::parse_from_str(text, "%Y-%m-%d").ok())
-    else {
-        return Ok(out);
-    };
-    let Some(times) = meta
-        .get("section_times")
-        .and_then(serde_json::Value::as_array)
-    else {
-        return Ok(out);
-    };
-    let times: Vec<NaiveTime> = times
-        .iter()
-        .filter_map(|value| value.as_str())
-        .filter_map(|text| NaiveTime::parse_from_str(text, "%H:%M").ok())
-        .collect();
-    if times.is_empty() {
-        return Ok(out);
-    }
-    let Some(offset) = FixedOffset::east_opt(offset_seconds) else {
-        return Ok(out);
-    };
-    for document in store.documents("jwxt_timetable", 20)? {
-        let Ok(snapshot) = serde_json::from_value::<TimetableSnapshot>(document.value) else {
-            continue;
-        };
-        for meeting in snapshot_meetings(&snapshot) {
-            let (Some(first), Some(_last)) = (meeting.start_section, meeting.end_section) else {
-                continue;
-            };
-            let Some(start_time) = times.get(first as usize - 1) else {
-                continue;
-            };
-            for week in meeting.weeks {
-                let date = semester_start
-                    + ChronoDuration::days((week as i64 - 1) * 7 + meeting.weekday as i64 - 1);
-                let Some(starts_at) = offset
-                    .from_local_datetime(&date.and_time(*start_time))
-                    .single()
-                    .map(|dt| dt.timestamp())
-                else {
-                    continue;
-                };
-                if starts_at < window_start || starts_at >= window_end {
-                    continue;
-                }
-                let title = if meeting.classroom.trim().is_empty() {
-                    meeting.course.clone()
-                } else {
-                    format!("{} @{}", meeting.course, meeting.classroom)
-                };
-                out.insert((title, starts_at));
-            }
-        }
-    }
-    Ok(out)
 }

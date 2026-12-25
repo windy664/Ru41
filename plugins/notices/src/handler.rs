@@ -1,18 +1,32 @@
 //! QQ 消息拦截：识别班会/宣讲会等校园通知，自动加入行程并回执确认。
 
 use crate::extract::extract_notices;
-use ru41::app::schedule::ScheduleService;
+use ru41::app::{
+    calendar_cloud::{CalendarCloudOptions, spawn_push_event},
+    schedule::ScheduleService,
+};
 use ru41::domain::schedule::{EventInput, EventSource, parse_event_when};
 use ru41::ports::commands::{CommandContext, CommandHandler, Reply};
 use std::{future::Future, pin::Pin};
 
 pub struct NoticeHandler {
     options: ru41::domain::todo::TodoOptions,
+    /// 学习通云端日程参数；None 时只写本地缓存（等镜像补推）。
+    cloud: Option<CalendarCloudOptions>,
 }
 
 impl NoticeHandler {
     pub fn new(options: ru41::domain::todo::TodoOptions) -> Self {
-        Self { options }
+        Self {
+            options,
+            cloud: None,
+        }
+    }
+
+    /// 注入学习通云端日程：识别到的通知立即写穿到学习通。
+    pub fn with_cloud(mut self, cloud: Option<CalendarCloudOptions>) -> Self {
+        self.cloud = cloud;
+        self
     }
 }
 
@@ -91,6 +105,10 @@ impl CommandHandler for NoticeHandler {
                     },
                     now,
                 )?;
+                // 学习通是规范来源；本地缓存先落盘，后台线程立即写穿。
+                if let Some(cloud) = self.cloud.clone() {
+                    spawn_push_event(cloud, item.clone(), now);
+                }
                 let loc = notice
                     .location
                     .as_deref()

@@ -4,8 +4,8 @@
 
 use crate::ports::storage::TaskStore;
 use anyhow::Result;
-use chrono::{Datelike, Duration, NaiveDate, NaiveTime};
-use std::sync::Arc;
+use chrono::{Datelike, Duration, FixedOffset, NaiveDate, NaiveTime, TimeZone};
+use std::{collections::BTreeSet, sync::Arc};
 
 /// 课表快照的文档 kind（jwxt 写、其他模块读；改动需同步两侧）。
 pub const TIMETABLE_DOC_KIND: &str = "jwxt_timetable";
@@ -316,4 +316,79 @@ pub fn courses_summary_from_store(
         Ok(out)
     })();
     summary.unwrap_or_default()
+}
+
+/// 从 `jwxt_timetable` + `jwxt_meta` 算出窗口内的课表键 `(课程 @教室, 开始秒)`。
+///
+/// 学习通日程同步/缓存都用它去重：课表由 jwxt 本地事件拥有，云端的课表条目
+/// 不再抄成第二份镜像。
+pub fn timetable_keys(
+    store: &Arc<dyn TaskStore>,
+    window_start: i64,
+    window_end: i64,
+    offset_seconds: i32,
+) -> Result<BTreeSet<(String, i64)>> {
+    let mut out = BTreeSet::new();
+    let Some(meta_doc) = store.document("jwxt_meta", "reader")? else {
+        return Ok(out);
+    };
+    let meta: serde_json::Value = serde_json::from_value(meta_doc.value)?;
+    let Some(semester_start) = meta
+        .get("semester_start")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|text| NaiveDate::parse_from_str(text, "%Y-%m-%d").ok())
+    else {
+        return Ok(out);
+    };
+    let Some(times) = meta
+        .get("section_times")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return Ok(out);
+    };
+    let times: Vec<NaiveTime> = times
+        .iter()
+        .filter_map(|value| value.as_str())
+        .filter_map(|text| NaiveTime::parse_from_str(text, "%H:%M").ok())
+        .collect();
+    if times.is_empty() {
+        return Ok(out);
+    }
+    let Some(offset) = FixedOffset::east_opt(offset_seconds) else {
+        return Ok(out);
+    };
+    for document in store.documents(TIMETABLE_DOC_KIND, 20)? {
+        let Ok(snapshot) = serde_json::from_value::<TimetableSnapshot>(document.value) else {
+            continue;
+        };
+        for meeting in snapshot_meetings(&snapshot) {
+            let (Some(first), Some(_last)) = (meeting.start_section, meeting.end_section) else {
+                continue;
+            };
+            let Some(start_time) = times.get(first as usize - 1) else {
+                continue;
+            };
+            for week in meeting.weeks {
+                let date = semester_start
+                    + Duration::days((week as i64 - 1) * 7 + meeting.weekday as i64 - 1);
+                let Some(starts_at) = offset
+                    .from_local_datetime(&date.and_time(*start_time))
+                    .single()
+                    .map(|dt| dt.timestamp())
+                else {
+                    continue;
+                };
+                if starts_at < window_start || starts_at >= window_end {
+                    continue;
+                }
+                let title = if meeting.classroom.trim().is_empty() {
+                    meeting.course.clone()
+                } else {
+                    format!("{} @{}", meeting.course, meeting.classroom)
+                };
+                out.insert((title, starts_at));
+            }
+        }
+    }
+    Ok(out)
 }

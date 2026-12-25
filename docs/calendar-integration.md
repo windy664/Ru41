@@ -159,7 +159,8 @@ value = {
 - 触发：`ru41 schedule run chaoxing-schedule`，或插件 CLI `ru41 chaoxing schedule` 手动一轮。
 - 窗口：默认 14 天；可在 `[sources.chaoxing]` 配 `schedule_horizon_days`。
 - 频率：低；office 接口不是高并发场景。压测显示 20 并发无 429，但同步没必要。
-- 开关：`schedule_sync = true` 才启用；默认关，避免用户不知情把个人行程外发。
+- 开关：`schedule_sync` 默认 **true**（学习通已是规范日程库）；介意个人行程外发可设 false。
+  注意：即使关掉后台镜像，手动写穿入口（CLI/HTTP/SDK/QQ）仍会推学习通。
 - 登录：复用 `ChaoxingClient::ensure_session`，再 GET 一次 office 首页拿 `oa_*` Cookie。
 - 失败：登录失效 → 走现有 `chaoxing_alert/login:{date}` 告警；
   office 接口失败 → 本轮报错，下一轮重试；不写半截 link。
@@ -266,11 +267,20 @@ FFI 不新增云端方法：iOS 静态库没有网络/插件能力；外部日�
   之前误抄的 14 条课表镜像已全部取消。
 - 未做：`GET /api/v1/calendar/sync` 状态接口（可选）。
 
-### Phase 3：切换默认来源 / 停本地存储
+### Phase 3：切换默认来源（2026-12-25 已落地）
 
-- 把 `/api/v1/calendar` 默认切到云端（或加 `?source=cloud` 迁移开关）；
-- 本地 `ScheduleService` 降级为缓存/回滚路径，代码保留；
-- **提醒继续由 Ru41 发**（学习通只是云端库）；反向镜像已就绪。
+- 学习通被明确为**规范来源**；本地 `event` 降级为缓存，代码保留。
+- **写入全部写穿**：CLI `event add/cancel`、HTTP `POST /api/v1/calendar`、
+  SDK `add_event`、QQ `/记日程` `/取消日程`、校园通知识别（notices）
+  先落本地缓存（提醒立即可见），再立即推学习通；失败由镜像重试。
+- **读取合并云端并补缓存**：HTTP/SDK/CLI 的 list/today/conflicts 在本地缓存之外
+  再拉云端实时结果，按 `(标题, 地点, 开始时间)` 去重；云端失败自动回退缓存。
+  读到的云端独有条目会顺手写入本地缓存（`cache_cloud_occurrences`），
+  这样它们能被提醒，也能用 `evt_cx_<id>` 直接取消。
+  课表类条目按 `domain::timetable::timetable_keys` 去重，不抄第二份。
+- **提醒继续由 Ru41 发**：`todo-remind` / `class-remind` 读本地缓存；
+  云端手建日程经反向镜像进入缓存后同样会被提醒。
+- FFI 仍是薄核心：只读本地缓存，不联网（iOS 静态库没有插件/网络能力）。
 
 ### Phase 4：核心统一源（只在需要时）
 

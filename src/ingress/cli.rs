@@ -79,7 +79,7 @@ pub enum Command {
         #[command(subcommand)]
         command: TodoCommand,
     },
-    /// 行程（日程事件）：课表、会议、约会等时间轴占用；与待办互补。
+    /// 日程（学习通「我的日程」）：查询/新建/取消/冲突检测；本地缓存由镜像维护。
     Event {
         #[command(subcommand)]
         command: EventCommand,

@@ -201,6 +201,8 @@ pub struct ObsidianService {
     /// 本地时区偏移（秒）：收件箱整理写待办/日程时解析时间用。
     /// 待办视图本身已下线——待办只认数据库，QQ 是唯一界面。
     pub(crate) local_offset: Option<i32>,
+    /// 学习通云端日程参数：收件箱整理识别出的行程立即写穿。
+    pub(crate) cloud: Option<crate::app::calendar_cloud::CalendarCloudOptions>,
 }
 
 impl ObsidianService {
@@ -223,7 +225,17 @@ impl ObsidianService {
             config,
             knowledge: None,
             local_offset: None,
+            cloud: None,
         }
+    }
+
+    /// 注入学习通云端日程：整理识别出的行程立即写穿到学习通。
+    pub fn with_cloud(
+        mut self,
+        cloud: Option<crate::app::calendar_cloud::CalendarCloudOptions>,
+    ) -> Self {
+        self.cloud = cloud;
+        self
     }
 
     /// 挂载知识库索引器；不挂则同步只管 git 闭环，不建向量索引。

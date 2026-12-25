@@ -43,10 +43,13 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
             .semester_start
             .as_deref()
             .and_then(|raw| chrono::NaiveDate::parse_from_str(raw.trim(), "%Y-%m-%d").ok());
-        Ok(vec![std::sync::Arc::new(TodoQqCommand::new(
-            config.todo.options()?,
-            jwxt_semester_start,
-        ))])
+        let options = config.todo.options()?;
+        let cloud = ru41::app::calendar_cloud::CalendarCloudOptions::from_config(config, options)
+            .ok()
+            .flatten();
+        Ok(vec![std::sync::Arc::new(
+            TodoQqCommand::new(options, jwxt_semester_start).with_cloud(cloud),
+        )])
     },
     image_consumers: ru41::modules::no_image_consumers,
     cli: ru41::modules::no_cli,

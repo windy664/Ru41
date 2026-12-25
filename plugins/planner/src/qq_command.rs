@@ -1,6 +1,10 @@
 use anyhow::{Result, ensure};
 use ru41::{
-    app::{schedule::ScheduleService, todo::TodoService},
+    app::{
+        calendar_cloud::{CalendarCloudOptions, spawn_push_event, spawn_remove_event},
+        schedule::ScheduleService,
+        todo::TodoService,
+    },
     domain::{
         schedule::{EventInput, EventSource, event_time_label},
         todo::{TodoInput, TodoItem, TodoOptions, TodoPriority, TodoSource, TodoStatus, TodoView},
@@ -27,6 +31,8 @@ use crate::{
 pub struct TodoQqCommand {
     options: TodoOptions,
     jwxt_semester_start: Option<chrono::NaiveDate>,
+    /// 学习通云端日程参数；None 时只写本地缓存（等镜像补推）。
+    cloud: Option<CalendarCloudOptions>,
 }
 
 impl TodoQqCommand {
@@ -34,7 +40,14 @@ impl TodoQqCommand {
         Self {
             options,
             jwxt_semester_start,
+            cloud: None,
         }
+    }
+
+    /// 注入学习通云端日程：`/记日程` / `/取消日程` 会立即写穿。
+    pub fn with_cloud(mut self, cloud: Option<CalendarCloudOptions>) -> Self {
+        self.cloud = cloud;
+        self
     }
 
     fn service(&self, store: &Arc<dyn TaskStore>) -> TodoService {
@@ -102,6 +115,9 @@ impl SimpleCommand for TodoQqCommand {
                 "取消日程" => {
                     ensure!(!arg.is_empty(), "用法：`/取消日程 <日程ID>`");
                     let item = self.event_service(ctx.store).cancel(arg, now)?;
+                    if let Some(cloud) = self.cloud.clone() {
+                        spawn_remove_event(cloud, item.clone(), now);
+                    }
                     Reply::text(format!(
                         "已取消日程\n\n- **{}**\n- **ID**：`{}`",
                         item.title,
@@ -260,8 +276,12 @@ impl TodoQqCommand {
             },
             now,
         )?;
+        // 学习通是规范来源；本地缓存先落盘，后台线程立即写穿（失败由镜像重试）。
+        if let Some(cloud) = self.cloud.clone() {
+            spawn_push_event(cloud, item.clone(), now);
+        }
         Ok(Reply::text(format!(
-            "已添加日程\n\n- **{}**\n- **时间**：{} — {}\n- **ID**：`{}`\n- 查看：`/日程`",
+            "已添加日程（已写入学习通日程）\n\n- **{}**\n- **时间**：{} — {}\n- **ID**：`{}`\n- 查看：`/日程`",
             item.title,
             event_time_label(
                 item.starts_at,

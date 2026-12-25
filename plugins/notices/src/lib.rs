@@ -15,8 +15,12 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
     schedule: |_| Vec::new(),
     tracker: |_, _, _| Ok(None),
     qq_handlers: |config, _| {
+        let options = config.todo.options()?;
+        let cloud = ru41::app::calendar_cloud::CalendarCloudOptions::from_config(config, options)
+            .ok()
+            .flatten();
         Ok(vec![
-            std::sync::Arc::new(NoticeHandler::new(config.todo.options()?))
+            std::sync::Arc::new(NoticeHandler::new(options).with_cloud(cloud))
                 as std::sync::Arc<dyn ru41::ports::commands::CommandHandler>,
         ])
     },
