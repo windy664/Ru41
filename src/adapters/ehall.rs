@@ -23,6 +23,7 @@ pub struct EhallConfig {
     pub base: String,
     pub service: String,
     pub cas: CasConfig,
+    pub jwxt_cas: CasConfig,
     pub jwxt_session_path: PathBuf,
 }
 
@@ -71,26 +72,34 @@ impl EhallConfig {
         let base = std::env::var("RU41_EHALL_BASE").unwrap_or_else(|_| EHALL_BASE.to_owned());
         let mut extra_hosts = vec![host_of(&base)];
         extra_hosts.retain(|host| !host.is_empty());
+        let ehall_service = service.clone();
+        let cas = CasConfig {
+            cas_base,
+            modulus: cas_modulus,
+            exponent: cas_exponent,
+            username,
+            password,
+            service,
+            session_path,
+            extra_hosts,
+        };
+        let mut jwxt_cas = cas.clone();
+        jwxt_cas.service = "https://jwxt.gzus.edu.cn/sso/lyiotlogin".to_owned();
+        jwxt_cas.session_path = jwxt_session_path.clone();
+        jwxt_cas.extra_hosts.push("jwxt.gzus.edu.cn".to_owned());
         Ok(Self {
             base,
-            service: service.clone(),
+            service: ehall_service,
             jwxt_session_path,
-            cas: CasConfig {
-                cas_base,
-                modulus: cas_modulus,
-                exponent: cas_exponent,
-                username,
-                password,
-                service,
-                session_path,
-                extra_hosts,
-            },
+            cas,
+            jwxt_cas,
         })
     }
 }
 
 pub struct EhallClient {
     cas: CasClient,
+    jwxt: CasClient,
     base: String,
     jwxt_session_path: PathBuf,
 }
@@ -101,6 +110,7 @@ impl EhallClient {
         let jwxt_session_path = config.jwxt_session_path.clone();
         Self {
             cas: CasClient::new(config.cas),
+            jwxt: CasClient::new(config.jwxt_cas),
             base,
             jwxt_session_path,
         }
@@ -185,6 +195,29 @@ impl EhallClient {
         self.get_json(AFFAIRS_PATH).await
     }
 
+    async fn ensure_jwxt(&self) -> Result<String> {
+        if let Some(session) = read_session(&self.jwxt_session_path)
+            && let Some(tgt) = session.cas_tgt
+            && self
+                .jwxt
+                .establish(&tgt, Some("/lyuapServer/login"))
+                .await
+                .is_ok()
+        {
+            return Ok(tgt);
+        }
+        let tgt = self
+            .jwxt
+            .auto_login(3)
+            .await
+            .context("jwxt 登录失败：需要 [sources.jwxt]/RU41_JWXT_* 账密")?;
+        self.jwxt
+            .establish(&tgt, Some("/lyuapServer/login"))
+            .await
+            .context("jwxt 验票失败")?;
+        Ok(tgt)
+    }
+
     /// 为一次打开换取一次性 ST；返回可先加载的启动 URL。
     ///
     /// ehall 表单 / ehall 自身走 `/shiro-cas`；jwxt、第二课堂等已知 SSO
@@ -198,15 +231,20 @@ impl EhallClient {
         } else {
             return Ok(None);
         };
-        // ehall 表单用 ehall 的 TGT；jwxt/第二课堂用 jwxt 的 TGT
-        // （实测 ehall TGT 换不了 jwxt 的 ST，jwxt TGT 可以）。
-        let tgt = if service.contains("jwxt.gzus.edu.cn") || service.contains("/gzuslogin") {
-            read_session(&self.jwxt_session_path).and_then(|session| session.cas_tgt)
+        // ehall 表单用 ehall 的 TGT；jwxt/第二课堂用 jwxt 自己的客户端刷新 TGT
+        // （实测 ehall TGT 换不了 jwxt 的 ST；jwxt TGT 也需要未过期）。
+        let (cas, tgt) = if service.contains("jwxt.gzus.edu.cn") || service.contains("/gzuslogin") {
+            let tgt = self.ensure_jwxt().await?;
+            (&self.jwxt, tgt)
         } else {
-            self.cas.load_session().cas_tgt
-        }
-        .context("缺少对应系统的 CAS TGT（请先让 jwxt/ehall 登录过）")?;
-        let st = self.cas.service_ticket_for(&tgt, &service).await?;
+            let tgt = self
+                .cas
+                .load_session()
+                .cas_tgt
+                .context("ehall 没有可用 TGT")?;
+            (&self.cas, tgt)
+        };
+        let st = cas.service_ticket_for(&tgt, &service).await?;
         let mut url = url::Url::parse(&service)
             .with_context(|| format!("launch service 不是合法 URL：{service}"))?;
         url.query_pairs_mut().append_pair("ticket", &st);
