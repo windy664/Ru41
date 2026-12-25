@@ -8,6 +8,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{
     app::chaoxing_group::ChaoxingGroupService,
+    app::zhihuishu_chat::ZhihuishuChatService,
     bootstrap::config::Config,
     ports::messaging::{
         Conversation, ConversationMember, ConversationMessage, MessagePlatform, MessagingBackend,
@@ -30,6 +31,9 @@ impl MessageService {
         let mut service = Self::new();
         if let Some(chaoxing) = ChaoxingGroupService::from_config(config)? {
             service.register(Arc::new(chaoxing));
+        }
+        if let Some(zhihuishu) = ZhihuishuChatService::from_config(config)? {
+            service.register(Arc::new(zhihuishu));
         }
         Ok(service)
     }

@@ -8,7 +8,7 @@
 | platform | 名称 | 状态 |
 |---|---|---|
 | `chaoxing` | 学习通（环信群聊） | 已接入并实测 |
-| `zhihuishu` | 智慧树聊天 | 规划中（实现同一后端接口即可） |
+| `zhihuishu` | 智慧树群聊 | **只读**（列表 + 历史），已实测 |
 
 > 旧的 `/api/v1/chaoxing/groups` 仍然可用（兼容），新代码建议用本接口。
 
@@ -157,7 +157,17 @@ POST /api/v1/messages/{platform}/conversations/{id}/members/remove  { "member_id
   能力声明里暂时是 `false`，等第二个测试账号验证后再打开；
 - **只对自建会话做管理**，不要解散课程班级群。
 
-## 8. 错误
+## 8. 智慧树（只读）
+
+- `platform = "zhihuishu"`；凭证复用 polymas 的 cookie 文件
+  （`POLYMAS_COOKIE_FILE`，缺省 `~/.local/share/polymas-openai/cookies.json`）；
+- 已提供：**群列表**、**群历史**；
+- 未提供：发消息、撤回、成员、建群、改名、解散（能力声明里全是 `false`）；
+- 群 `id` 是智慧树的 `friendNid`，`native_id` 是课程 id；
+- 历史接口只返回文本/附件类消息，**跳过“加入群聊”等系统提示和已撤回消息**；
+- `timestamp` 按平台墙钟（UTC+8）换算成 Unix 毫秒。
+
+## 9. 错误
 
 ```json
 {"error":{"code":"invalid_argument","message":"平台 chaoxing 不支持邀请成员","retryable":false}}
@@ -167,8 +177,8 @@ POST /api/v1/messages/{platform}/conversations/{id}/members/remove  { "member_id
 - `400 invalid_argument`：平台不支持该能力、参数错误或平台侧失败；
 - `503`：消息服务未装配 / 未配置任何平台。
 
-## 9. 接智慧树时怎么扩展
+## 10. 接更多平台时怎么扩展
 
-实现 `ports::messaging::MessagingBackend`（`platform() = "zhihuishu"`），
+实现 `ports::messaging::MessagingBackend`（例如 `platform() = "feishu"`），
 在 `app::messages::MessageService::from_config` 里注册即可；
 HTTP 路径、返回结构、SDK 都不变。能力声明按智慧树实际支持的范围填。

@@ -8,7 +8,12 @@ use ru41::bootstrap::assembly::{
 };
 use ru41::bootstrap::store::{open_run_events, open_store, resolve as resolve_store};
 use ru41::{
-    app::{schedule::ScheduleService, task::TaskService, todo::TodoService},
+    app::{
+        calendar_cloud::{CalendarCloudOptions, merge_occurrences},
+        schedule::ScheduleService,
+        task::TaskService,
+        todo::TodoService,
+    },
     bootstrap::config::Config,
     channels::qq::{CoalesceState, QqBot, ReplySequencer},
     channels::telegram::{TelegramNotifier, bot::TelegramBot},
@@ -139,6 +144,16 @@ async fn main() -> Result<()> {
                         .join()
                         .expect("装配学习通/消息服务线程失败")
                 });
+                let gateway = match ru41::gateway_process::GatewayProcess::start(&config.gateway) {
+                    Ok(Some(process)) => {
+                        Some(Arc::new(ru41::ingress::http::GatewayProxy::new(process)))
+                    }
+                    Ok(None) => None,
+                    Err(error) => {
+                        eprintln!("[gateway] 启动内嵌课程 AI 网关失败: {error:#}");
+                        None
+                    }
+                };
                 let state = ru41::ingress::http::ApiState::with_default_backend(
                     open_store(&store_config)?,
                     Arc::new(registry(&config.agent, AgentOverrides::default())?),
@@ -150,6 +165,7 @@ async fn main() -> Result<()> {
                 .with_calendar_cloud(calendar_cloud)
                 .with_chaoxing_groups(chaoxing_groups)
                 .with_messages(messages)
+                .with_gateway(gateway)
                 .with_db_path(store_config.1.clone())
                 .with_run_events(run_events);
                 let listener = tokio::net::TcpListener::bind(listen).await?;
@@ -641,6 +657,7 @@ async fn main() -> Result<()> {
         Command::Event { command } => {
             let options = config.todo.options()?;
             let service = ScheduleService::new(open_store(&store_config)?, options);
+            let cloud = CalendarCloudOptions::from_config(&config, options)?;
             let now = ru41::util::now();
             match command {
                 EventCommand::Add {
@@ -651,7 +668,7 @@ async fn main() -> Result<()> {
                     let (starts_at, ends_at, recurrence) =
                         parse_event_when(&when, now, &options)
                             .with_context(|| format!("无法解析时间：{when}"))?;
-                    serde_json::to_value(service.add(
+                    let item = service.add(
                         EventInput {
                             title,
                             starts_at,
@@ -664,16 +681,94 @@ async fn main() -> Result<()> {
                             }),
                         },
                         now,
-                    )?)?
+                    )?;
+                    // 写入以学习通为准；本地缓存先落盘，确保提醒立即可见。
+                    if let Some(cloud) = cloud {
+                        let pushed = item.clone();
+                        match tokio::task::spawn_blocking(move || {
+                            cloud.service().push_event(&pushed, now)
+                        })
+                        .await
+                        {
+                            Ok(Ok(_)) => {}
+                            Ok(Err(error)) => {
+                                eprintln!("[calendar] 学习通日程写入失败（等镜像重试）: {error:#}")
+                            }
+                            Err(error) => eprintln!("[calendar] 学习通日程写入线程失败: {error}"),
+                        }
+                    }
+                    serde_json::to_value(item)?
                 }
                 EventCommand::List { days } => {
-                    serde_json::to_value(service.upcoming(now, days, 100)?)?
+                    let mut items = service.upcoming(now, days, 100)?;
+                    if let Some(cloud) = cloud {
+                        let end = now + days * 86_400;
+                        match tokio::task::spawn_blocking(move || {
+                            cloud.service().occurrences_between(now, end)
+                        })
+                        .await
+                        {
+                            Ok(Ok(remote)) => items = merge_occurrences(items, remote),
+                            Ok(Err(error)) => {
+                                eprintln!("[calendar] 读取学习通日程失败，回退本地缓存: {error:#}")
+                            }
+                            Err(error) => eprintln!("[calendar] 学习通日程读取线程失败: {error}"),
+                        }
+                    }
+                    serde_json::to_value(items)?
                 }
-                EventCommand::Cancel { id } => serde_json::to_value(service.cancel(&id, now)?)?,
+                EventCommand::Cancel { id } => {
+                    let item = service.cancel(&id, now)?;
+                    if let Some(cloud) = cloud {
+                        let removed = item.clone();
+                        match tokio::task::spawn_blocking(move || {
+                            cloud.service().remove_event(&removed, now)
+                        })
+                        .await
+                        {
+                            Ok(Ok(_)) => {}
+                            Ok(Err(error)) => {
+                                eprintln!("[calendar] 学习通日程删除失败（等镜像重试）: {error:#}")
+                            }
+                            Err(error) => eprintln!("[calendar] 学习通日程删除线程失败: {error}"),
+                        }
+                    }
+                    serde_json::to_value(item)?
+                }
                 EventCommand::Conflicts { when } => {
                     let (starts_at, ends_at, _) = parse_event_when(&when, now, &options)
                         .with_context(|| format!("无法解析时间：{when}"))?;
-                    serde_json::to_value(service.conflicts(starts_at, ends_at, now)?)?
+                    let mut items = service.conflicts(starts_at, ends_at, now)?;
+                    if let Some(cloud) = cloud {
+                        let scan_end = ends_at.max(now + 86_400);
+                        match tokio::task::spawn_blocking(move || {
+                            cloud.service().occurrences_between(starts_at, scan_end)
+                        })
+                        .await
+                        {
+                            Ok(Ok(remote)) => {
+                                let remote = remote
+                                    .into_iter()
+                                    .filter(|occurrence| {
+                                        occurrence.starts_at < ends_at
+                                            && occurrence.ends_at > starts_at
+                                    })
+                                    .collect();
+                                items = merge_occurrences(items, remote)
+                                    .into_iter()
+                                    .filter(|occurrence| {
+                                        occurrence.starts_at < ends_at
+                                            && occurrence.ends_at > starts_at
+                                    })
+                                    .collect();
+                            }
+                            Ok(Err(error)) => {
+                                eprintln!("[calendar] 读取学习通日程失败，回退本地缓存: {error:#}")
+                            }
+                            Err(error) => eprintln!("[calendar] 学习通日程读取线程失败: {error}"),
+                        }
+                    }
+                    serde_json::to_value(items)?
                 }
             }
         }

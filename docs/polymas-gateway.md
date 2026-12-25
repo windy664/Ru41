@@ -1,16 +1,22 @@
 # 课程 AI 网关（polymas）接入
 
-`polymas-openai` 是一个独立的 OpenAI 兼容网关（`/v1/chat/completions`、
-`/v1/models`，支持 `tools` → 标准 `tool_calls`）。Ru41 以**源码依赖 + 独立进程**
-的方式接入它：
+`polymas-openai` 是一个 OpenAI 兼容网关（`/v1/chat/completions`、
+`/v1/models`，支持 `tools` → 标准 `tool_calls`）。Ru41 直接**复用它的源码**
+（普通库依赖，不再只作为可选的打包依赖）：
 
 ```
-polymas 仓库                    Ru41 仓库
-  lib: polymas::serve::main  ←── src/bin/ru41-gateway.rs（三行薄壳）
-  bin: polymas               ←── 独立部署/开发用
-                                      ↑
-                         --features gateway 时才编译
+polymas 仓库（git branch refactor2/rs）
+  lib: upstream / envelope / server / openai ...
+        ↑
+Ru41:  - 智慧树群聊（adapters::zhihuishu，读 cookie + 上游协议）
+       - /v1 网关：ru41-gateway 薄壳（src/bin/ru41-gateway.rs）
+       - ru41 serve 可拉起子进程并把 /v1/* 反代到同一端口
 ```
+
+- `src/envelope/` 是工具调用信封的唯一入口；这里只依赖上游最新代码
+  （`cargo update -p polymas` / `deploy/bump-polymas.sh`），**不要复制一份**；
+- `--features gateway` 仍保留用于构建 `ru41-gateway` 薄壳；
+  polymas 本身已改为常驻库依赖（智慧树聊天也要用）。
 
 ## 为什么不是把代码拷进来，也不是塞进 worker
 
@@ -21,10 +27,10 @@ polymas 仓库                    Ru41 仓库
 ## 构建
 
 ```bash
-# 主二进制：不拉 polymas（插件热更构建时间不变）
+# 主二进制（现在也会编译 polymas，因为智慧树聊天复用其 upstream 代码）
 cargo build --release --bin ru41
 
-# 网关薄壳：只有这个目标会编 polymas
+# 网关薄壳（CI/发布包仍按这个目标构建）
 cargo build --release --bin ru41-gateway --features gateway
 ```
 
@@ -32,7 +38,37 @@ cargo build --release --bin ru41-gateway --features gateway
 polymas 自 2026-12-20 起三平台兼容（平台差异收口在 `src/sys`），Windows 的
 CLI 产物同样包含 `ru41-gateway.exe`。
 
-## 运行
+## 嵌入 `ru41 serve` 的 `/v1`（推荐）
+
+配置：
+
+```toml
+[gateway]
+enable = true
+listen = "127.0.0.1:18402"      # 只绑本机，不对外
+api_key_env = "POLYMAS_GATEWAY_KEY"
+```
+
+`ru41 serve` 启动时会拉起 `ru41-gateway` 子进程（自动找同目录/PATH，可用 `bin` 覆盖），
+然后把 **同一个端口**上的 `/v1/*` 反代过去：
+
+```bash
+curl -H "Authorization: Bearer $RU41_API_TOKEN" \
+  http://127.0.0.1:4141/v1/models
+```
+
+- 外部只需要 Ru41 的 Bearer token；网关自己的 `POLYMAS_API_KEY` 由代理注入；
+- SSE 流式响应按字节流转发，不整包缓冲；
+- pi 直接指向 Ru41：
+
+```toml
+[agent.pi.providers.polymas]
+base_url = "http://127.0.0.1:4141/v1"
+api = "openai-completions"
+api_key_env = "RU41_API_TOKEN"
+```
+
+## 独立运行
 
 ```bash
 # 最小起法（默认不监听；8402 需要 ALLOW_PROD_PORT）

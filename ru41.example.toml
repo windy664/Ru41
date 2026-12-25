@@ -79,13 +79,22 @@ bin = "codex"
 # [agent.pi.extra_env]
 # BU_CDP_WS = "ws://ru41-browser:3000/chromium"
 #
-# 课程 AI 网关（polymas）：随发布包附带的 `ru41-gateway` 提供，OpenAI 兼容端点。
-# 独立运行：POLYMAS_RUST_HTTP=1 POLYMAS_ADDR=127.0.0.1:8402 ru41-gateway
+# 课程 AI 网关（polymas）：`ru41 serve` 可直接拉起 `ru41-gateway` 子进程，
+# 并在同一个端口上把 `/v1/*` 反向代理过去（见 [gateway]）。
 # 网关密钥只走环境变量，不写这里（网关侧 POLYMAS_API_KEY，Ru41 侧只写变量名）。
-# [agent.pi.providers.polymas]
-# base_url = "http://127.0.0.1:8402/v1"
-# api = "openai-completions"
+#
+# [gateway]
+# enable = true
+# listen = "127.0.0.1:18402"
 # api_key_env = "POLYMAS_GATEWAY_KEY"
+# # 子进程可执行文件；缺省找 ru41 同目录，再找 PATH
+# # bin = "/usr/local/bin/ru41-gateway"
+#
+# pi 直接用 Ru41 的 /v1（token 用 Ru41 的 API token，代理会自动注入网关密钥）：
+# [agent.pi.providers.polymas]
+# base_url = "http://127.0.0.1:4141/v1"
+# api = "openai-completions"
+# api_key_env = "RU41_API_TOKEN"
 #
 # 用法一：作为主模型（把 [agent.pi] 的 provider/model 改成下面两行）
 # provider = "polymas"

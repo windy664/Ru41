@@ -3,6 +3,8 @@ mod calendar_cloud;
 mod chaoxing_groups;
 mod consumers;
 mod events;
+mod gateway;
+pub use gateway::GatewayProxy;
 mod stream;
 use events::events;
 mod knowledge;
@@ -26,7 +28,7 @@ use axum::{
     http::StatusCode,
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{any, get, post},
 };
 use openapi::openapi_spec;
 use serde::{Deserialize, Serialize};
@@ -50,6 +52,8 @@ pub struct ApiState {
     pub chaoxing_groups: Option<Arc<ChaoxingGroupService>>,
     /// 统一消息服务（chaoxing 等平台）；未装配时为 None。
     pub messages: Option<Arc<MessageService>>,
+    /// 内嵌课程 AI 网关代理；未启用时为 None。
+    pub gateway: Option<Arc<gateway::GatewayProxy>>,
     /// SQLite 路径：`/status` 用它判断是否有 worker 持有租约。
     pub db_path: Option<std::path::PathBuf>,
     /// 按任务的运行事件流；None 时 `/tasks/{id}/stream` 返回 503。
@@ -86,6 +90,7 @@ impl ApiState {
             calendar_cloud: None,
             chaoxing_groups: None,
             messages: None,
+            gateway: None,
             db_path: None,
             run_events: None,
             token: token.into(),
@@ -119,6 +124,12 @@ impl ApiState {
         chaoxing_groups: Option<Arc<ChaoxingGroupService>>,
     ) -> Self {
         self.chaoxing_groups = chaoxing_groups;
+        self
+    }
+
+    /// 挂载内嵌课程 AI 网关代理（`/v1/*`）。
+    pub fn with_gateway(mut self, gateway: Option<Arc<gateway::GatewayProxy>>) -> Self {
+        self.gateway = gateway;
         self
     }
 
@@ -221,6 +232,8 @@ pub fn router(state: ApiState) -> Router {
             "/api/v1/chaoxing/groups/{id}/members/remove",
             post(chaoxing_groups::remove_member),
         )
+        .route("/v1", any(gateway::proxy))
+        .route("/v1/{*path}", any(gateway::proxy))
         .route("/api/v1/messages/platforms", get(messages::platforms))
         .route(
             "/api/v1/messages/{platform}/conversations",

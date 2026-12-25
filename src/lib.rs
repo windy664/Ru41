@@ -6,6 +6,7 @@ pub mod app;
 pub mod bootstrap;
 pub mod channels;
 pub mod domain;
+pub mod gateway_process;
 pub mod ingress;
 pub mod interactive;
 pub mod markdown;

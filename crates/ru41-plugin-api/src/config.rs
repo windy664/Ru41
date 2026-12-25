@@ -20,6 +20,8 @@ pub struct Config {
     pub agent: AgentSection,
     pub channel: ChannelSection,
     pub api: ApiSection,
+    /// 内嵌课程 AI 网关（智慧树 polymas）的 `/v1` 代理。
+    pub gateway: GatewaySection,
     pub sources: SourcesSection,
     pub notify: NotifySection,
     pub plugins: PluginsSection,
@@ -57,6 +59,48 @@ pub struct ApiSection {
     pub listen: Option<String>,
     /// Bearer 令牌（至少 24 字节）；密钥类首选环境变量。
     pub token: Option<String>,
+}
+
+/// 内嵌课程 AI 网关配置：`ru41 serve` 拉起 `ru41-gateway` 子进程，
+/// 并在同一个端口上把 `/v1/*` 反向代理过去。
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GatewaySection {
+    /// 是否启用（默认关）。
+    pub enable: Option<bool>,
+    /// `ru41-gateway` 可执行文件；缺省找当前二进制同目录，再找 PATH。
+    pub bin: Option<String>,
+    /// 网关内部监听地址（只绑本机），如 `127.0.0.1:18402`。
+    pub listen: Option<String>,
+    /// 网关 API key 所在环境变量名（默认 `POLYMAS_GATEWAY_KEY`）；
+    /// 代理会自动把它注入 `Authorization`，前端只需要 Ru41 的 token。
+    pub api_key_env: Option<String>,
+    /// 启动等待网关就绪的秒数（默认 20）。
+    pub start_timeout_secs: Option<u64>,
+}
+
+impl GatewaySection {
+    pub fn is_enabled(&self) -> bool {
+        self.enable.unwrap_or(false)
+    }
+
+    pub fn listen_or_default(&self) -> String {
+        self.listen
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "127.0.0.1:18402".to_owned())
+    }
+
+    pub fn api_key_env_or_default(&self) -> String {
+        self.api_key_env
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "POLYMAS_GATEWAY_KEY".to_owned())
+    }
+
+    pub fn start_timeout_secs_or_default(&self) -> u64 {
+        self.start_timeout_secs.unwrap_or(20).clamp(1, 120)
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]

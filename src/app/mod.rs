@@ -16,3 +16,4 @@ pub mod task;
 pub mod todo;
 pub mod usage;
 pub mod usage_report;
+pub mod zhihuishu_chat;

@@ -20,10 +20,10 @@ required-features = ["gateway"]
 [dependencies]
 ru41-plugin-api = { path = "crates/ru41-plugin-api" }
 cas-captcha = { path = "crates/cas-captcha" }
-# 课程 AI 网关：只在 --features gateway 时编译，仅被 `ru41-gateway` 薄壳使用。
-# 跟 refactor2/rs 走（Rust 实现所在分支）；信封修复合进 polymas 后
-# `cargo update -p polymas` 即可吃到，不在本仓库复制代码。
-polymas = { git = "https://github.com/windy664/polymas-openai", branch = "refactor2/rs", optional = true }
+# polymas 作为普通库依赖：智慧树聊天、OpenAI 网关与信封处理都直接复用其代码。
+# 跟 refactor2/rs 走；`cargo update -p polymas` 即可吃到上游最新修复（含 src/envelope/），
+# 不在本仓库复制代码。`--features gateway` 仍然兼容，但不再控制是否编译 polymas。
+polymas = { git = "https://github.com/windy664/polymas-openai", branch = "refactor2/rs" }
 # 学习通笔记同步引擎：源码依赖独立项目（lib + 独立二进制），不在本仓库复制实现。
 chaoxing-notes = { git = "https://github.com/windy664/chaoxing-notes", branch = "main" }
 libloading = "0.8"
@@ -36,7 +36,7 @@ clap = { version = "4.6", features = ["derive", "env"] }
 postgres = { version = "0.19", optional = true }
 rand = "0.9"
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "cookies", "blocking", "multipart"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "cookies", "blocking", "multipart", "stream"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
 aes-gcm = "0.10"
 aes = "0.8"
@@ -79,9 +79,9 @@ postgres = ["dep:postgres"]
 # 本地 embedding（fastembed/ONNX）拖 native-tls(openssl) 与 ort 运行时，
 # musl 静态构建带不动：默认关闭，RAG 开发用 --features local-embed。
 local-embed = ["dep:fastembed"]
-# 课程 AI 网关薄壳（`ru41-gateway`）。默认关闭：主二进制、lib 与插件
-# 都不依赖 polymas，插件热更构建时间不受影响。
-gateway = ["dep:polymas"]
+# 兼容旧构建参数（`cargo build --bin ru41-gateway --features gateway`）；
+# polymas 现在是常驻库依赖，本开关不再控制依赖是否编译。
+gateway = []
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
