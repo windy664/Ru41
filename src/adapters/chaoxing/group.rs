@@ -674,8 +674,11 @@ fn decode_roaming_message(raw: &str) -> Option<ChatMessage> {
         if field == 4 && wire == 2 {
             let content = read_bytes(&payload, &mut p)?;
             let parsed = parse_content(&content)?;
-            // 多段 contents：优先保留更具体的媒体 kind；文本可拼接。
-            if matches!(parsed.kind, MessageKind::Text) {
+            // 多段 contents：撤回/系统优先；否则保留更具体的媒体 kind；文本可拼接。
+            if matches!(parsed.kind, MessageKind::Recalled | MessageKind::System) {
+                kind = parsed.kind;
+                text = parsed.text;
+            } else if matches!(parsed.kind, MessageKind::Text) {
                 if !parsed.text.is_empty() {
                     if !text.is_empty() {
                         text.push(' ');
@@ -685,7 +688,7 @@ fn decode_roaming_message(raw: &str) -> Option<ChatMessage> {
                 if kind == MessageKind::Other {
                     kind = MessageKind::Text;
                 }
-            } else {
+            } else if !matches!(kind, MessageKind::Recalled | MessageKind::System) {
                 kind = parsed.kind;
                 if text.is_empty() && !parsed.text.is_empty() {
                     text = parsed.text;
@@ -752,11 +755,11 @@ fn parse_content(bytes: &[u8]) -> Option<ParsedContent> {
             _ => skip_field(bytes, &mut pos, wire)?,
         }
     }
-    // 透传里常见撤回标记。
+    // 透传里常见撤回标记（环信撤回后原文常消失；若漫游仍留标记则落 recalled）。
     if type_code == 6 && extras.iter().any(|s| s.contains("REVOKE")) {
         return Some(ParsedContent {
-            kind: MessageKind::Text,
-            text: "[撤回了一条消息]".to_owned(),
+            kind: MessageKind::Recalled,
+            text: String::new(),
         });
     }
     let (kind, placeholder) = match type_code {

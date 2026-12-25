@@ -67,8 +67,8 @@ POST https://cloudapi.polymas.com/chatim/v1/robot/chat/history
 
 只读映射规则（Ru41）：
 
-- `SYSTEM_MSG` / 群 tip → `kind = text`（正文如「加入群聊」）；
-- `REVOKE` → `kind = text`，正文「[撤回了一条消息]」；
+- `SYSTEM_MSG` / `TIMGroupTipElem` → `kind = system`（正文如「加入群聊」；发送者字段清空）；
+- `msgStatus=REVOKE` / TIM `IsRevoked` → `kind = recalled`，`text` 空，保留原发送者与 id；
 - `TIMTextElem` → `kind = text`；
 - `resources[]` / TIM 媒体 elem → `image` / `file` / `audio` / `video`（按 `resourceType` 与文件名后缀）；
   第一阶段不下载附件，`text` 用文件名或 `[图片]` 等占位；
@@ -111,7 +111,7 @@ Rust 实现：`src/adapters/zhihuishu_tim.rs`（登录、CRC32 校验、a2/tinyi
   之前每次进页签都会对每门课串行打上游（约 2s+）。
 - **历史分页（TG 式）**：`limit` 默认 50、最大 100；用 `before_id` 上翻更旧一页。
   响应是 `{messages, has_more, next_before_id}`，不是裸数组。`days` 默认 90、最大 180，
-  只作上游兜底时间窗——课程群若只有更早的作业讨论，`days=7` 会空；系统提示也会被跳过。
+  只作上游兜底时间窗——课程群若只有更早的作业讨论，`days=7` 会空。
 - **自建 `@TGS#` 群**：不在智慧树关系列表；`conversations` 会从 TIM
   `recentcontact.page_get` 把 `@TGS#...` 孤儿群合并进来。
 

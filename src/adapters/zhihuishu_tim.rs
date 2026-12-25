@@ -818,6 +818,40 @@ fn stringish(body: &Value, keys: &[&str]) -> String {
 }
 
 fn parse_tim_group_message(item: &Value) -> Option<TimMessage> {
+    let group_info = item.get("GroupInfo").cloned().unwrap_or(Value::Null);
+    let mut sender_id = item
+        .get("From_Account")
+        .and_then(Value::as_str)
+        .or_else(|| group_info.get("From_Account").and_then(Value::as_str))
+        .unwrap_or_default()
+        .to_owned();
+    let mut sender_name = group_info
+        .get("From_AccountNick")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let timestamp = intish(item, &["MsgTimeStamp", "MsgTime", "MsgClientTime"])
+        .map(|seconds| seconds * 1000)
+        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+    let sequence = intish(item, &["MsgSeq", "MsgSequence", "sequence"]).map(|v| v as u64);
+
+    // TIM 撤回墓碑：保留原发送者，text 空。
+    let revoked = item
+        .get("IsRevoked")
+        .or_else(|| item.get("isRevoked"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if revoked {
+        return Some(TimMessage {
+            sequence,
+            sender_id,
+            sender_name,
+            timestamp,
+            text: String::new(),
+            kind: MessageKind::Recalled,
+        });
+    }
+
     let element = item
         .get("MsgBody")
         .and_then(Value::as_array)
@@ -899,7 +933,7 @@ fn parse_tim_group_message(item: &Value) -> Option<TimMessage> {
             },
         ),
         "TIMGroupTipElem" => (
-            MessageKind::Text,
+            MessageKind::System,
             if text.is_empty() {
                 "[系统消息]".to_owned()
             } else {
@@ -909,23 +943,12 @@ fn parse_tim_group_message(item: &Value) -> Option<TimMessage> {
         _ if !text.is_empty() => (MessageKind::Text, text),
         _ => (MessageKind::Other, "[非文本消息]".to_owned()),
     };
-    let group_info = item.get("GroupInfo").cloned().unwrap_or(Value::Null);
-    let sender_id = item
-        .get("From_Account")
-        .and_then(Value::as_str)
-        .or_else(|| group_info.get("From_Account").and_then(Value::as_str))
-        .unwrap_or_default()
-        .to_owned();
-    let sender_name = group_info
-        .get("From_AccountNick")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let timestamp = intish(item, &["MsgTimeStamp", "MsgTime", "MsgClientTime"])
-        .map(|seconds| seconds * 1000)
-        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+    if matches!(kind, MessageKind::System) {
+        sender_id.clear();
+        sender_name = None;
+    }
     Some(TimMessage {
-        sequence: intish(item, &["MsgSeq", "MsgSequence", "sequence"]).map(|v| v as u64),
+        sequence,
         sender_id,
         sender_name,
         timestamp,

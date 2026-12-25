@@ -559,7 +559,7 @@ impl ZhihuishuChatClient {
     }
 }
 
-/// 解析一条历史消息。系统提示 → text；撤回 →「[撤回了一条消息]」；附件按类型映射。
+/// 解析一条历史消息。系统提示 → `system`；撤回 → `recalled`（text 空）；附件按类型映射。
 fn parse_history_item(item: &Value) -> Option<ZhihuishuMessage> {
     let timestamp = item
         .get("msgTime")
@@ -596,8 +596,8 @@ fn parse_history_item(item: &Value) -> Option<ZhihuishuMessage> {
             sender_id,
             sender_name,
             timestamp,
-            text: "[撤回了一条消息]".to_owned(),
-            kind: MessageKind::Text,
+            text: String::new(),
+            kind: MessageKind::Recalled,
             seq,
             msg_key,
         });
@@ -618,18 +618,15 @@ fn parse_history_item(item: &Value) -> Option<ZhihuishuMessage> {
         .unwrap_or_default();
 
     if custom_type == "SYSTEM_MSG" || msg_type == "TIMGroupTipElem" {
-        let text = if raw_text.trim().is_empty() {
-            "[系统消息]".to_owned()
-        } else {
-            raw_text
-        };
+        let text = ensure_message_text(MessageKind::System, raw_text);
         return Some(ZhihuishuMessage {
             id,
-            sender_id,
-            sender_name,
+            // 系统条不展示发送者头像/气泡对齐。
+            sender_id: String::new(),
+            sender_name: None,
             timestamp,
             text,
-            kind: MessageKind::Text,
+            kind: MessageKind::System,
             seq,
             msg_key,
         });
@@ -819,7 +816,7 @@ mod tests {
     }
 
     #[test]
-    fn maps_system_and_revoked_to_readable_text() {
+    fn maps_system_and_revoked_kinds() {
         let system = json!({
             "nid": "s1",
             "fromUserNid": "u",
@@ -829,24 +826,30 @@ mod tests {
             "msgTime": "2026-11-03 10:49:06",
             "msgStatus": "SHOW",
             "msgId": "sys-1",
+            "fromUserInfo": {"name": "谁"},
         });
         let message = parse_history_item(&system).expect("system");
-        assert_eq!(message.kind, MessageKind::Text);
+        assert_eq!(message.kind, MessageKind::System);
         assert_eq!(message.text, "加入群聊");
+        assert_eq!(message.sender_id, "");
+        assert!(message.sender_name.is_none());
 
         let revoked = json!({
             "nid": "r1",
-            "fromUserNid": "u",
+            "fromUserNid": "u2",
             "msgType": "TIMTextElem",
             "customMsgType": "TIM_NORM_MSG",
             "msgText": "hello",
             "msgTime": "2026-11-03 10:49:06",
             "msgStatus": "REVOKE",
             "msgId": "rev-1",
+            "fromUserInfo": {"name": "张三"},
         });
         let message = parse_history_item(&revoked).expect("revoked");
-        assert_eq!(message.kind, MessageKind::Text);
-        assert_eq!(message.text, "[撤回了一条消息]");
+        assert_eq!(message.kind, MessageKind::Recalled);
+        assert_eq!(message.text, "");
+        assert_eq!(message.sender_id, "u2");
+        assert_eq!(message.sender_name.as_deref(), Some("张三"));
     }
 
     #[test]
