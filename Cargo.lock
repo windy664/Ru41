@@ -504,7 +504,7 @@ dependencies = [
 [[package]]
 name = "chaoxing-notes"
 version = "0.1.0"
-source = "git+https://github.com/windy664/chaoxing-notes?branch=main#7b8c9d7bfe27099139a51098474aec87a4022616"
+source = "git+https://github.com/windy664/chaoxing-notes?branch=main#a27edfd60c8a6b561b17c5f410bb024ad32c8af6"
 dependencies = [
  "aes-gcm",
  "anyhow",
