@@ -14,7 +14,7 @@ use crate::{
     bootstrap::config::Config,
     ports::messaging::{
         Conversation, ConversationKind, ConversationMember, ConversationMessage, HISTORY_POOL_CAP,
-        HistoryPage, MessageKind, MessagingBackend, MessagingCapabilities, paginate_messages,
+        HistoryPage, MessagingBackend, MessagingCapabilities, paginate_messages,
     },
 };
 
@@ -330,10 +330,10 @@ mod tests {
                 to: "334191922315265".to_owned(),
                 timestamp: 1798116450243,
                 text: "你好".to_owned(),
-                kind: MessageKind::Text,
+                kind: crate::ports::messaging::MessageKind::Text,
             },
         );
-        assert_eq!(text.kind, MessageKind::Text);
+        assert_eq!(text.kind, crate::ports::messaging::MessageKind::Text);
         assert_eq!(text.id, "1");
         assert_eq!(text.sender_id, "423706177");
 
@@ -345,10 +345,10 @@ mod tests {
                 to: "334191922315265".to_owned(),
                 timestamp: 1,
                 text: "[图片]".to_owned(),
-                kind: MessageKind::Image,
+                kind: crate::ports::messaging::MessageKind::Image,
             },
         );
-        assert_eq!(image.kind, MessageKind::Image);
+        assert_eq!(image.kind, crate::ports::messaging::MessageKind::Image);
         assert_eq!(image.text, "[图片]");
     }
 }

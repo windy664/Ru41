@@ -743,10 +743,10 @@ fn parse_content(bytes: &[u8]) -> Option<ParsedContent> {
             (1, 0) => type_code = read_varint(bytes, &mut pos)?,
             (2, 2) => text = read_string(bytes, &mut pos)?,
             (_, 2) => {
-                if let Ok(s) = String::from_utf8(read_bytes(bytes, &mut pos)?) {
-                    if !s.is_empty() {
-                        extras.push(s);
-                    }
+                if let Ok(s) = String::from_utf8(read_bytes(bytes, &mut pos)?)
+                    && !s.is_empty()
+                {
+                    extras.push(s);
                 }
             }
             _ => skip_field(bytes, &mut pos, wire)?,
@@ -786,12 +786,8 @@ fn parse_content(bytes: &[u8]) -> Option<ParsedContent> {
         kind,
         text: if label.trim().is_empty() {
             placeholder.to_owned()
-        } else if label.starts_with('[') {
-            label
-        } else if placeholder.is_empty() {
-            label
         } else {
-            // 文件名保留，前端可当说明；kind 已标明类型。
+            // 文件名或已有占位都直接用；kind 已标明类型。
             label
         },
     })
