@@ -642,14 +642,23 @@ fn decode_roaming_message(raw: &str) -> Option<ChatMessage> {
         let wire = tag & 7;
         match (field, wire) {
             (1, 0) => id = read_varint(&bytes, &mut pos)?,
-            (2, 2) => from = read_string(&bytes, &mut pos)?,
-            (3, 2) => to = read_string(&bytes, &mut pos)?,
+            // from/to 是嵌套 Peer（appkey/uid/domain/resource），不是纯字符串。
+            (2, 2) => {
+                let nested = read_bytes(&bytes, &mut pos)?;
+                from = parse_easemob_peer(&nested)?;
+            }
+            (3, 2) => {
+                let nested = read_bytes(&bytes, &mut pos)?;
+                to = parse_easemob_peer(&nested)
+                    .or_else(|| std::str::from_utf8(&nested).ok().map(str::to_owned))
+                    .unwrap_or_default();
+            }
             (4, 0) => timestamp = read_varint(&bytes, &mut pos)?,
             (6, 2) => payload = read_bytes(&bytes, &mut pos)?,
             _ => skip_field(&bytes, &mut pos, wire)?,
         }
     }
-    if payload.is_empty() {
+    if payload.is_empty() || from.is_empty() {
         return None;
     }
     let mut text = String::new();
@@ -672,6 +681,23 @@ fn decode_roaming_message(raw: &str) -> Option<ChatMessage> {
         timestamp: timestamp as i64,
         text,
     })
+}
+
+/// Easemob Meta 里的 Peer：field1=appkey, field2=uid, field3=domain, …
+/// 成员表与发送都用这里的 uid。
+fn parse_easemob_peer(bytes: &[u8]) -> Option<String> {
+    let mut pos = 0usize;
+    let mut uid = None;
+    while pos < bytes.len() {
+        let tag = read_varint(bytes, &mut pos)?;
+        let field = tag >> 3;
+        let wire = tag & 7;
+        match (field, wire) {
+            (2, 2) => uid = Some(read_string(bytes, &mut pos)?),
+            _ => skip_field(bytes, &mut pos, wire)?,
+        }
+    }
+    uid.filter(|s| !s.is_empty())
 }
 
 fn parse_content(bytes: &[u8]) -> Option<String> {
@@ -812,20 +838,38 @@ mod tests {
         put_field(&mut content, 2, 2, b"hello");
         let mut body = Vec::new();
         put_field(&mut body, 4, 2, &content);
+        // Peer: appkey / uid / domain
+        let mut from_peer = Vec::new();
+        put_field(&mut from_peer, 1, 2, b"cx-dev#cxstudy");
+        put_field(&mut from_peer, 2, 2, b"423706177");
+        put_field(&mut from_peer, 3, 2, b"easemob.com");
+        let mut to_peer = Vec::new();
+        put_field(&mut to_peer, 1, 2, b"cx-dev#cxstudy");
+        put_field(&mut to_peer, 2, 2, b"327294933598210");
+        put_field(&mut to_peer, 3, 2, b"conference.easemob.com");
         // Meta: id/from/to/timestamp/payload(body)
         let mut meta = Vec::new();
         put_num(&mut meta, 1, 123);
-        put_field(&mut meta, 2, 2, b"from");
-        put_field(&mut meta, 3, 2, b"to");
+        put_field(&mut meta, 2, 2, &from_peer);
+        put_field(&mut meta, 3, 2, &to_peer);
         put_num(&mut meta, 4, 456);
         put_field(&mut meta, 6, 2, &body);
         let raw = base64::engine::general_purpose::STANDARD.encode(&meta);
         let msg = decode_roaming_message(&raw).unwrap();
         assert_eq!(msg.id, "123");
-        assert_eq!(msg.from, "from");
-        assert_eq!(msg.to, "to");
+        assert_eq!(msg.from, "423706177");
+        assert_eq!(msg.to, "327294933598210");
         assert_eq!(msg.timestamp, 456);
         assert_eq!(msg.text, "hello");
+    }
+
+    #[test]
+    fn parse_easemob_peer_extracts_uid() {
+        let mut peer = Vec::new();
+        put_field(&mut peer, 1, 2, b"cx-dev#cxstudy");
+        put_field(&mut peer, 2, 2, b"423706177");
+        put_field(&mut peer, 3, 2, b"easemob.com");
+        assert_eq!(parse_easemob_peer(&peer).as_deref(), Some("423706177"));
     }
 
     #[test]

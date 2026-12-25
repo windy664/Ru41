@@ -117,7 +117,7 @@ pub(super) async fn history(
     Query(query): Query<HistoryQuery>,
 ) -> Result<Json<Vec<ConversationMessage>>, ApiError> {
     let service = platform_service(&state, &platform)?;
-    let days = query.days.unwrap_or(7).clamp(1, 30);
+    let days = query.days.unwrap_or(30).clamp(1, 180);
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
     Ok(Json(
         blocking(move || service.history(&platform, &id, days, limit)).await?,

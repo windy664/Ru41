@@ -80,6 +80,29 @@ impl ZhihuishuChatService {
         guard.retain(|key, _| !key.starts_with(&format!("{conversation_id}|")));
     }
 
+    fn tim_orphan_groups(&self) -> Result<Vec<Conversation>> {
+        let user = self.client.user_id().to_owned();
+        let sig = self.client.user_sig()?;
+        let groups = block_on(async move {
+            let mut connection = TimConnection::connect(&user, &sig).await?;
+            connection.group_conversations().await
+        })?;
+        Ok(groups
+            .into_iter()
+            .filter(|group| group.id.starts_with("@TGS#"))
+            .map(|group| Conversation {
+                platform: "zhihuishu".to_owned(),
+                id: group.id,
+                native_id: None,
+                name: group.name,
+                avatar: group.avatar,
+                kind: ConversationKind::Group,
+                member_count: None,
+                disabled: false,
+            })
+            .collect())
+    }
+
     fn fetch_history(
         &self,
         conversation_id: &str,
@@ -184,7 +207,7 @@ impl MessagingBackend for ZhihuishuChatService {
     }
 
     fn list_conversations(&self) -> Result<Vec<Conversation>> {
-        Ok(self
+        let mut out: Vec<Conversation> = self
             .client
             .groups()?
             .into_iter()
@@ -202,7 +225,17 @@ impl MessagingBackend for ZhihuishuChatService {
                 member_count: None,
                 disabled: false,
             })
-            .collect())
+            .collect();
+        // TIM 自建的 `@TGS#...` 孤儿群不进智慧树关系列表，从最近会话补进来方便联调。
+        if let Ok(extra) = self.tim_orphan_groups() {
+            for group in extra {
+                if out.iter().any(|existing| existing.id == group.id) {
+                    continue;
+                }
+                out.push(group);
+            }
+        }
+        Ok(out)
     }
 
     fn list_members(&self, conversation_id: &str) -> Result<Vec<ConversationMember>> {
@@ -265,7 +298,8 @@ impl MessagingBackend for ZhihuishuChatService {
         days: i64,
         limit: usize,
     ) -> Result<Vec<ConversationMessage>> {
-        let days = days.clamp(1, 30);
+        // 课程群常常几天没人说话；30 天窗口会把十一二月的作业讨论全滤掉。
+        let days = days.clamp(1, 180);
         let limit = limit.clamp(1, 500);
         let cache_key = format!("{conversation_id}|{days}|{limit}");
         {

@@ -5,6 +5,7 @@
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
+use std::collections::HashMap;
 
 use crate::{
     adapters::chaoxing::group::{
@@ -116,6 +117,18 @@ impl ChaoxingGroupService {
             .em_group_id
             .with_context(|| format!("群 {conversation_id} 没有 Easemob id，无法执行该操作"))
     }
+
+    /// 成员 uid → 姓名，用来给历史消息补 `sender_name`。
+    fn sender_names(&self, conversation_id: &str) -> Result<HashMap<String, String>> {
+        let group = self.resolve_group(conversation_id)?;
+        Ok(self
+            .client
+            .list_members(&group.id)?
+            .into_iter()
+            .filter(|member| !member.name.trim().is_empty())
+            .map(|member| (member.uid, member.name))
+            .collect())
+    }
 }
 
 impl MessagingBackend for ChaoxingGroupService {
@@ -166,10 +179,15 @@ impl MessagingBackend for ChaoxingGroupService {
         limit: usize,
     ) -> Result<Vec<ConversationMessage>> {
         let em_group_id = self.em_group_id(conversation_id)?;
+        let names = self.sender_names(conversation_id).unwrap_or_default();
         Ok(
             ChaoxingGroupService::history(self, &em_group_id, days, limit)?
                 .into_iter()
-                .map(|msg| message_from_group(&em_group_id, msg))
+                .map(|msg| {
+                    let mut message = message_from_group(&em_group_id, msg);
+                    message.sender_name = names.get(&message.sender_id).cloned();
+                    message
+                })
                 .collect(),
         )
     }

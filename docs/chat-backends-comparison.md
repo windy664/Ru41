@@ -38,7 +38,7 @@
 |---|---|---|
 | 群历史 | ✅ Easemob 漫游，按 `days` 取 | ✅ 智慧树 REST，按 `days` + `limit` |
 | `@TGS#` 群历史 | — | ✅ 自动回退 TIM `group_msg_get` |
-| 发送者姓名 | ❌ 只有 `sender_id`，需前端用成员表补 | ✅ 历史/TIM 都带 `sender_name` |
+| 发送者姓名 | ✅ `sender_id`=成员 uid，并尽量带 `sender_name` | ✅ 历史/TIM 都带 `sender_name` |
 | 消息类型 | ⚠️ 只解析文本，图片/文件为空 | ⚠️ 文本 + 附件占位（`other`），不下载 |
 | 撤回墓碑 | ❌ 撤回后直接消失 | ✅ TIM 拉取可识别 `isRevoked` |
 | 系统消息 | 通常不含 | 跳过“加入群聊”等 `SYSTEM_MSG` |

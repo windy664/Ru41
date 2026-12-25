@@ -36,11 +36,14 @@ const MODIFY_GROUP: &str = "group_open_http_svc.modify_group_base_info";
 const ADD_GROUP_MEMBER: &str = "group_open_http_svc.add_group_member";
 const DELETE_GROUP_MEMBER: &str = "group_open_http_svc.delete_group_member";
 const GROUP_MSG_GET: &str = "group_open_http_svc.group_msg_get";
+const SEND_C2C_MSG: &str = "openim.sendmsg";
+const RECALL_C2C_MSG: &str = "openim.msgwithdraw";
 const SEND_GROUP_MSG: &str = "group_open_http_svc.send_group_msg";
 const RECALL_GROUP_MSG: &str = "group_open_http_svc.group_msg_recall";
 const SELF_MEMBER_INFO: &str = "group_open_http_svc.get_group_self_member_info";
 const GROUP_MEMBER_INFO: &str = "group_open_http_svc.get_group_member_info";
 const PROFILE_GET_ALL: &str = "profile.portrait_get_all";
+const RECENT_CONTACT_PAGE: &str = "recentcontact.page_get";
 const LOGIN: &str = "im_open_status.wslogin";
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -65,10 +68,19 @@ pub struct TimMessage {
     pub kind: MessageKind,
 }
 
+/// TIM 最近会话里的一条群聊（用于补齐 `@TGS#` 孤儿群）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimGroupConversation {
+    pub id: String,
+    pub name: String,
+    pub avatar: Option<String>,
+}
+
 /// 发送回执。
 #[derive(Clone, Debug, Default)]
 pub struct TimSendAck {
     pub sequence: Option<u64>,
+    pub random: Option<u32>,
     pub time: Option<i64>,
 }
 
@@ -358,6 +370,74 @@ impl TimConnection {
         Ok(())
     }
 
+    /// 发一条 C2C 文本消息（`to` 用 TIM userID）。
+    pub async fn send_c2c_text(&mut self, to_user: &str, text: &str) -> Result<TimSendAck> {
+        ensure!(!to_user.trim().is_empty(), "接收者 id 不能为空");
+        ensure!(!text.trim().is_empty(), "消息内容不能为空");
+        let random = rand::random::<u32>();
+        let client_time = chrono::Utc::now().timestamp();
+        let body = self
+            .request(
+                SEND_C2C_MSG,
+                json!({
+                    "From_Account": self.user_id,
+                    "To_Account": to_user,
+                    "MsgSeq": 1,
+                    "MsgRandom": random,
+                    "MsgBody": [{"MsgType": "TIMTextElem", "MsgContent": {"Text": text}}],
+                    "CloudCustomData": "",
+                    "From_AccountNick": "",
+                    "From_AccountHeadurl": "",
+                    "OfflinePushInfo": {
+                        "PushFlag": 0, "Title": "", "Desc": "", "Ext": "",
+                        "ApnsInfo": {"Sound": "", "BadgeMode": 0, "Image": "", "InterruptionLevel": "active", "ContentAvailable": 0},
+                        "AndroidInfo": {"Sound": "", "XiaoMiChannelID": "", "OPPOChannelID": "", "GoogleChannelID": "", "VIVOClassification": 1, "VIVOCategory": "", "HuaWeiCategory": "", "OPPOCategory": "", "HuaWeiImage": "", "HonorImage": "", "GoogleImage": "", "HonorImportance": ""}
+                    },
+                    "SendMsgControl": [],
+                    "MsgClientTime": client_time,
+                    "IsNeedReadReceipt": 0,
+                    "SupportMessageExtension": 0,
+                    "IsRelayMsg": 0
+                }),
+            )
+            .await?;
+        Ok(TimSendAck {
+            sequence: intish(&body, &["MsgSeq", "msgSeq"]).map(|v| v as u64),
+            random: Some(
+                intish(&body, &["MsgRandom", "msgRandom"])
+                    .map(|v| v as u32)
+                    .unwrap_or(random),
+            ),
+            time: intish(&body, &["MsgTimeStamp", "MsgTime", "msgTime"]).or(Some(client_time)),
+        })
+    }
+
+    /// 撤回一条 C2C 消息（需要发送时/回执里的 seq、random、时间）。
+    pub async fn recall_c2c_message(
+        &mut self,
+        to_user: &str,
+        sequence: u64,
+        random: u32,
+        timestamp: i64,
+    ) -> Result<()> {
+        ensure!(!to_user.trim().is_empty(), "接收者 id 不能为空");
+        ensure!(sequence > 0, "消息序号不能为 0");
+        self.request(
+            RECALL_C2C_MSG,
+            json!({
+                "MsgInfo": {
+                    "From_Account": self.user_id,
+                    "To_Account": to_user,
+                    "MsgSeq": sequence,
+                    "MsgRandom": random,
+                    "MsgTimeStamp": timestamp
+                }
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+
     /// 发一条群文本消息（只在自建测试群验证过）。
     pub async fn send_group_text(&mut self, group_id: &str, text: &str) -> Result<TimSendAck> {
         ensure!(!group_id.trim().is_empty(), "群 id 不能为空");
@@ -412,8 +492,90 @@ impl TimConnection {
             .await?;
         Ok(TimSendAck {
             sequence: intish(&body, &["MsgSeq", "msgSeq", "sequence"]).map(|v| v as u64),
+            random: intish(&body, &["MsgRandom", "msgRandom"]).map(|v| v as u32),
             time: intish(&body, &["MsgTime", "msgTime", "time"]),
         })
+    }
+
+    /// 最近会话里的群聊（含 TIM 自建的 `@TGS#...` 孤儿群）。
+    pub async fn group_conversations(&mut self) -> Result<Vec<TimGroupConversation>> {
+        let mut out = Vec::new();
+        let mut time_stamp = 0i64;
+        let mut start_index = 0i64;
+        for _ in 0..10 {
+            let body = self
+                .request(
+                    RECENT_CONTACT_PAGE,
+                    json!({
+                        "From_Account": self.user_id,
+                        "TimeStamp": time_stamp,
+                        "StartIndex": start_index,
+                        "TopTimeStamp": 0,
+                        "TopStartIndex": 0,
+                        "AssistFlags": 31,
+                        "MsgAssistFlags": 15
+                    }),
+                )
+                .await?;
+            let list = body
+                .get("SessionItem")
+                .or_else(|| body.get("sessionItem"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if list.is_empty() {
+                break;
+            }
+            for item in &list {
+                // Type: 1=C2C, 2=Group（官方 recentcontact）
+                let kind = intish(item, &["Type", "type"]).unwrap_or(0);
+                if kind != 2 {
+                    continue;
+                }
+                let Some(id) = item
+                    .get("ToAccount")
+                    .or_else(|| item.get("To_Account"))
+                    .or_else(|| item.get("groupID"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let name = item
+                    .get("GroupName")
+                    .or_else(|| item.get("Name"))
+                    .or_else(|| item.get("Remark"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(id.as_str())
+                    .to_owned();
+                let avatar = item
+                    .get("FaceUrl")
+                    .or_else(|| item.get("GroupFaceUrl"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                if out
+                    .iter()
+                    .any(|existing: &TimGroupConversation| existing.id == id)
+                {
+                    continue;
+                }
+                out.push(TimGroupConversation { id, name, avatar });
+            }
+            let complete = body
+                .get("CompleteFlag")
+                .or_else(|| body.get("completeFlag"))
+                .and_then(Value::as_i64)
+                .unwrap_or(1);
+            time_stamp = intish(&body, &["TimeStamp", "timeStamp"]).unwrap_or(time_stamp);
+            start_index = intish(&body, &["StartIndex", "startIndex"]).unwrap_or(start_index + 1);
+            if complete == 1 {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     /// 拉取群漫游消息（最近的 `limit` 条，按时间升序）。
