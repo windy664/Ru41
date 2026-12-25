@@ -234,7 +234,14 @@ impl EhallClient {
                 .context("ehall 没有可用 TGT")?;
             (&self.cas, tgt)
         };
-        let st = cas.service_ticket_for(&tgt, &service).await?;
+        let st = match cas.service_ticket_for(&tgt, &service).await {
+            Ok(st) => st,
+            Err(error) if error.to_string().contains("失效") => {
+                let tgt = cas.auto_login(3).await?;
+                cas.service_ticket_for(&tgt, &service).await?
+            }
+            Err(error) => return Err(error),
+        };
         let mut url = url::Url::parse(&service)
             .with_context(|| format!("launch service 不是合法 URL：{service}"))?;
         url.query_pairs_mut().append_pair("ticket", &st);
