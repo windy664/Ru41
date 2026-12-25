@@ -1,0 +1,206 @@
+//! ehall 事务中心客户端：复用 Ru41 的 CAS TGT / cookie，只读页签与卡片。
+//!
+//! 登录链路与 jwxt 同源：CAS TGT → 换 ehall 的 ST（service=`/shiro-cas`）
+//! → 种下 ehall 的 Authorization/customsid；之后走只读 JSON API。
+//! 不把 Cookie/JWT 交给前端；launch 只返回一次性 ST 的启动 URL。
+
+use crate::{
+    adapters::cas_login::{CasClient, CasConfig, Session, host_of},
+    bootstrap::config::Config,
+};
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use serde_json::Value;
+use std::path::PathBuf;
+
+pub const EHALL_BASE: &str = "https://ehall.gzus.edu.cn";
+pub const EHALL_SERVICE: &str = "https://ehall.gzus.edu.cn/shiro-cas";
+const MY_PAGE_PATH: &str = "/api/global/templateType/myPage";
+const AFFAIRS_PATH: &str = "/api/affair/uis/affairs?pageNum=1&pageSize=100";
+
+#[derive(Clone, Debug)]
+pub struct EhallConfig {
+    pub base: String,
+    pub service: String,
+    pub cas: CasConfig,
+    pub jwxt_session_path: PathBuf,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct JwxtLogin {
+    username: Option<String>,
+    password: Option<String>,
+    cas_base: Option<String>,
+    cas_modulus: Option<String>,
+    cas_exponent: Option<String>,
+    session_path: Option<String>,
+}
+
+impl EhallConfig {
+    pub fn from_config(config: &Config) -> Result<Self> {
+        let jwxt: JwxtLogin = config
+            .sources
+            .get("jwxt")
+            .context("读取 [sources.jwxt] 失败（affairs 复用其 CAS 凭证/会话）")?;
+        let username = std::env::var("RU41_JWXT_USERNAME")
+            .ok()
+            .or(jwxt.username)
+            .filter(|value| !value.trim().is_empty());
+        let password = std::env::var("RU41_JWXT_PASSWORD")
+            .ok()
+            .or(jwxt.password)
+            .filter(|value| !value.trim().is_empty());
+        let cas_base = std::env::var("RU41_CAS_BASE")
+            .ok()
+            .or(jwxt.cas_base)
+            .unwrap_or_else(|| cas_captcha::GZUS_CAS_BASE.to_owned());
+        let cas_modulus = jwxt
+            .cas_modulus
+            .unwrap_or_else(|| cas_captcha::GZUS_CAS_MODULUS.to_owned());
+        let cas_exponent = jwxt
+            .cas_exponent
+            .unwrap_or_else(|| cas_captcha::GZUS_CAS_EXPONENT.to_owned());
+        let jwxt_session_path = jwxt
+            .session_path
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Config::default_data_dir().join("jwxt/session.json"));
+        let session_path = Config::default_data_dir().join("ehall/session.json");
+        let service =
+            std::env::var("RU41_EHALL_SERVICE").unwrap_or_else(|_| EHALL_SERVICE.to_owned());
+        let base = std::env::var("RU41_EHALL_BASE").unwrap_or_else(|_| EHALL_BASE.to_owned());
+        let mut extra_hosts = vec![host_of(&base)];
+        extra_hosts.retain(|host| !host.is_empty());
+        Ok(Self {
+            base,
+            service: service.clone(),
+            jwxt_session_path,
+            cas: CasConfig {
+                cas_base,
+                modulus: cas_modulus,
+                exponent: cas_exponent,
+                username,
+                password,
+                service,
+                session_path,
+                extra_hosts,
+            },
+        })
+    }
+}
+
+pub struct EhallClient {
+    cas: CasClient,
+    base: String,
+    jwxt_session_path: PathBuf,
+}
+
+impl EhallClient {
+    pub fn new(config: EhallConfig) -> Self {
+        let base = config.base.trim_end_matches('/').to_owned();
+        let jwxt_session_path = config.jwxt_session_path.clone();
+        Self {
+            cas: CasClient::new(config.cas),
+            base,
+            jwxt_session_path,
+        }
+    }
+
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    /// 确保 ehall 会话可用：复用 ehall TGT → 复用 jwxt TGT → 自动登录。
+    pub async fn ensure(&self) -> Result<()> {
+        if self.probe().await.is_ok() {
+            return Ok(());
+        }
+        let mut had_tgt = false;
+        if let Some(tgt) = self.cas.load_session().cas_tgt {
+            had_tgt = true;
+            if self.establish(&tgt).await.is_ok() && self.probe().await.is_ok() {
+                return Ok(());
+            }
+        }
+        // 复用 jwxt 的 TGT（同一套 CAS，只换 service）。
+        if let Some(session) = read_session(&self.jwxt_session_path)
+            && let Some(tgt) = session.cas_tgt
+        {
+            had_tgt = true;
+            self.cas.persist_tgt(&tgt)?;
+            if self.establish(&tgt).await.is_ok() && self.probe().await.is_ok() {
+                return Ok(());
+            }
+        }
+        if had_tgt {
+            let _ = self.cas.clear_tgt();
+        }
+        let tgt = self
+            .cas
+            .auto_login(3)
+            .await
+            .context("ehall 登录失败：需要有效 TGT 或 [sources.jwxt]/RU41_JWXT_* 账密")?;
+        self.establish(&tgt).await?;
+        self.probe().await?;
+        Ok(())
+    }
+
+    async fn establish(&self, tgt: &str) -> Result<()> {
+        self.cas
+            .establish(tgt, Some("/lyuapServer/login"))
+            .await
+            .context("ehall 验票失败")?;
+        Ok(())
+    }
+
+    async fn probe(&self) -> Result<()> {
+        let body = self.get_text(MY_PAGE_PATH).await?;
+        let value: Value = serde_json::from_str(&body).context("ehall myPage 不是 JSON")?;
+        if value.get("login").is_some_and(|value| value == true) {
+            bail!("ehall 会话未登录");
+        }
+        Ok(())
+    }
+
+    async fn get_text(&self, path: &str) -> Result<String> {
+        let url = format!("{}{}", self.base, path);
+        let (final_url, body) = self.cas.get_text(&url).await?;
+        if final_url.contains("/lyuapServer/login") || body.contains("lyuapServer/login") {
+            bail!("ehall 会话已失效");
+        }
+        Ok(body)
+    }
+
+    pub async fn get_json(&self, path: &str) -> Result<Value> {
+        self.ensure().await?;
+        let body = self.get_text(path).await?;
+        serde_json::from_str(&body).context("ehall 响应不是合法 JSON")
+    }
+
+    pub async fn my_page(&self) -> Result<Value> {
+        self.get_json(MY_PAGE_PATH).await
+    }
+
+    pub async fn affairs(&self) -> Result<Value> {
+        self.get_json(AFFAIRS_PATH).await
+    }
+
+    /// 为一次打开换取一次性 ST；返回可先加载的启动 URL。
+    pub async fn launch_ticket(&self) -> Result<(String, i64)> {
+        self.ensure().await?;
+        let tgt = self
+            .cas
+            .load_session()
+            .cas_tgt
+            .context("ehall 没有可用 TGT")?;
+        let st = self.cas.service_ticket(&tgt).await?;
+        let url = format!("{}?ticket={}", self.cas.config().service, st);
+        let expires_at = crate::util::now() + 120;
+        Ok((url, expires_at))
+    }
+}
+
+fn read_session(path: &std::path::Path) -> Option<Session> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}

@@ -1,3 +1,4 @@
+pub mod affairs;
 pub mod agent_trace;
 pub mod calendar_cloud;
 pub mod chaoxing_group;

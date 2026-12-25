@@ -689,3 +689,16 @@ async fn task_access_mode_is_validated_and_persisted() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.contains("unsupported_access_mode"), "{body}");
 }
+
+#[tokio::test]
+async fn affairs_without_config_is_503() {
+    let (router, _store) = setup();
+    for path in ["/api/v1/affairs", "/api/v1/affairs/tabs"] {
+        let (status, body) = get(&router, path).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}: {body}");
+        assert!(body.contains("affairs_unavailable"), "{body}");
+    }
+    let (status, body) = post_json(&router, "/api/v1/affairs/x/launch", "{}").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("affairs_unavailable"), "{body}");
+}

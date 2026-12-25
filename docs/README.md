@@ -3,6 +3,7 @@
 项目入口与快速开始见根目录 [README](../README.md)。实现状态以代码和[核心宿主状态](core-status.md)为准，规划文档不代表能力已经实现。
 
 - [使用与配置手册](usage.md)：完整命令、配置、部署与 HTTP API 示例
+- [办事卡片（ehall）](affairs.md)：CAS 会话、页签/卡片/launch 接口
 - [Rust SDK（`ru41::api`）](rust-api.md)：在另一个 Rust 程序里嵌入 Ru41、显式装配、凭据安全与 feature 开关
 - [FFI 契约（C ABI + JSON）](ffi-api.md)：Flutter 原生库接入的符号、所有权、线程、错误与范围边界（评审稿）
 - [流式思考/工具事件（设计）](streaming-events.md)：为什么不做在 DomainEvent 上、按任务运行流的形状与实现顺序

@@ -308,6 +308,23 @@ pub(super) fn openapi_spec() -> Value {
                     ],
                     "responses": {"200": {"description": "按天展开的课程"}, "400": {"description": "date 格式错误"}, "503": {"description": "课表快照或学期起点未同步"}}}
             },
+            "/affairs/tabs": {
+                "get": {"summary": "ehall 办事页签",
+                    "responses": {"200": {"description": "页签与分类"}, "503": {"description": "CAS 凭证未配置"}}}
+            },
+            "/affairs": {
+                "get": {"summary": "办事卡片（只读）", "parameters": [
+                    {"name": "tab", "in": "query", "schema": {"type": "string"}},
+                    {"name": "q", "in": "query", "schema": {"type": "string"}},
+                    {"name": "page", "in": "query", "schema": {"type": "integer", "default": 1, "minimum": 1}},
+                    {"name": "size", "in": "query", "schema": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500}},
+                    {"name": "limit", "in": "query", "schema": {"type": "integer", "description": "旧约定，等价 size"}}],
+                    "responses": {"200": {"description": "total + items"}, "502": {"description": "ehall 拉取失败"}, "503": {"description": "CAS 凭证未配置"}}}
+            },
+            "/affairs/{id}/launch": {
+                "post": {"summary": "换取一次性 ST 启动 URL", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "url / target / expires_at"}, "404": {"description": "卡片不存在"}, "502": {"description": "ehall 验票失败"}}}
+            },
             "/knowledge/search": {
                 "get": {"summary": "知识库语义检索", "parameters": [
                     {"name": "q", "in": "query", "required": true, "schema": {"type": "string"}},

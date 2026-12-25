@@ -1,3 +1,4 @@
+mod affairs;
 mod calendar;
 mod calendar_cloud;
 mod chaoxing_groups;
@@ -58,6 +59,8 @@ pub struct ApiState {
     pub db_path: Option<std::path::PathBuf>,
     /// 按任务的运行事件流；None 时 `/tasks/{id}/stream` 返回 503。
     pub run_events: Option<Arc<dyn crate::ports::run_events::RunEventStore>>,
+    /// ehall 办事卡片；None 时 `/affairs` 返回 503。
+    pub affairs: Option<Arc<crate::app::affairs::AffairsService>>,
     token: Arc<str>,
 }
 impl ApiState {
@@ -93,6 +96,7 @@ impl ApiState {
             gateway: None,
             db_path: None,
             run_events: None,
+            affairs: None,
             token: token.into(),
         })
     }
@@ -151,6 +155,14 @@ impl ApiState {
         run_events: Option<Arc<dyn crate::ports::run_events::RunEventStore>>,
     ) -> Self {
         self.run_events = run_events;
+        self
+    }
+
+    pub fn with_affairs(
+        mut self,
+        affairs: Option<Arc<crate::app::affairs::AffairsService>>,
+    ) -> Self {
+        self.affairs = affairs;
         self
     }
 }
@@ -273,6 +285,9 @@ pub fn router(state: ApiState) -> Router {
         )
         .route("/api/v1/knowledge/search", get(knowledge::search))
         .route("/api/v1/timetable", get(timetable::show))
+        .route("/api/v1/affairs/tabs", get(affairs::tabs))
+        .route("/api/v1/affairs", get(affairs::list))
+        .route("/api/v1/affairs/{id}/launch", post(affairs::launch))
         .route("/api/v1/consumers/{name}", get(consumers::get_consumer))
         .route(
             "/api/v1/consumers/{name}/retry",

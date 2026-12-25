@@ -9,6 +9,7 @@ pub mod chaoxing;
 pub mod cookie_jar;
 /// 数据库适配器：TaskStore 的各类后端实现。
 pub mod database;
+pub mod ehall;
 /// Embedding 适配器：ports::embedding::Embedder 的实现（本地 fastembed）。
 pub mod embedding;
 pub mod notes;
@@ -18,4 +19,3 @@ pub mod vault;
 /// 智慧树（polymas）群聊只读适配器。
 pub mod zhihuishu;
 pub mod zhihuishu_tim;
-pub mod ehall;

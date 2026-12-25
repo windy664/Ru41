@@ -154,6 +154,13 @@ async fn main() -> Result<()> {
                         None
                     }
                 };
+                let affairs = match ru41::app::affairs::AffairsService::from_config(&config) {
+                    Ok(service) => Some(Arc::new(service)),
+                    Err(error) => {
+                        eprintln!("[affairs] disabled: {error:#}");
+                        None
+                    }
+                };
                 let state = ru41::ingress::http::ApiState::with_default_backend(
                     open_store(&store_config)?,
                     Arc::new(registry(&config.agent, AgentOverrides::default())?),
@@ -167,7 +174,8 @@ async fn main() -> Result<()> {
                 .with_messages(messages)
                 .with_gateway(gateway)
                 .with_db_path(store_config.1.clone())
-                .with_run_events(run_events);
+                .with_run_events(run_events)
+                .with_affairs(affairs);
                 let listener = tokio::net::TcpListener::bind(listen).await?;
                 let mut shutdown = shutdown_channel()?;
                 axum::serve(listener, ru41::ingress::http::router(state))
