@@ -17,3 +17,5 @@ pub mod sources;
 pub mod vault;
 /// 智慧树（polymas）群聊只读适配器。
 pub mod zhihuishu;
+pub mod zhihuishu_tim;
+pub mod ehall;

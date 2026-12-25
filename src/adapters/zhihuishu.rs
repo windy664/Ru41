@@ -45,6 +45,8 @@ pub struct ZhihuishuMessage {
     pub timestamp: i64,
     pub text: String,
     pub kind: MessageKind,
+    /// TIM 消息序号（撤回用）。
+    pub seq: Option<u64>,
 }
 
 /// 智慧树群聊只读客户端。
@@ -100,6 +102,22 @@ impl ZhihuishuChatClient {
             school_id: cfg.school_id,
             user_nid: cfg.user_nid,
         }))
+    }
+
+    /// 当前登录用户 id（TIM identifier）。
+    pub fn user_id(&self) -> &str {
+        &self.user_nid
+    }
+
+    /// 取 TIM UserSig（官方 Web SDK 登录用）。
+    pub fn user_sig(&self) -> Result<String> {
+        let value = self.post_json("/chatim-user/v1/query/user-sig", &json!({}))?;
+        value
+            .pointer("/data/userSig")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .context("智慧树没有返回 userSig（登录态可能失效）")
     }
 
     fn post_json(&self, path: &str, body: &Value) -> Result<Value> {
@@ -332,6 +350,10 @@ fn parse_history_item(item: &Value) -> Option<ZhihuishuMessage> {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    let seq = item.get("msgSeq").and_then(|v| {
+        v.as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+    });
     Some(ZhihuishuMessage {
         id,
         sender_id,
@@ -339,6 +361,7 @@ fn parse_history_item(item: &Value) -> Option<ZhihuishuMessage> {
         timestamp,
         text,
         kind,
+        seq,
     })
 }
 

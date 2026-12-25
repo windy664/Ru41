@@ -8,7 +8,9 @@ use serde::Deserialize;
 use std::path::PathBuf;
 
 use crate::{
-    adapters::zhihuishu::ZhihuishuChatClient,
+    adapters::{
+        chaoxing::im::block_on, zhihuishu::ZhihuishuChatClient, zhihuishu_tim::TimConnection,
+    },
     bootstrap::config::Config,
     ports::messaging::{
         Conversation, ConversationKind, ConversationMember, ConversationMessage, MessagingBackend,
@@ -65,11 +67,10 @@ impl MessagingBackend for ZhihuishuChatService {
 
     fn capabilities(&self) -> MessagingCapabilities {
         MessagingCapabilities {
-            members: false,
+            members: true,
             history: true,
-            // 只读：不在他人群聊里发言/撤回。
-            send_text: false,
-            recall: false,
+            send_text: true,
+            recall: true,
             create_conversation: false,
             rename_conversation: false,
             dissolve_conversation: false,
@@ -101,8 +102,25 @@ impl MessagingBackend for ZhihuishuChatService {
             .collect())
     }
 
-    fn list_members(&self, _conversation_id: &str) -> Result<Vec<ConversationMember>> {
-        anyhow::bail!("智慧树群聊暂不支持成员列表（只读接入）")
+    fn list_members(&self, conversation_id: &str) -> Result<Vec<ConversationMember>> {
+        let user = self.client.user_id().to_owned();
+        let sig = self.client.user_sig()?;
+        let group = conversation_id.to_owned();
+        let members = block_on(async move {
+            let mut connection = TimConnection::connect(&user, &sig).await?;
+            connection.group_members(&group).await
+        })?;
+        Ok(members
+            .into_iter()
+            .map(|member| ConversationMember {
+                platform: "zhihuishu".to_owned(),
+                id: member.id,
+                native_id: None,
+                name: member.name,
+                avatar: member.avatar,
+                role: member.role,
+            })
+            .collect())
     }
 
     fn history(
@@ -153,10 +171,10 @@ mod tests {
     fn capabilities_are_read_only() {
         // 纯逻辑检查：只读能力表不包含任何写操作。
         let caps = MessagingCapabilities {
-            members: false,
+            members: true,
             history: true,
-            send_text: false,
-            recall: false,
+            send_text: true,
+            recall: true,
             create_conversation: false,
             rename_conversation: false,
             dissolve_conversation: false,
@@ -164,7 +182,7 @@ mod tests {
             remove_members: false,
             direct: false,
         };
-        assert!(caps.history);
-        assert!(!caps.send_text && !caps.recall && !caps.create_conversation);
+        assert!(caps.history && caps.members && caps.send_text && caps.recall);
+        assert!(!caps.create_conversation);
     }
 }

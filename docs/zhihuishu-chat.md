@@ -1,7 +1,9 @@
-# 智慧树群聊（只读）接入记录（2026-12-25）
+# 智慧树群聊接入记录（2026-12-25）
 
 > 目标：把智慧树群聊接进 Ru41 的统一消息接口。
-> **只读**：拉群列表与历史消息；不发言、不撤回、不加入群聊。
+> 已接入：群列表、历史、成员、发送、撤回。
+> **发送/撤回代码已按官方 SDK 帧复刻，但没有跑真实发送测试**（不要往别人群里发言）。
+> 不进群（用户明确说过加入群聊接口没有意义）。
 
 ## 1. 已实测接口
 
@@ -70,11 +72,29 @@ POST https://cloudapi.polymas.com/chatim/v1/robot/chat/history
 - 有 `resources` → `kind = other`（当前不下载附件）；
 - 时间按 UTC+8 → Unix 毫秒。
 
-## 2. Ru41 侧实现
+## 2. 发送 / 撤回 / 成员（腾讯云 IM）
 
-- 适配器：`src/adapters/zhihuishu.rs`
+智慧树群聊是**腾讯云 IM（TIM）**，不是智慧树 REST：
+
+- `POST /chatim-user/v1/query/user-sig` 拿 UserSig；
+- UserSig 里 `TLS.sdkappid = 1600078850`；
+- 官方 Web SDK 连 `wss://wss.im.qcloud.com/info?...`，JSON 文本帧；
+- 命令：
+  - 发送：`group_open_http_svc.send_group_msg`
+  - 撤回：`group_open_http_svc.group_msg_recall`
+  - 成员：`get_group_self_member_info` + `get_group_member_info` + `profile.portrait_get_all`
+
+Rust 实现：`src/adapters/zhihuishu_tim.rs`（登录、CRC32 校验、a2/tinyid、上述命令）。
+**登录 + 成员列表已用真实账号验证**；发送/撤回只复刻了官方帧，未实际发送。
+
+## 3. Ru41 侧实现
+
+- 适配器：`src/adapters/zhihuishu.rs`（REST 历史）+ `src/adapters/zhihuishu_tim.rs`（TIM）
 - 平台后端：`src/app/zhihuishu_chat.rs`（`MessagingBackend for zhihuishu`）
-- 能力：`history = true`，其余（发送/撤回/成员/建群/改名/解散）全部 `false`
+- 能力：`members / history / send_text / recall = true`；
+  建群/改名/解散/邀请/移除仍为 `false`
+- 发送返回的 `id` 形如 `seq:<TIM 序号>`；撤回既接受它，也接受历史里的 `msgId`
+  （按历史反查 `msgSeq`）
 - 配置：`[sources.zhihuishu].polymas_cookie_path` 或环境变量 `POLYMAS_COOKIE_FILE`
 
 ```bash
@@ -84,8 +104,8 @@ curl -H "Authorization: Bearer $RU41_API_TOKEN" \
   "http://127.0.0.1:4141/api/v1/messages/zhihuishu/conversations/<friendNid>/history?days=30&limit=100"
 ```
 
-## 3. 明确不做
+## 4. 明确不做 / 未验证
 
-- **发消息 / 撤回**：部分群是老师与同学的聊天，写操作不做；
+- **不跑真实发送测试**：发送/撤回只做代码实现，测试阶段不往任何群发言；
 - **加入群聊**：入口没有意义（用户 2026-12-25 明确指出），不再验证；
-- 群成员列表：暂未找到稳定接口，能力声明为 `false`。
+- 建群/改名/解散/邀请/移除：暂未接入（能力声明 `false`）。

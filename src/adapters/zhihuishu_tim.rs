@@ -1,0 +1,495 @@
+//! 腾讯云 IM（TIM）WebSocket 客户端：智慧树群聊的发消息 / 撤回 / 群成员。
+//!
+//! 2026-12-25 按官方 `@tencentcloud/chat` 3.6.7 的线上帧逐字段复刻：
+//! - `wss://wss.im.qcloud.com/info?...`，JSON 文本帧；
+//! - 登录 `im_open_status.wslogin`，之后 head 用 `a2`/`tinyid`；
+//! - 非登录请求 `head.cs` = 请求体 JSON 字节的 CRC32；
+//! - 发群消息 `group_open_http_svc.send_group_msg`；
+//! - 撤回 `group_open_http_svc.group_msg_recall`；
+//! - 群成员先取 `get_group_self_member_info`，再 `get_group_member_info`。
+//!
+//! ⚠️ 本模块的写操作（发消息/撤回）**没有跑真实发送测试**；只读的登录/成员
+//! 列表已用真实账号验证。测试时不要往别人群里发言。
+
+use anyhow::{Context, Result, bail, ensure};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Map, Value, json};
+use std::time::Duration;
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+
+/// 智慧树使用的腾讯云 IM SDKAppID（从 UserSig 的 `TLS.sdkappid` 解出）。
+pub const SDKAPPID: i64 = 1_600_078_850;
+const WEBSDKAPPID: i64 = 537_048_168;
+const WEBSDKVERSION: &str = "1.7.3";
+const SDKVERSION: &str = "3.6.7";
+const SDKABILITY: i64 = 75_689_843;
+const PLATFORM_WEB: i64 = 7;
+const WS_URL: &str = "wss://wss.im.qcloud.com/info";
+
+const SEND_GROUP_MSG: &str = "group_open_http_svc.send_group_msg";
+const RECALL_GROUP_MSG: &str = "group_open_http_svc.group_msg_recall";
+const SELF_MEMBER_INFO: &str = "group_open_http_svc.get_group_self_member_info";
+const GROUP_MEMBER_INFO: &str = "group_open_http_svc.get_group_member_info";
+const PROFILE_GET_ALL: &str = "profile.portrait_get_all";
+const LOGIN: &str = "im_open_status.wslogin";
+
+type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// 一条群成员（TIM 侧）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimMember {
+    pub id: String,
+    pub name: String,
+    pub avatar: Option<String>,
+    pub role: Option<String>,
+}
+
+/// 发送回执。
+#[derive(Clone, Debug, Default)]
+pub struct TimSendAck {
+    pub sequence: Option<u64>,
+    pub time: Option<i64>,
+}
+
+/// 一条已登录的 TIM 连接。
+pub struct TimConnection {
+    ws: Ws,
+    user_id: String,
+    user_sig: String,
+    sdkappid: i64,
+    seq: u64,
+    a2: String,
+    tinyid: String,
+    instance_id: i64,
+}
+
+impl TimConnection {
+    pub async fn connect(user_id: &str, user_sig: &str) -> Result<Self> {
+        Self::connect_with_appid(user_id, user_sig, SDKAPPID).await
+    }
+
+    pub async fn connect_with_appid(user_id: &str, user_sig: &str, sdkappid: i64) -> Result<Self> {
+        ensure!(!user_id.is_empty(), "TIM userID 不能为空");
+        ensure!(!user_sig.is_empty(), "TIM userSig 不能为空");
+        let url = format!(
+            "{WS_URL}?sdkappid={sdkappid}&instanceid=0&random=0.5&platform={PLATFORM_WEB}\
+             &host=web&version=-1&sdkversion={SDKVERSION}"
+        );
+        let (ws, _) = connect_async(&url)
+            .await
+            .context("连接腾讯云 IM WebSocket 失败")?;
+        let mut connection = Self {
+            ws,
+            user_id: user_id.to_owned(),
+            user_sig: user_sig.to_owned(),
+            sdkappid,
+            seq: random_seq(),
+            a2: String::new(),
+            tinyid: String::new(),
+            instance_id: 0,
+        };
+        connection.login().await?;
+        Ok(connection)
+    }
+
+    async fn login(&mut self) -> Result<()> {
+        let body = json!({
+            "State": "Online",
+            "is_web_uniapp": 0,
+            "InstType": 0,
+            "CustomInfo": ""
+        });
+        let response = self.request(LOGIN, body).await?;
+        self.a2 = stringish(&response, &["A2Key", "a2Key", "a2"]);
+        self.tinyid = stringish(&response, &["TinyId", "tinyID", "tinyid"]);
+        self.instance_id = intish(&response, &["InstId", "instanceID", "InstanceId"]).unwrap_or(0);
+        ensure!(!self.a2.is_empty(), "TIM 登录没有返回 A2Key");
+        ensure!(!self.tinyid.is_empty(), "TIM 登录没有返回 TinyId");
+        Ok(())
+    }
+
+    fn next_seq(&mut self) -> u64 {
+        let seq = self.seq;
+        self.seq += 1;
+        if self.seq >= 2_415_919_103 {
+            self.seq = random_seq();
+        }
+        seq
+    }
+
+    fn head(&self, servcmd: &str, seq: u64, checksum: u32) -> Value {
+        let mut head = Map::new();
+        head.insert("ver".into(), json!("v4"));
+        head.insert("platform".into(), json!(PLATFORM_WEB));
+        head.insert("websdkappid".into(), json!(WEBSDKAPPID));
+        head.insert("websdkversion".into(), json!(WEBSDKVERSION));
+        head.insert("sdkappid".into(), json!(self.sdkappid));
+        head.insert("contenttype".into(), json!("json"));
+        head.insert("reqtime".into(), json!(chrono::Utc::now().timestamp()));
+        head.insert("sdkability".into(), json!(SDKABILITY));
+        head.insert("sdkability_ext".into(), json!(""));
+        head.insert("cappid".into(), json!(0));
+        head.insert("cs".into(), json!(checksum));
+        head.insert("servcmd".into(), json!(servcmd));
+        head.insert("seq".into(), json!(seq));
+        if self.a2.is_empty() {
+            head.insert("identifier".into(), json!(self.user_id));
+            head.insert("usersig".into(), json!(self.user_sig));
+            head.insert("status_instid".into(), json!(0));
+        } else {
+            head.insert("a2".into(), json!(self.a2));
+            head.insert("tinyid".into(), json!(self.tinyid));
+            head.insert("status_instid".into(), json!(self.instance_id));
+        }
+        Value::Object(head)
+    }
+
+    async fn request(&mut self, servcmd: &str, body: Value) -> Result<Value> {
+        let seq = self.next_seq();
+        let body_text = serde_json::to_string(&body).context("序列化 TIM 请求体失败")?;
+        let checksum = if servcmd == LOGIN
+            || servcmd == "heartbeat.alive"
+            || servcmd == "im_open_status.wslogout"
+        {
+            0
+        } else {
+            crc32(body_text.as_bytes())
+        };
+        let frame = json!({
+            "head": self.head(servcmd, seq, checksum),
+            "body": body,
+        });
+        self.ws
+            .send(Message::Text(frame.to_string().into()))
+            .await
+            .context("发送 TIM 请求失败")?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            ensure!(!remaining.is_zero(), "TIM 请求超时: {servcmd}");
+            let message = match tokio::time::timeout(remaining, self.ws.next()).await {
+                Ok(Some(Ok(message))) => message,
+                Ok(Some(Err(error))) => return Err(error).context("读取 TIM 响应失败"),
+                Ok(None) => bail!("TIM 连接在等待 {servcmd} 时关闭"),
+                Err(_) => bail!("TIM 请求超时: {servcmd}"),
+            };
+            let Some(text) = message_text(message) else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            let head = value.get("head").cloned().unwrap_or(Value::Null);
+            if head.get("servcmd").and_then(Value::as_str) != Some(servcmd)
+                || head.get("seq").and_then(Value::as_u64) != Some(seq)
+            {
+                continue;
+            }
+            let body = value.get("body").cloned().unwrap_or(Value::Null);
+            let code = body
+                .get("ErrorCode")
+                .or_else(|| body.get("errorCode"))
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            if code != 0 {
+                let info = body
+                    .get("ErrorInfo")
+                    .or_else(|| body.get("errorInfo"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("未知错误");
+                bail!("TIM 请求 {servcmd} 失败（{code}）：{info}");
+            }
+            return Ok(body);
+        }
+    }
+
+    /// 群成员（含昵称/头像）。
+    pub async fn group_members(&mut self, group_id: &str) -> Result<Vec<TimMember>> {
+        ensure!(!group_id.trim().is_empty(), "群 id 不能为空");
+        // 与官方 SDK 一致：先拉一次 self member info，再拉成员列表。
+        let _ = self
+            .request(
+                SELF_MEMBER_INFO,
+                json!({
+                    "GroupIdList": [group_id],
+                    "ResponseFilter": {
+                        "GroupBaseInfoFilter": [
+                            "Type", "Name", "Introduction", "Notification", "FaceUrl",
+                            "Owner_Account", "CreateTime", "InfoSeq", "LastInfoTime",
+                            "LastMsgTime", "MemberNum", "MaxMemberNum", "ApplyJoinOption",
+                            "NextMsgSeq", "ShutUpAllMember", "InviteJoinOption"
+                        ],
+                        "MemberInfoFilter": ["Role", "JoinTime", "MsgSeq", "MsgFlag", "NameCard"]
+                    }
+                }),
+            )
+            .await?;
+        let mut members = Vec::new();
+        let mut offset = 0i64;
+        loop {
+            let body = self
+                .request(
+                    GROUP_MEMBER_INFO,
+                    json!({
+                        "GroupId": group_id,
+                        "Limit": 100,
+                        "Offset": offset,
+                        "MemberInfoFilter": ["Role", "JoinTime", "NameCard", "ShutUpUntil", "OnlineStatus"]
+                    }),
+                )
+                .await?;
+            let list = body
+                .get("MemberList")
+                .or_else(|| body.get("memberList"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if list.is_empty() {
+                break;
+            }
+            let batch_len = list.len() as i64;
+            for item in list {
+                let Some(id) = item
+                    .get("Member_Account")
+                    .or_else(|| item.get("userID"))
+                    .and_then(Value::as_str)
+                else {
+                    continue;
+                };
+                members.push(TimMember {
+                    id: id.to_owned(),
+                    name: id.to_owned(),
+                    avatar: None,
+                    role: item
+                        .get("Role")
+                        .or_else(|| item.get("role"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                });
+            }
+            let total = intish(&body, &["MemberNum", "memberNum"]).unwrap_or(0);
+            offset += batch_len;
+            if batch_len == 0 || (total > 0 && offset >= total) {
+                break;
+            }
+        }
+        self.fill_profiles(&mut members).await?;
+        Ok(members)
+    }
+
+    async fn fill_profiles(&mut self, members: &mut [TimMember]) -> Result<()> {
+        if members.is_empty() {
+            return Ok(());
+        }
+        let user_items: Vec<Value> = members
+            .iter()
+            .map(|member| {
+                json!({
+                    "To_Account": member.id,
+                    "StandardSequence": 0,
+                    "CustomSequence": 0
+                })
+            })
+            .collect();
+        let body = self
+            .request(
+                PROFILE_GET_ALL,
+                json!({
+                    "From_Account": self.user_id,
+                    "UserItem": user_items
+                }),
+            )
+            .await?;
+        let items = body
+            .get("UserProfileItem")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for item in items {
+            let Some(account) = item.get("To_Account").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(member) = members.iter_mut().find(|member| member.id == account) else {
+                continue;
+            };
+            if let Some(profile) = item.get("ProfileItem").and_then(Value::as_array) {
+                for entry in profile {
+                    let tag = entry.get("Tag").and_then(Value::as_str).unwrap_or_default();
+                    let value = entry
+                        .get("Value")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    match tag {
+                        "Tag_Profile_IM_Nick" if !value.is_empty() => {
+                            member.name = value.to_owned();
+                        }
+                        "Tag_Profile_IM_Image" if !value.is_empty() => {
+                            member.avatar = Some(value.to_owned());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 发一条群文本消息（**未做真实发送测试**）。
+    pub async fn send_group_text(&mut self, group_id: &str, text: &str) -> Result<TimSendAck> {
+        ensure!(!group_id.trim().is_empty(), "群 id 不能为空");
+        ensure!(!text.trim().is_empty(), "消息内容不能为空");
+        let body = self
+            .request(
+                SEND_GROUP_MSG,
+                json!({
+                    "From_Account": self.user_id,
+                    "GroupId": group_id,
+                    "Random": rand::random::<u32>(),
+                    "ClientSeq": rand::random::<u32>(),
+                    "MsgPriority": "Normal",
+                    "MsgBody": [{"MsgType": "TIMTextElem", "MsgContent": {"Text": text}}],
+                    "CloudCustomData": "",
+                    "OnlineOnlyFlag": 0,
+                    "OfflinePushInfo": {
+                        "PushFlag": 0,
+                        "Title": "",
+                        "Desc": "",
+                        "Ext": "",
+                        "ApnsInfo": {
+                            "Sound": "",
+                            "BadgeMode": 0,
+                            "Image": "",
+                            "InterruptionLevel": "active",
+                            "ContentAvailable": 0
+                        },
+                        "AndroidInfo": {
+                            "Sound": "",
+                            "XiaoMiChannelID": "",
+                            "OPPOChannelID": "",
+                            "GoogleChannelID": "",
+                            "VIVOClassification": 1,
+                            "VIVOCategory": "",
+                            "HuaWeiCategory": "",
+                            "OPPOCategory": "",
+                            "HuaWeiImage": "",
+                            "HonorImage": "",
+                            "GoogleImage": "",
+                            "HonorImportance": ""
+                        }
+                    },
+                    "GroupAtInfo": [],
+                    "SendMsgControl": [],
+                    "MsgClientTime": chrono::Utc::now().timestamp(),
+                    "NeedReadReceipt": 0,
+                    "SupportMessageExtension": 0,
+                    "IsRelayMsg": 0
+                }),
+            )
+            .await?;
+        Ok(TimSendAck {
+            sequence: intish(&body, &["MsgSeq", "msgSeq", "sequence"]).map(|v| v as u64),
+            time: intish(&body, &["MsgTime", "msgTime", "time"]),
+        })
+    }
+
+    /// 撤回一条群消息（**未做真实撤回测试**）。
+    pub async fn recall_group_message(&mut self, group_id: &str, sequence: u64) -> Result<()> {
+        ensure!(!group_id.trim().is_empty(), "群 id 不能为空");
+        ensure!(sequence > 0, "消息序号不能为 0");
+        self.request(
+            RECALL_GROUP_MSG,
+            json!({
+                "GroupId": group_id,
+                "MsgSeqList": [{"MsgSeq": sequence}],
+                "TopicId": ""
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+fn message_text(message: Message) -> Option<String> {
+    match message {
+        Message::Text(text) => Some(text.to_string()),
+        Message::Binary(bytes) => String::from_utf8(bytes.to_vec()).ok(),
+        _ => None,
+    }
+}
+
+fn random_seq() -> u64 {
+    rand::random::<u64>() % 2_415_919_103
+}
+
+fn stringish(body: &Value, keys: &[&str]) -> String {
+    for key in keys {
+        if let Some(value) = body.get(*key) {
+            if let Some(text) = value.as_str() {
+                return text.to_owned();
+            }
+            if let Some(number) = value.as_i64() {
+                return number.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn intish(body: &Value, keys: &[&str]) -> Option<i64> {
+    for key in keys {
+        if let Some(value) = body.get(*key) {
+            if let Some(number) = value.as_i64() {
+                return Some(number);
+            }
+            if let Some(text) = value.as_str()
+                && let Ok(number) = text.parse::<i64>()
+            {
+                return Some(number);
+            }
+        }
+    }
+    None
+}
+
+/// 标准 CRC32（多项式 0xEDB88320），与 TIM Web SDK 的 `_calcCheckSum` 一致。
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            if crc & 1 == 1 {
+                crc = (crc >> 1) ^ 0xedb8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crc32_matches_known_vector() {
+        assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+    }
+
+    #[test]
+    fn parses_login_keys() {
+        let body = json!({
+            "A2Key": "a2",
+            "TinyId": "144115254069644956",
+            "InstId": 265026655
+        });
+        assert_eq!(stringish(&body, &["A2Key", "a2Key"]), "a2");
+        assert_eq!(
+            stringish(&body, &["TinyId", "tinyID"]),
+            "144115254069644956"
+        );
+        assert_eq!(intish(&body, &["InstId"]), Some(265026655));
+    }
+}
