@@ -196,16 +196,8 @@ impl EhallClient {
     }
 
     async fn ensure_jwxt(&self) -> Result<String> {
-        if let Some(session) = read_session(&self.jwxt_session_path)
-            && let Some(tgt) = session.cas_tgt
-            && self
-                .jwxt
-                .establish(&tgt, Some("/lyuapServer/login"))
-                .await
-                .is_ok()
-        {
-            return Ok(tgt);
-        }
+        // TGT 时效是分钟级，共享文件里的 TGT 常常已经过期；launch 是用户
+        // 点击动作，直接重新登录拿新 TGT，保证 ST 能被目标系统受理。
         let tgt = self
             .jwxt
             .auto_login(3)
