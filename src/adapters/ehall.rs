@@ -203,10 +203,8 @@ impl EhallClient {
             .auto_login(3)
             .await
             .context("jwxt 登录失败：需要 [sources.jwxt]/RU41_JWXT_* 账密")?;
-        self.jwxt
-            .establish(&tgt, Some("/lyuapServer/login"))
-            .await
-            .context("jwxt 验票失败")?;
+        // 不在这里 establish：该校 TGT 换过一次 ST 后就不能再换，
+        // 直接把这个新 TGT 交给 launch 换唯一一次目标 ST。
         Ok(tgt)
     }
 
