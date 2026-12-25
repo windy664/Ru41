@@ -161,6 +161,10 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/v1/events/cursor", get(events::cursor))
         .route("/api/v1/todos", get(todos::list).post(todos::create))
         .route("/api/v1/todos/overview", get(todos::overview))
+        .route(
+            "/api/v1/todos/{id}",
+            get(todos::get_todo).patch(todos::edit),
+        )
         .route("/api/v1/todos/{id}/complete", post(todos::complete))
         .route("/api/v1/todos/{id}/cancel", post(todos::cancel))
         .route("/api/v1/todos/{id}/restore", post(todos::restore))

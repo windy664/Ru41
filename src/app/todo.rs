@@ -71,6 +71,16 @@ pub struct TodoService {
     options: TodoOptions,
 }
 
+/// 待办部分更新；`None` 表示不修改，`Some(None)` 表示清空时间。
+#[derive(Clone, Debug, Default)]
+pub struct TodoEdit {
+    pub title: Option<String>,
+    pub priority: Option<TodoPriority>,
+    pub labels: Option<Vec<String>>,
+    pub due_at: Option<Option<i64>>,
+    pub remind_at: Option<Option<i64>>,
+}
+
 impl TodoService {
     pub fn new(store: std::sync::Arc<dyn TaskStore>, options: TodoOptions) -> Self {
         Self { store, options }
@@ -116,6 +126,48 @@ impl TodoService {
             // 并发撞车：重读 revision 再来一次；再撞放弃，下一次变更自然推进。
         }
         Ok(())
+    }
+
+    /// 按完整 id 取单条（路径参数用；不做短 id/标题匹配）。
+    pub fn get(&self, id: &str) -> Result<TodoItem> {
+        let id = id.trim();
+        ensure!(!id.is_empty(), "todo id is required");
+        self.entries()?
+            .into_iter()
+            .find(|(document, _)| document.id == id)
+            .map(|(_, item)| item)
+            .with_context(|| format!("todo item not found: {id}"))
+    }
+
+    /// 部分更新：只改传入字段；due/remind 可显式清空。
+    pub fn edit(&self, id: &str, edit: TodoEdit, now: i64) -> Result<TodoItem> {
+        self.update_exact(id, now, |item| {
+            if let Some(title) = edit.title {
+                item.title = title.trim().to_owned();
+            }
+            if let Some(priority) = edit.priority {
+                item.priority = priority;
+            }
+            if let Some(labels) = edit.labels {
+                let mut unique = Vec::new();
+                for label in labels {
+                    let label = label.trim().to_owned();
+                    if !label.is_empty() && !unique.contains(&label) {
+                        unique.push(label);
+                    }
+                }
+                item.labels = unique;
+            }
+            if let Some(due_at) = edit.due_at {
+                item.due_at = due_at;
+            }
+            if let Some(remind_at) = edit.remind_at {
+                item.remind_at = remind_at;
+                // 改提醒时间后重新触发（last_reminded_at 只用于去重）。
+                item.last_reminded_at = None;
+            }
+            Ok(())
+        })
     }
 
     pub fn add(&self, input: TodoInput, now: i64) -> Result<TodoItem> {

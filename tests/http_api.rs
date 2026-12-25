@@ -368,11 +368,20 @@ async fn consumer_inspection_and_explicit_retry_are_authenticated() {
 }
 
 async fn post_json(router: &router_type::Router, path: &str, body: &str) -> (StatusCode, String) {
+    request_json(router, "POST", path, body).await
+}
+
+async fn request_json(
+    router: &router_type::Router,
+    method: &str,
+    path: &str,
+    body: &str,
+) -> (StatusCode, String) {
     let response = router
         .clone()
         .oneshot(
             Request::builder()
-                .method("POST")
+                .method(method)
                 .uri(path)
                 .header(header::AUTHORIZATION, "Bearer test-token-0123456789abcdef")
                 .header(header::CONTENT_TYPE, "application/json")
@@ -401,6 +410,34 @@ async fn todo_lifecycle_over_http() {
     assert_eq!(status, StatusCode::OK);
     let list: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(list.as_array().unwrap().len(), 1);
+
+    let (status, body) = get(&router, &format!("/api/v1/todos/{id}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let single: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(single["title"], "写周报");
+
+    let (status, body) = request_json(
+        &router,
+        "PATCH",
+        &format!("/api/v1/todos/{id}"),
+        r#"{"priority":"high","labels":["工作"],"due_at":1767000000,"remind_at":1766990000}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let patched: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(patched["priority"], "high");
+    assert_eq!(patched["due_at"], 1767000000);
+
+    let (status, body) = request_json(
+        &router,
+        "PATCH",
+        &format!("/api/v1/todos/{id}"),
+        r#"{"due_at":null}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let cleared: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(cleared["due_at"], serde_json::Value::Null);
 
     let (status, body) = post_json(&router, &format!("/api/v1/todos/{id}/complete"), "{}").await;
     assert_eq!(status, StatusCode::OK, "{body}");

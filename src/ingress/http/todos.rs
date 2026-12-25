@@ -4,7 +4,7 @@
 
 use super::{ApiError, ApiState, blocking, blocking_input};
 use crate::{
-    app::todo::TodoService,
+    app::todo::{TodoEdit, TodoService},
     domain::todo::{TodoInput, TodoItem, TodoOverview, TodoPriority, TodoSource, TodoView},
 };
 use axum::{
@@ -12,7 +12,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 #[derive(Deserialize)]
 pub(super) struct ListQuery {
@@ -52,6 +52,66 @@ pub(super) struct PostponeTodo {
 #[serde(deny_unknown_fields)]
 pub(super) struct RenameTodo {
     title: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct EditTodo {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    priority: Option<TodoPriority>,
+    #[serde(default)]
+    labels: Option<Vec<String>>,
+    /// null 表示清空截止时间；缺省表示不改。
+    #[serde(default, deserialize_with = "double_option")]
+    due_at: Option<Option<i64>>,
+    /// null 表示清空提醒时间；缺省表示不改。
+    #[serde(default, deserialize_with = "double_option")]
+    remind_at: Option<Option<i64>>,
+}
+
+fn double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+pub(super) async fn get_todo(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+) -> Result<Json<TodoItem>, ApiError> {
+    let options = s.todo_options;
+    let store = s.store.clone();
+    let item = blocking(move || TodoService::new(store, options).get(&id)).await?;
+    Ok(Json(item))
+}
+
+pub(super) async fn edit(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+    Json(input): Json<EditTodo>,
+) -> Result<Json<TodoItem>, ApiError> {
+    let options = s.todo_options;
+    let now = crate::util::now();
+    let store = s.store.clone();
+    let item = blocking_input(move || {
+        TodoService::new(store, options).edit(
+            &id,
+            TodoEdit {
+                title: input.title,
+                priority: input.priority,
+                labels: input.labels,
+                due_at: input.due_at,
+                remind_at: input.remind_at,
+            },
+            now,
+        )
+    })
+    .await?;
+    Ok(Json(item))
 }
 
 pub(super) async fn list(

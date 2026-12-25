@@ -47,6 +47,7 @@ pub(super) fn openapi_spec() -> Value {
                 "CreateTodoRequest": component_schema::<super::todos::CreateTodo>(),
                 "PostponeTodoRequest": component_schema::<super::todos::PostponeTodo>(),
                 "RenameTodoRequest": component_schema::<super::todos::RenameTodo>(),
+                "EditTodoRequest": component_schema::<super::todos::EditTodo>(),
                 "EventItem": component_schema::<crate::domain::schedule::EventItem>(),
                 "EventOccurrence": component_schema::<crate::domain::schedule::EventOccurrence>(),
                 "CreateEventRequest": component_schema::<super::calendar::CreateEvent>(),
@@ -142,6 +143,13 @@ pub(super) fn openapi_spec() -> Value {
                 "get": {"summary": "待办总览（今日/逾期/近期/长期/收件箱）", "parameters": [
                     {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500}}],
                     "responses": {"200": {"description": "总览", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TodoOverview"}}}}}}},
+            "/todos/{id}": {
+                "get": {"summary": "单条待办", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "待办", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TodoItem"}}}}, "404": {"description": "不存在"}}},
+                "patch": {"summary": "部分更新待办（due_at/remind_at 传 null 清空）", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EditTodoRequest"}}}},
+                    "responses": {"200": {"description": "已更新", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TodoItem"}}}}, "400": {"description": "输入非法/不存在"}}}
+            },
             "/todos/{id}/complete": {
                 "post": {"summary": "完成待办", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
                     "responses": {"200": {"description": "已更新", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TodoItem"}}}}, "400": {"description": "不存在或状态不允许"}}}},
