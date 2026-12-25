@@ -217,7 +217,7 @@ pub(super) fn openapi_spec() -> Value {
             "/chaoxing/groups/{id}/history": {
                 "get": {"summary": "学习通群历史消息（id 用 Easemob 数字 id）", "parameters": [
                     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
-                    {"name": "days", "in": "query", "schema": {"type": "integer", "default": 30, "minimum": 1, "maximum": 180}},
+                    {"name": "days", "in": "query", "schema": {"type": "integer", "default": 90, "minimum": 1, "maximum": 180}},
                     {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500}}],
                     "responses": {"200": {"description": "文本消息", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/ChatMessage"}}}}}, "503": {"description": "未配置学习通凭证"}}}},
             "/chaoxing/groups/{id}/dissolve": {
@@ -258,7 +258,7 @@ pub(super) fn openapi_spec() -> Value {
                 "get": {"summary": "会话历史消息", "parameters": [
                     {"name": "platform", "in": "path", "required": true, "schema": {"type": "string"}},
                     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
-                    {"name": "days", "in": "query", "schema": {"type": "integer", "default": 30, "minimum": 1, "maximum": 180}},
+                    {"name": "days", "in": "query", "schema": {"type": "integer", "default": 90, "minimum": 1, "maximum": 180}},
                     {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500}}],
                     "responses": {"200": {"description": "消息列表（时间升序）", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/ConversationMessage"}}}}}, "400": {"description": "不支持或失败"}, "404": {"description": "未知平台"}}}},
             "/messages/{platform}/conversations/{id}/messages": {

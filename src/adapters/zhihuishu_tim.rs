@@ -542,20 +542,48 @@ impl TimConnection {
                 else {
                     continue;
                 };
-                let name = item
+                let mut name = item
                     .get("GroupName")
                     .or_else(|| item.get("Name"))
                     .or_else(|| item.get("Remark"))
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or(id.as_str())
+                    .unwrap_or("")
                     .to_owned();
-                let avatar = item
+                let mut avatar = item
                     .get("FaceUrl")
                     .or_else(|| item.get("GroupFaceUrl"))
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
+                // 最近会话里常常没有群名；再问一次 self member info。
+                if name.is_empty() || name == id {
+                    if let Ok(info) = self.self_group_info(&id).await {
+                        let group = info
+                            .get("GroupInfo")
+                            .and_then(Value::as_array)
+                            .and_then(|v| v.first())
+                            .cloned()
+                            .unwrap_or(Value::Null);
+                        if let Some(better) = group
+                            .get("Name")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            name = better.to_owned();
+                        }
+                        if avatar.is_none() {
+                            avatar = group
+                                .get("FaceUrl")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned);
+                        }
+                    }
+                }
+                if name.is_empty() {
+                    name = id.clone();
+                }
                 if out
                     .iter()
                     .any(|existing: &TimGroupConversation| existing.id == id)
