@@ -45,6 +45,27 @@ GET /api/v1/messages/platforms
 - 前端按 `capabilities` 决定是否显示“建群/改名/解散/撤回”等按钮；
 - 调用平台不支持的能力返回 `400`（消息里写明不支持什么）。
 
+## 1.5 接入顺序（建议）
+
+1. `GET /api/v1/messages/platforms` → 按 `capabilities` 决定显示哪些按钮；
+2. `GET /api/v1/messages/{platform}/conversations` → 左栏会话；
+3. `GET /api/v1/messages/{platform}/conversations/{id}/history` → 消息；
+4. `GET /api/v1/messages/{platform}/conversations/{id}/members` → 发送者名字/头像；
+5. 最后再接 `POST .../messages`、`.../recall` 和成员管理。
+
+## 1.6 实时性（当前没有消息推送）
+
+统一消息接口**没有 SSE/WebSocket 推送**，前端先轮询：
+
+```text
+每 5–10 秒拉一次 history?days=1&limit=100
+用 message.id（学习通）或 id/seq（智慧树）去重
+```
+
+- 学习通历史没有 `sender_name`，用 `members` 按 `sender_id == member.id` 补；
+- 智慧树历史/TIM 拉取自带 `sender_name`；
+- 轮询窗口别太大，避免每次拉 500 条。
+
 ## 2. 会话列表
 
 ```http
