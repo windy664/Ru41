@@ -285,11 +285,15 @@ impl PiAgent {
             "--no-prompt-templates",
             "--no-themes",
             "--no-context-files",
-            "--no-approve",
         ]);
-        if !has_tools {
+        if has_tools {
+            // 信任本次运行目录：项目级 `.agents/skills` 只有 trusted 时才被发现。
+            // 运行目录是我们自己生成的，且 context-files/extensions/prompts/themes
+            // 都被上面的 --no-* 关掉，这里只会多加载技能包。
+            command.arg("--approve");
+        } else {
             // 纯文本任务没有工具，技能正文只能内联；别让 Pi 再列一份读不到的索引。
-            command.arg("--no-skills");
+            command.args(["--no-approve", "--no-skills"]);
         }
         command
             .env("PI_TELEMETRY", "0")
