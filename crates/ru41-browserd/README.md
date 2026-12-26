@@ -53,9 +53,9 @@ docker run --rm -v "$PWD/../..:/repo" -w /repo/crates/ru41-browserd rust:1.98-tr
 `--entrypoint /browser/ru41-browserd --user 1000:1000`、网络 `ru41-net`（别名
 `ru41-browser`，这就是为何各容器仍访问 `http://ru41-browser:3000`）。
 
-- 2026-12-26 上线时旧容器保留为 `ru41-browser-old-20261226`（已停），inspect 在
-  `~/roll-backup-ru41-browser-20261226.json`。
-- 回滚：`docker rm -f ru41-browser && docker rename ru41-browser-old-20261226 ru41-browser && docker start ru41-browser`。
+- 2026-12-26 上线后确认稳定，旧 `browserless/chromium` 容器/镜像已删（磁盘回收 ~4GB）。
+- 回退需要重新拉 `browserless/chromium:latest`，旧 compose 配置见
+  `git show 7fe12de^:deploy/compose.yaml`（`browser` 服务，网络别名、代理环境变量照抄即可）。
 
 ## 坑（实测）
 
