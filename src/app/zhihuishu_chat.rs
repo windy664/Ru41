@@ -7,17 +7,19 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::{
     adapters::{
         chaoxing::im::block_on, zhihuishu::ZhihuishuChatClient, zhihuishu_tim::TimConnection,
     },
+    app::media::MediaRegistry,
     bootstrap::config::Config,
     ports::messaging::{
         Conversation, ConversationKind, ConversationMember, ConversationMessage, HISTORY_POOL_CAP,
-        HistoryPage, MessagingBackend, MessagingCapabilities, paginate_messages,
+        HistoryPage, MediaPayload, MediaRef, MessageMedia, MessagingBackend, MessagingCapabilities,
+        paginate_messages,
     },
 };
 
@@ -34,6 +36,7 @@ struct ZhihuishuSection {
 /// 智慧树群聊服务。
 pub struct ZhihuishuChatService {
     client: ZhihuishuChatClient,
+    media: Arc<MediaRegistry>,
     members_cache: Mutex<HashMap<String, (Instant, Vec<ConversationMember>)>>,
     /// 覆盖 REST + TIM 两条历史路径；key = `{id}|{days}`（整池缓存，再按 limit/before_id 切片）。
     history_cache: Mutex<HashMap<String, (Instant, Vec<ConversationMessage>)>>,
@@ -42,6 +45,14 @@ pub struct ZhihuishuChatService {
 impl ZhihuishuChatService {
     /// 从配置构造；没有可用 cookie 时返回 `None`。
     pub fn from_config(config: &Config) -> Result<Option<Self>> {
+        Self::from_config_with_media(config, Arc::new(MediaRegistry::new()))
+    }
+
+    /// 同 [`Self::from_config`]，但共享统一消息服务的媒体注册表。
+    pub fn from_config_with_media(
+        config: &Config,
+        media: Arc<MediaRegistry>,
+    ) -> Result<Option<Self>> {
         let section: ZhihuishuSection = config
             .sources
             .get("zhihuishu")
@@ -58,6 +69,7 @@ impl ZhihuishuChatService {
         };
         Ok(Some(Self {
             client,
+            media,
             members_cache: Mutex::new(HashMap::new()),
             history_cache: Mutex::new(HashMap::new()),
         }))
@@ -133,6 +145,7 @@ impl ZhihuishuChatService {
     }
 
     fn map_rest_message(
+        media: &MediaRegistry,
         conversation_id: &str,
         message: crate::adapters::zhihuishu::ZhihuishuMessage,
         prefer_c2c_key: bool,
@@ -147,6 +160,18 @@ impl ZhihuishuChatService {
         } else {
             message.id
         };
+        let media_ref = message.attachment.map(|attachment| {
+            let name = attachment.name.clone();
+            let size = attachment.size;
+            let mime = attachment.mime.clone();
+            let id = media.register("zhihuishu", message.kind, attachment);
+            MessageMedia {
+                id,
+                name,
+                size,
+                mime,
+            }
+        });
         ConversationMessage {
             platform: "zhihuishu".to_owned(),
             id,
@@ -156,6 +181,7 @@ impl ZhihuishuChatService {
             timestamp: message.timestamp,
             text: message.text,
             kind: message.kind,
+            media: media_ref,
         }
     }
 
@@ -171,7 +197,7 @@ impl ZhihuishuChatService {
                 .client
                 .history(&peer, days, HISTORY_POOL_CAP)?
                 .into_iter()
-                .map(|message| Self::map_rest_message(conversation_id, message, true))
+                .map(|message| Self::map_rest_message(&self.media, conversation_id, message, true))
                 .collect());
         }
         // TIM 自动生成的群（@TGS#...）不在智慧树 REST 历史里，改用 TIM 漫游。
@@ -181,7 +207,9 @@ impl ZhihuishuChatService {
             {
                 return Ok(messages
                     .into_iter()
-                    .map(|message| Self::map_rest_message(conversation_id, message, false))
+                    .map(|message| {
+                        Self::map_rest_message(&self.media, conversation_id, message, false)
+                    })
                     .collect());
             }
             let user = self.client.user_id().to_owned();
@@ -200,6 +228,18 @@ impl ZhihuishuChatService {
                         .sequence
                         .map(|sequence| format!("seq:{sequence}"))
                         .unwrap_or_else(|| format!("tim:{}", message.timestamp));
+                    let media_ref = message.attachment.map(|attachment| {
+                        let name = attachment.name.clone();
+                        let size = attachment.size;
+                        let mime = attachment.mime.clone();
+                        let id = self.media.register("zhihuishu", message.kind, attachment);
+                        MessageMedia {
+                            id,
+                            name,
+                            size,
+                            mime,
+                        }
+                    });
                     ConversationMessage {
                         platform: "zhihuishu".to_owned(),
                         id,
@@ -209,6 +249,7 @@ impl ZhihuishuChatService {
                         timestamp: message.timestamp,
                         text: message.text,
                         kind: message.kind,
+                        media: media_ref,
                     }
                 })
                 .collect());
@@ -218,7 +259,7 @@ impl ZhihuishuChatService {
             .client
             .history(conversation_id, days, HISTORY_POOL_CAP)?
             .into_iter()
-            .map(|message| Self::map_rest_message(conversation_id, message, false))
+            .map(|message| Self::map_rest_message(&self.media, conversation_id, message, false))
             .collect())
     }
 }
@@ -555,6 +596,7 @@ impl MessagingBackend for ZhihuishuChatService {
                 .unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
             text: text.to_owned(),
             kind: crate::ports::messaging::MessageKind::Text,
+            media: None,
         })
     }
 
@@ -608,6 +650,10 @@ impl MessagingBackend for ZhihuishuChatService {
         })?;
         self.invalidate_history(conversation_id);
         Ok(())
+    }
+
+    fn download_media(&self, reference: &MediaRef) -> Result<MediaPayload> {
+        self.client.download_media(&reference.attachment)
     }
 }
 

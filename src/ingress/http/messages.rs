@@ -8,16 +8,18 @@ use std::sync::Arc;
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
 };
 use serde::Deserialize;
 
 use super::{ApiError, ApiState, blocking, blocking_input};
 use crate::{
+    app::media::normalize_mime,
     app::messages::MessageService,
     ports::messaging::{
         Conversation, ConversationMember, ConversationMessage, HISTORY_DEFAULT_LIMIT,
-        HISTORY_MAX_LIMIT, HistoryPage, MessagePlatform,
+        HISTORY_MAX_LIMIT, HistoryPage, MessageKind, MessagePlatform,
     },
 };
 
@@ -212,4 +214,73 @@ pub(super) async fn remove_member(
     })
     .await
     .map(Json)
+}
+
+/// 附件下载：前端只拿不透明 id，上游直链/凭证/Referer 全在服务端。
+/// id 未知或过期 → 404（前端重拉历史即可重新登记）。
+pub(super) async fn media(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let service = service(&state)?;
+    let reference = service.media_ref(&id).ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            "media_not_found: id 未知或已过期，请重拉历史",
+        )
+    })?;
+    let name = reference.attachment.name.clone();
+    let kind = reference.kind;
+    let payload = tokio::task::spawn_blocking(move || service.download_media(&reference))
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error"))?
+        .map_err(|error| {
+            eprintln!("[api] media {id}: {error:#}");
+            ApiError::new(StatusCode::BAD_GATEWAY, "media_upstream_error")
+        })?;
+    let mime = normalize_mime(&payload.content_type, &payload.bytes, name.as_deref());
+    let disposition = content_disposition(kind, name.as_deref());
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "private, max-age=3600".to_owned()),
+            (header::CONTENT_DISPOSITION, disposition),
+        ],
+        payload.bytes,
+    )
+        .into_response())
+}
+
+/// 图片/音视频内联展示，文件类给下载；文件名走 RFC 5987 编码。
+fn content_disposition(kind: MessageKind, name: Option<&str>) -> String {
+    let mode = match kind {
+        MessageKind::Image | MessageKind::Audio | MessageKind::Video => "inline",
+        _ => "attachment",
+    };
+    let fallback = name
+        .filter(|n| !n.trim().is_empty())
+        .map(|n| {
+            n.chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || "-._".contains(c) {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect::<String>()
+        })
+        .unwrap_or_else(|| "media".to_owned());
+    let encoded: String = name
+        .unwrap_or("media")
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (byte as char).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect();
+    format!("{mode}; filename=\"{fallback}\"; filename*=UTF-8''{encoded}")
 }

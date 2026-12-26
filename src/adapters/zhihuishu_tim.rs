@@ -19,7 +19,7 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
-use crate::ports::messaging::MessageKind;
+use crate::ports::messaging::{MediaAttachment, MessageKind, mime_from_filename};
 
 /// 智慧树使用的腾讯云 IM SDKAppID（从 UserSig 的 `TLS.sdkappid` 解出）。
 pub const SDKAPPID: i64 = 1_600_078_850;
@@ -66,6 +66,8 @@ pub struct TimMessage {
     pub timestamp: i64,
     pub text: String,
     pub kind: MessageKind,
+    /// 附件原始信息（内部流转；统一接口只暴露不透明 media id）。
+    pub attachment: Option<MediaAttachment>,
 }
 
 /// TIM 最近会话里的一条群聊（用于补齐 `@TGS#` 孤儿群）。
@@ -849,6 +851,7 @@ fn parse_tim_group_message(item: &Value) -> Option<TimMessage> {
             timestamp,
             text: String::new(),
             kind: MessageKind::Recalled,
+            attachment: None,
         });
     }
 
@@ -947,6 +950,7 @@ fn parse_tim_group_message(item: &Value) -> Option<TimMessage> {
         sender_id.clear();
         sender_name = None;
     }
+    let attachment = tim_attachment(msg_type, &content);
     Some(TimMessage {
         sequence,
         sender_id,
@@ -954,6 +958,61 @@ fn parse_tim_group_message(item: &Value) -> Option<TimMessage> {
         timestamp,
         text: crate::ports::messaging::ensure_message_text(kind, text),
         kind,
+        attachment,
+    })
+}
+
+/// 从 TIM 消息体解附件下载地址（官方 SDK 的 MsgContent 结构）。
+/// 图片取 URLArray 里 Size 最大的一档（原图）；语音/视频/文件取各自 Url。
+fn tim_attachment(msg_type: &str, content: &Value) -> Option<MediaAttachment> {
+    let (url, size, name) = match msg_type {
+        "TIMImageElem" => {
+            let (size, url) = content
+                .get("URLArray")
+                .and_then(Value::as_array)?
+                .iter()
+                .filter_map(|entry| {
+                    let url = entry.get("URL").and_then(Value::as_str)?;
+                    Some((intish(entry, &["Size"]).unwrap_or(0), url.to_owned()))
+                })
+                .max_by_key(|(size, _)| *size)?;
+            (url, (size > 0).then_some(size as u64), None)
+        }
+        "TIMFileElem" => (
+            content.get("Url").and_then(Value::as_str)?.to_owned(),
+            intish(content, &["FileSize"]).map(|v| v as u64),
+            content
+                .get("FileName")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+        ),
+        "TIMSoundElem" => (
+            content.get("Url").and_then(Value::as_str)?.to_owned(),
+            intish(content, &["Size"]).map(|v| v as u64),
+            None,
+        ),
+        "TIMVideoFileElem" => (
+            content.get("VideoUrl").and_then(Value::as_str)?.to_owned(),
+            intish(content, &["VideoSize"]).map(|v| v as u64),
+            None,
+        ),
+        _ => return None,
+    };
+    if !url.starts_with("http") {
+        return None;
+    }
+    let mime = name
+        .as_deref()
+        .and_then(mime_from_filename)
+        .or_else(|| url.rsplit('/').next().and_then(mime_from_filename))
+        .map(str::to_owned);
+    Some(MediaAttachment {
+        url,
+        secret: None,
+        name,
+        size,
+        mime,
     })
 }
 
@@ -996,6 +1055,55 @@ mod tests {
     #[test]
     fn crc32_matches_known_vector() {
         assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+    }
+
+    #[test]
+    fn parses_image_message_with_largest_url() {
+        let item = json!({
+            "From_Account": "u1",
+            "MsgTimeStamp": 1798204972i64,
+            "MsgSeq": 7,
+            "MsgBody": [{
+                "MsgType": "TIMImageElem",
+                "MsgContent": {
+                    "UUID": "abc",
+                    "ImageFormat": 1,
+                    "URLArray": [
+                        {"URL": "https://down-cn.im.qcloud.com/thumb.jpg", "Size": 1024},
+                        {"URL": "https://down-cn.im.qcloud.com/orig.jpg", "Size": 204800}
+                    ]
+                }
+            }]
+        });
+        let message = parse_tim_group_message(&item).expect("image");
+        assert_eq!(message.kind, MessageKind::Image);
+        let attachment = message.attachment.expect("attachment");
+        assert_eq!(attachment.url, "https://down-cn.im.qcloud.com/orig.jpg");
+        assert_eq!(attachment.size, Some(204800));
+        assert_eq!(attachment.mime.as_deref(), Some("image/jpeg"));
+    }
+
+    #[test]
+    fn parses_file_message_attachment() {
+        let item = json!({
+            "From_Account": "u1",
+            "MsgTimeStamp": 1798204972i64,
+            "MsgSeq": 8,
+            "MsgBody": [{
+                "MsgType": "TIMFileElem",
+                "MsgContent": {
+                    "Url": "https://abc.cos.ap-shanghai.myqcloud.com/doc.pdf",
+                    "FileName": "doc.pdf",
+                    "FileSize": 999
+                }
+            }]
+        });
+        let message = parse_tim_group_message(&item).expect("file");
+        assert_eq!(message.kind, MessageKind::File);
+        let attachment = message.attachment.expect("attachment");
+        assert_eq!(attachment.name.as_deref(), Some("doc.pdf"));
+        assert_eq!(attachment.size, Some(999));
+        assert_eq!(attachment.mime.as_deref(), Some("application/pdf"));
     }
 
     #[test]

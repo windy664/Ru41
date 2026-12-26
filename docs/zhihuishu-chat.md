@@ -71,7 +71,8 @@ POST https://cloudapi.polymas.com/chatim/v1/robot/chat/history
 - `msgStatus=REVOKE` / TIM `IsRevoked` → `kind = recalled`，`text` 空，保留原发送者与 id；
 - `TIMTextElem` → `kind = text`；
 - `resources[]` / TIM 媒体 elem → `image` / `file` / `audio` / `video`（按 `resourceType` 与文件名后缀）；
-  第一阶段不下载附件，`text` 用文件名或 `[图片]` 等占位；
+  `text` 用文件名或 `[图片]` 等占位；附件下载地址登记进媒体注册表，
+  前端经 `/api/v1/messages/media/{id}` 取字节（polymas OSS / TIM CDN 公开直读，不带登录态）；
 - 未识别类型 → `kind = other`，`text` 必非空（如 `[表情]` / `[卡片]` / `[非文本消息]`）；
 - 时间按 UTC+8 → Unix 毫秒。
 

@@ -245,6 +245,10 @@ pub(super) fn openapi_spec() -> Value {
                 "get": {"summary": "学习通头像代理（必须带 Referer 的 CDN）", "parameters": [
                     {"name": "url", "in": "query", "required": true, "schema": {"type": "string", "description": "原始头像 URL（urlencoded）"}}],
                     "responses": {"200": {"description": "图片字节", "content": {"image/jpeg": {}}}, "400": {"description": "URL 非法或域名不在白名单"}, "502": {"description": "上游失败"}}}},
+            "/messages/media/{id}": {
+                "get": {"summary": "附件下载（不透明 media id，服务端带凭证访问上游）", "parameters": [
+                    {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "description": "history 里 media.id（m_ 开头）"}}],
+                    "responses": {"200": {"description": "附件字节（Content-Type 已归一化）"}, "404": {"description": "id 未知或过期，重拉 history"}, "502": {"description": "上游下载失败"}}}},
             "/messages/platforms": {
                 "get": {"summary": "统一消息平台列表与能力",
                     "responses": {"200": {"description": "平台列表", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/MessagePlatform"}}}}}}}},

@@ -117,6 +117,109 @@ pub struct ConversationMember {
     pub role: Option<String>,
 }
 
+/// 附件元数据（对外 JSON）：`id` 是不透明 token，前端用
+/// `GET /api/v1/messages/media/{id}` 取字节。**上游直链永不暴露**。
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MessageMedia {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+}
+
+/// 适配器解出的附件原始信息（内部流转，不进 JSON）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaAttachment {
+    pub url: String,
+    /// 环信 chatfiles 的 share-secret（其它平台为 None）。
+    pub secret: Option<String>,
+    pub name: Option<String>,
+    pub size: Option<u64>,
+    pub mime: Option<String>,
+}
+
+/// 注册表里的附件引用：平台 + 原始信息 + 消息类型（决定下载时的 disposition）。
+#[derive(Clone, Debug)]
+pub struct MediaRef {
+    pub platform: String,
+    pub kind: MessageKind,
+    pub attachment: MediaAttachment,
+}
+
+/// 后端下载回来的附件字节。
+#[derive(Clone, Debug)]
+pub struct MediaPayload {
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+}
+
+/// 媒体下载单文件上限（50MB）。
+pub const MEDIA_MAX_BYTES: usize = 50 * 1024 * 1024;
+
+/// 媒体代理的域名白名单（防 SSRF）：只允许 https、443、无账号密码，
+/// 主机名按平台后缀匹配；重定向逐跳也要过这一关。
+pub fn media_host_allowed(platform: &str, url: &url::Url) -> bool {
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || !url.port_or_known_default().is_some_and(|port| port == 443)
+    {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let suffixes: &[&str] = match platform {
+        "chaoxing" => &[".easemob.com"],
+        "zhihuishu" => &[
+            ".polymas.com",
+            ".zhihuishu.com",
+            ".myqcloud.com",
+            ".qcloud.com",
+            ".qpic.cn",
+        ],
+        _ => return false,
+    };
+    suffixes
+        .iter()
+        .any(|suffix| host.ends_with(suffix) && host.len() > suffix.len())
+}
+
+/// 按文件名后缀给常见附件补 MIME（上游 Content-Type 不可靠时用）。
+pub fn mime_from_filename(name: &str) -> Option<&'static str> {
+    let ext = name
+        .rsplit('.')
+        .next()
+        .filter(|s| !s.is_empty() && s.len() <= 8)?
+        .to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "wav" => "audio/wav",
+        "amr" => "audio/amr",
+        "ogg" => "audio/ogg",
+        "flac" => "audio/flac",
+        "pdf" => "application/pdf",
+        "zip" => "application/zip",
+        "txt" | "md" => "text/plain; charset=utf-8",
+        _ => return None,
+    })
+}
+
 /// 一条会话消息。
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ConversationMessage {
@@ -131,6 +234,9 @@ pub struct ConversationMessage {
     pub timestamp: i64,
     pub text: String,
     pub kind: MessageKind,
+    /// 附件（image/file/audio/video 才可能有）：只给不透明 id，不给上游直链。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media: Option<MessageMedia>,
 }
 
 /// 历史分页（TG 式：按条数 + `before_id` 游标，不一次全量下发）。
@@ -257,6 +363,12 @@ pub trait MessagingBackend: Send + Sync {
 
     fn recall(&self, conversation_id: &str, message_id: &str) -> Result<()>;
 
+    /// 下载附件字节（服务端用自己的凭证/Referer 访问上游，前端不直连）。
+    /// 默认不支持；实现方必须校验 [`media_host_allowed`]（含重定向逐跳）。
+    fn download_media(&self, _reference: &MediaRef) -> Result<MediaPayload> {
+        Err(anyhow!("平台 {} 不支持媒体下载", self.platform()))
+    }
+
     fn create_conversation(&self, _name: &str) -> Result<Conversation> {
         Err(anyhow!("平台 {} 不支持建会话", self.platform()))
     }
@@ -301,6 +413,7 @@ mod tests {
             timestamp: ts,
             text: id.into(),
             kind: MessageKind::Text,
+            media: None,
         }
     }
 
@@ -338,5 +451,62 @@ mod tests {
         assert!(page.messages.is_empty());
         assert!(!page.has_more);
         assert!(page.next_before_id.is_none());
+    }
+
+    fn url(raw: &str) -> url::Url {
+        url::Url::parse(raw).unwrap()
+    }
+
+    #[test]
+    fn media_whitelist_allows_platform_cdns() {
+        assert!(media_host_allowed(
+            "chaoxing",
+            &url("https://a1-vip6.easemob.com/cx-dev/cxstudy/chatfiles/x")
+        ));
+        assert!(media_host_allowed(
+            "zhihuishu",
+            &url("https://prod-polymas-oss.polymas.com/a.jpg")
+        ));
+        assert!(media_host_allowed(
+            "zhihuishu",
+            &url("https://down-cn.im.qcloud.com/x")
+        ));
+        assert!(media_host_allowed(
+            "zhihuishu",
+            &url("https://abc.cos.ap-shanghai.myqcloud.com/x")
+        ));
+    }
+
+    #[test]
+    fn media_whitelist_rejects_lookalikes_and_intranet() {
+        for bad in [
+            "https://easemob.com.evil.com/x",
+            "https://evil.com/?x=easemob.com",
+            "http://a1-vip6.easemob.com/x",
+            "https://user:pass@a1-vip6.easemob.com/x",
+            "https://127.0.0.1/x",
+            "https://192.168.50.1/x",
+            "https://[::1]/x",
+            "https://easemob.com/x",
+        ] {
+            assert!(!media_host_allowed("chaoxing", &url(bad)), "{bad}");
+        }
+        assert!(!media_host_allowed(
+            "zhihuishu",
+            &url("https://polymas.com.evil.com/x")
+        ));
+        assert!(!media_host_allowed(
+            "unknown",
+            &url("https://a.easemob.com/x")
+        ));
+    }
+
+    #[test]
+    fn mime_from_filename_covers_common_attachments() {
+        assert_eq!(mime_from_filename("a.jpg"), Some("image/jpeg"));
+        assert_eq!(mime_from_filename("a.PNG"), Some("image/png"));
+        assert_eq!(mime_from_filename("v.mp4"), Some("video/mp4"));
+        assert_eq!(mime_from_filename("x.amr"), Some("audio/amr"));
+        assert_eq!(mime_from_filename("noext"), None);
     }
 }

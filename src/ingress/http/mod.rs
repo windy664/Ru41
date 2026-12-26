@@ -249,6 +249,7 @@ pub fn router(state: ApiState) -> Router {
             post(chaoxing_groups::remove_member),
         )
         .route("/api/v1/messages/avatar", get(avatar::proxy))
+        .route("/api/v1/messages/media/{id}", get(messages::media))
         .route("/v1", any(gateway::proxy))
         .route("/v1/{*path}", any(gateway::proxy))
         .route("/api/v1/messages/platforms", get(messages::platforms))

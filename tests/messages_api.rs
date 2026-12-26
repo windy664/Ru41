@@ -7,13 +7,15 @@ use axum::{
 };
 use ru41::{
     adapters::{agent::codex::CodexAgent, database::sqlite::SqliteTaskStore},
+    app::media::MediaRegistry,
     app::messages::MessageService,
     ingress::http::{ApiState, router},
     ports::{
         agent::BackendRegistry,
         messaging::{
             Conversation, ConversationKind, ConversationMember, ConversationMessage, HistoryPage,
-            MessageKind, MessagingBackend, MessagingCapabilities, paginate_messages,
+            MediaAttachment, MediaPayload, MediaRef, MessageKind, MessageMedia, MessagingBackend,
+            MessagingCapabilities, paginate_messages,
         },
         storage::TaskStore,
     },
@@ -78,6 +80,7 @@ impl MessagingBackend for Fake {
                     timestamp: 1,
                     text: "older".into(),
                     kind: MessageKind::Text,
+                    media: None,
                 },
                 ConversationMessage {
                     platform: "fake".into(),
@@ -88,6 +91,7 @@ impl MessagingBackend for Fake {
                     timestamp: 2,
                     text: "hi".into(),
                     kind: MessageKind::Text,
+                    media: None,
                 },
             ],
             limit,
@@ -105,6 +109,7 @@ impl MessagingBackend for Fake {
             timestamp: 2,
             text: text.into(),
             kind: MessageKind::Text,
+            media: None,
         })
     }
 
@@ -242,4 +247,150 @@ async fn history_and_members_route_through_service() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("\"name\":\"甲\""));
+}
+
+/// 带媒体的假平台：历史登记附件，download_media 返回固定 JPEG。
+struct MediaFake {
+    registry: Arc<MediaRegistry>,
+}
+
+const JPEG: &[u8] = &[0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10];
+
+impl MessagingBackend for MediaFake {
+    fn platform(&self) -> &str {
+        "mediafake"
+    }
+    fn display_name(&self) -> &str {
+        "媒体测试"
+    }
+    fn capabilities(&self) -> MessagingCapabilities {
+        MessagingCapabilities::chat_only()
+    }
+    fn list_conversations(&self) -> Result<Vec<Conversation>> {
+        Ok(Vec::new())
+    }
+    fn list_members(&self, _conversation_id: &str) -> Result<Vec<ConversationMember>> {
+        Ok(Vec::new())
+    }
+    fn history(
+        &self,
+        conversation_id: &str,
+        _days: i64,
+        limit: usize,
+        before_id: Option<&str>,
+    ) -> Result<HistoryPage> {
+        let id = self.registry.register(
+            "mediafake",
+            MessageKind::Image,
+            MediaAttachment {
+                url: "https://cdn.example.com/a.jpg".into(),
+                secret: None,
+                name: Some("a.jpg".into()),
+                size: Some(JPEG.len() as u64),
+                mime: Some("image/jpeg".into()),
+            },
+        );
+        Ok(paginate_messages(
+            vec![ConversationMessage {
+                platform: "mediafake".into(),
+                id: "img1".into(),
+                conversation_id: conversation_id.into(),
+                sender_id: "u1".into(),
+                sender_name: None,
+                timestamp: 1,
+                text: "[图片]".into(),
+                kind: MessageKind::Image,
+                media: Some(MessageMedia {
+                    id,
+                    name: Some("a.jpg".into()),
+                    size: Some(JPEG.len() as u64),
+                    mime: Some("image/jpeg".into()),
+                }),
+            }],
+            limit,
+            before_id,
+        ))
+    }
+    fn send_text(&self, _conversation_id: &str, _text: &str) -> Result<ConversationMessage> {
+        anyhow::bail!("unsupported")
+    }
+    fn recall(&self, _conversation_id: &str, _message_id: &str) -> Result<()> {
+        Ok(())
+    }
+    fn download_media(&self, reference: &MediaRef) -> Result<MediaPayload> {
+        assert_eq!(reference.attachment.url, "https://cdn.example.com/a.jpg");
+        Ok(MediaPayload {
+            content_type: "jpg".into(), // 上游裸 MIME，服务端要归一化
+            bytes: JPEG.to_vec(),
+        })
+    }
+}
+
+fn setup_media() -> axum::Router {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(SqliteTaskStore::open(&dir.path().join("state.db")).unwrap());
+    let mut backends = BackendRegistry::default();
+    backends.register(CodexAgent::default()).unwrap();
+    let mut messages = MessageService::new();
+    messages.register(Arc::new(MediaFake {
+        registry: messages.media_registry(),
+    }));
+    let state = ApiState::new(
+        store as Arc<dyn TaskStore>,
+        Arc::new(backends),
+        "test-token-0123456789abcdef".into(),
+    )
+    .unwrap()
+    .with_messages(Some(Arc::new(messages)));
+    std::mem::forget(dir);
+    router(state)
+}
+
+#[tokio::test]
+async fn media_id_roundtrip_and_unknown_404() {
+    let app = setup_media();
+    let (status, body) = request(
+        &app,
+        "GET",
+        "/api/v1/messages/mediafake/conversations/c1/history",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let media_id = value["messages"][0]["media"]["id"].as_str().unwrap();
+    assert!(media_id.starts_with("m_"));
+    // JSON 里不允许出现上游直链。
+    assert!(!body.contains("cdn.example.com"));
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/messages/media/{media_id}"))
+                .header(header::AUTHORIZATION, "Bearer test-token-0123456789abcdef")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(header::CONTENT_TYPE).unwrap(),
+        "image/jpeg"
+    );
+    let disposition = response
+        .headers()
+        .get(header::CONTENT_DISPOSITION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(disposition.starts_with("inline"));
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(bytes.as_ref(), JPEG);
+
+    let (status, _) = request(&app, "GET", "/api/v1/messages/media/m_unknown", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

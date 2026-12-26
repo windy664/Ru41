@@ -24,7 +24,8 @@ use std::{
 };
 
 use crate::ports::messaging::{
-    MessageKind, ensure_message_text, message_kind_from_filename, message_kind_placeholder,
+    MEDIA_MAX_BYTES, MediaAttachment, MediaPayload, MessageKind, ensure_message_text,
+    media_host_allowed, message_kind_from_filename, message_kind_placeholder, mime_from_filename,
 };
 
 const CHINA_OFFSET_SECS: i32 = 8 * 3600;
@@ -107,6 +108,8 @@ pub struct ZhihuishuMessage {
     pub seq: Option<u64>,
     /// C2C 撤回三元组：`{seq}_{random}_{timestamp}`（秒）。
     pub msg_key: Option<String>,
+    /// 附件原始信息（内部流转；统一接口只暴露不透明 media id）。
+    pub attachment: Option<MediaAttachment>,
 }
 
 /// 智慧树群聊只读客户端。
@@ -501,6 +504,53 @@ impl ZhihuishuChatClient {
         Ok(collected)
     }
 
+    /// 下载附件（polymas OSS / TIM CDN 公开直读，不带登录态）。
+    /// 白名单校验含重定向逐跳；单文件上限 [`MEDIA_MAX_BYTES`]。
+    pub fn download_media(&self, attachment: &MediaAttachment) -> Result<MediaPayload> {
+        let url = url::Url::parse(&attachment.url).context("附件 url 非法")?;
+        ensure!(media_host_allowed("zhihuishu", &url), "附件域名不在白名单");
+        let client = Client::builder()
+            .timeout(Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 4 {
+                    attempt.stop()
+                } else if media_host_allowed("zhihuishu", attempt.url()) {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
+            .build()
+            .context("构建媒体下载 client 失败")?;
+        let response = client
+            .get(url)
+            .header("User-Agent", "Mozilla/5.0")
+            .send()
+            .context("智慧树附件下载失败")?;
+        ensure!(
+            response.status().is_success(),
+            "智慧树附件上游返回 {}",
+            response.status()
+        );
+        if let Some(length) = response.content_length()
+            && length > MEDIA_MAX_BYTES as u64
+        {
+            bail!("附件超过大小上限");
+        }
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        let bytes = response.bytes().context("智慧树附件读取失败")?;
+        ensure!(bytes.len() <= MEDIA_MAX_BYTES, "附件超过大小上限");
+        Ok(MediaPayload {
+            content_type,
+            bytes: bytes.to_vec(),
+        })
+    }
+
     fn fetch_history(
         &self,
         group_id: &str,
@@ -600,6 +650,7 @@ fn parse_history_item(item: &Value) -> Option<ZhihuishuMessage> {
             kind: MessageKind::Recalled,
             seq,
             msg_key,
+            attachment: None,
         });
     }
 
@@ -629,10 +680,12 @@ fn parse_history_item(item: &Value) -> Option<ZhihuishuMessage> {
             kind: MessageKind::System,
             seq,
             msg_key,
+            attachment: None,
         });
     }
 
-    let (kind, text) = classify_zhihuishu_payload(msg_type, &raw_text, item.get("resources"));
+    let (kind, text, attachment) =
+        classify_zhihuishu_payload(msg_type, &raw_text, item.get("resources"));
     Some(ZhihuishuMessage {
         id,
         sender_id,
@@ -642,6 +695,7 @@ fn parse_history_item(item: &Value) -> Option<ZhihuishuMessage> {
         kind,
         seq,
         msg_key,
+        attachment,
     })
 }
 
@@ -649,16 +703,16 @@ fn classify_zhihuishu_payload(
     msg_type: &str,
     raw_text: &str,
     resources: Option<&Value>,
-) -> (MessageKind, String) {
-    if let Some((kind, label)) = classify_zhihuishu_resources(resources) {
+) -> (MessageKind, String, Option<MediaAttachment>) {
+    if let Some((kind, label, attachment)) = classify_zhihuishu_resources(resources) {
         let text = if !raw_text.trim().is_empty() {
             raw_text.to_owned()
         } else {
             label
         };
-        return (kind, text);
+        return (kind, text, attachment);
     }
-    match msg_type {
+    let (kind, text) = match msg_type {
         "TIMTextElem" => (MessageKind::Text, raw_text.to_owned()),
         "TIMImageElem" => (
             MessageKind::Image,
@@ -681,14 +735,17 @@ fn classify_zhihuishu_payload(
         "TIMCustomElem" => (MessageKind::Other, non_empty_or(raw_text, "[卡片]")),
         _ if !raw_text.trim().is_empty() => (MessageKind::Text, raw_text.to_owned()),
         _ => (MessageKind::Other, "[非文本消息]".to_owned()),
-    }
+    };
+    (kind, text, None)
 }
 
-fn classify_zhihuishu_resources(resources: Option<&Value>) -> Option<(MessageKind, String)> {
+fn classify_zhihuishu_resources(
+    resources: Option<&Value>,
+) -> Option<(MessageKind, String, Option<MediaAttachment>)> {
     let list = resources
         .and_then(Value::as_array)
         .filter(|v| !v.is_empty())?;
-    let mut best: Option<(MessageKind, String)> = None;
+    let mut best: Option<(MessageKind, String, Option<MediaAttachment>)> = None;
     for item in list {
         let resource_type = item
             .get("resourceType")
@@ -704,6 +761,25 @@ fn classify_zhihuishu_resources(resources: Option<&Value>) -> Option<(MessageKin
             .or_else(|| content.get("linkTitle"))
             .and_then(Value::as_str)
             .unwrap_or_default();
+        let url = content
+            .get("url")
+            .and_then(Value::as_str)
+            .filter(|s| s.starts_with("http"))
+            .unwrap_or_default();
+        let attachment = if url.is_empty() {
+            None
+        } else {
+            let size = content.get("fileSize").and_then(Value::as_u64);
+            let name = (!file_name.is_empty()).then(|| file_name.to_owned());
+            let mime = mime_from_filename(file_name).map(str::to_owned);
+            Some(MediaAttachment {
+                url: url.to_owned(),
+                secret: None,
+                name,
+                size,
+                mime,
+            })
+        };
         let (kind, label) = match resource_type {
             "ImageElem" | "TIMImageElem" => (
                 MessageKind::Image,
@@ -748,8 +824,8 @@ fn classify_zhihuishu_resources(resources: Option<&Value>) -> Option<(MessageKin
             MessageKind::File => 1,
             _ => 0,
         };
-        if best.as_ref().is_none_or(|(k, _)| rank(kind) >= rank(*k)) {
-            best = Some((kind, label));
+        if best.as_ref().is_none_or(|(k, _, _)| rank(kind) >= rank(*k)) {
+            best = Some((kind, label, attachment));
         }
     }
     best
@@ -871,6 +947,11 @@ mod tests {
         let message = parse_history_item(&item).expect("image");
         assert_eq!(message.kind, MessageKind::Image);
         assert_eq!(message.text, "img_1.jpg");
+        let attachment = message.attachment.expect("attachment");
+        assert_eq!(attachment.url, "https://example.com/a.jpg");
+        assert_eq!(attachment.name.as_deref(), Some("img_1.jpg"));
+        assert_eq!(attachment.size, Some(12));
+        assert_eq!(attachment.mime.as_deref(), Some("image/jpeg"));
     }
 
     #[test]

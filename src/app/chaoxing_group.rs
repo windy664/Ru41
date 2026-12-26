@@ -6,15 +6,18 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::{
     adapters::chaoxing::group::{
         ChaoxingGroupClient, ChatGroup, ChatMessage, CreatedGroup, GroupMember,
     },
+    app::media::MediaRegistry,
     bootstrap::config::Config,
     ports::messaging::{
         Conversation, ConversationKind, ConversationMember, ConversationMessage, HISTORY_POOL_CAP,
-        HistoryPage, MessagingBackend, MessagingCapabilities, paginate_messages,
+        HistoryPage, MediaPayload, MediaRef, MessageMedia, MessagingBackend, MessagingCapabilities,
+        paginate_messages,
     },
 };
 
@@ -29,11 +32,20 @@ struct ChaoxingSection {
 /// 学习通群聊服务。
 pub struct ChaoxingGroupService {
     client: ChaoxingGroupClient,
+    media: Arc<MediaRegistry>,
 }
 
 impl ChaoxingGroupService {
     /// 从 `[sources.chaoxing]` 构建；没有凭证且没有 Cookie 缓存时返回 `None`。
     pub fn from_config(config: &Config) -> Result<Option<Self>> {
+        Self::from_config_with_media(config, Arc::new(MediaRegistry::new()))
+    }
+
+    /// 同 [`Self::from_config`]，但共享统一消息服务的媒体注册表。
+    pub fn from_config_with_media(
+        config: &Config,
+        media: Arc<MediaRegistry>,
+    ) -> Result<Option<Self>> {
         let section: ChaoxingSection = config
             .sources
             .get("chaoxing")
@@ -54,7 +66,7 @@ impl ChaoxingGroupService {
         if !client.can_open() {
             return Ok(None);
         }
-        Ok(Some(Self { client }))
+        Ok(Some(Self { client, media }))
     }
 
     pub fn list_groups(&self) -> Result<Vec<ChatGroup>> {
@@ -185,7 +197,7 @@ impl MessagingBackend for ChaoxingGroupService {
         let pool = ChaoxingGroupService::history(self, &em_group_id, days, HISTORY_POOL_CAP)?
             .into_iter()
             .map(|msg| {
-                let mut message = message_from_group(&em_group_id, msg);
+                let mut message = message_from_group(&self.media, &em_group_id, msg);
                 message.sender_name = names.get(&message.sender_id).cloned();
                 message
             })
@@ -196,6 +208,7 @@ impl MessagingBackend for ChaoxingGroupService {
     fn send_text(&self, conversation_id: &str, text: &str) -> Result<ConversationMessage> {
         let em_group_id = self.em_group_id(conversation_id)?;
         Ok(message_from_group(
+            &self.media,
             &em_group_id,
             ChaoxingGroupService::send_text(self, &em_group_id, text)?,
         ))
@@ -204,6 +217,10 @@ impl MessagingBackend for ChaoxingGroupService {
     fn recall(&self, conversation_id: &str, message_id: &str) -> Result<()> {
         let em_group_id = self.em_group_id(conversation_id)?;
         self.recall_message(&em_group_id, message_id)
+    }
+
+    fn download_media(&self, reference: &MediaRef) -> Result<MediaPayload> {
+        self.client.download_media(&reference.attachment)
     }
 
     fn create_conversation(&self, name: &str) -> Result<Conversation> {
@@ -271,7 +288,23 @@ fn member_from_group(member: GroupMember) -> ConversationMember {
     }
 }
 
-fn message_from_group(conversation_id: &str, message: ChatMessage) -> ConversationMessage {
+fn message_from_group(
+    media: &MediaRegistry,
+    conversation_id: &str,
+    message: ChatMessage,
+) -> ConversationMessage {
+    let media_ref = message.attachment.map(|attachment| {
+        let name = attachment.name.clone();
+        let size = attachment.size;
+        let mime = attachment.mime.clone();
+        let id = media.register("chaoxing", message.kind, attachment);
+        MessageMedia {
+            id,
+            name,
+            size,
+            mime,
+        }
+    });
     ConversationMessage {
         platform: "chaoxing".to_owned(),
         id: message.id,
@@ -281,6 +314,7 @@ fn message_from_group(conversation_id: &str, message: ChatMessage) -> Conversati
         timestamp: message.timestamp,
         kind: message.kind,
         text: message.text,
+        media: media_ref,
     }
 }
 
@@ -322,7 +356,9 @@ mod tests {
 
     #[test]
     fn message_maps_text_and_media_kind() {
+        let registry = MediaRegistry::new();
         let text = message_from_group(
+            &registry,
             "334191922315265",
             ChatMessage {
                 id: "1".to_owned(),
@@ -331,6 +367,7 @@ mod tests {
                 timestamp: 1798116450243,
                 text: "你好".to_owned(),
                 kind: crate::ports::messaging::MessageKind::Text,
+                attachment: None,
             },
         );
         assert_eq!(text.kind, crate::ports::messaging::MessageKind::Text);
@@ -338,6 +375,7 @@ mod tests {
         assert_eq!(text.sender_id, "423706177");
 
         let image = message_from_group(
+            &registry,
             "334191922315265",
             ChatMessage {
                 id: "2".to_owned(),
@@ -346,9 +384,43 @@ mod tests {
                 timestamp: 1,
                 text: "[图片]".to_owned(),
                 kind: crate::ports::messaging::MessageKind::Image,
+                attachment: None,
             },
         );
         assert_eq!(image.kind, crate::ports::messaging::MessageKind::Image);
         assert_eq!(image.text, "[图片]");
+    }
+
+    #[test]
+    fn attachment_registers_opaque_media_id() {
+        let registry = MediaRegistry::new();
+        let message = message_from_group(
+            &registry,
+            "334191922315265",
+            ChatMessage {
+                id: "3".to_owned(),
+                from: "423706177".to_owned(),
+                to: "334191922315265".to_owned(),
+                timestamp: 1,
+                text: "img_o_abc".to_owned(),
+                kind: crate::ports::messaging::MessageKind::Image,
+                attachment: Some(crate::ports::messaging::MediaAttachment {
+                    url: "https://a1-vip6.easemob.com/cx-dev/cxstudy/chatfiles/x".to_owned(),
+                    secret: Some("s".to_owned()),
+                    name: Some("img_o_abc".to_owned()),
+                    size: Some(10),
+                    mime: Some("image/jpeg".to_owned()),
+                }),
+            },
+        );
+        let media = message.media.clone().expect("media");
+        assert!(media.id.starts_with("m_"));
+        assert_eq!(media.size, Some(10));
+        let reference = registry.get(&media.id).expect("registered");
+        assert_eq!(reference.platform, "chaoxing");
+        assert_eq!(reference.attachment.secret.as_deref(), Some("s"));
+        // 序列化不允许泄漏上游直链。
+        let json = serde_json::to_string(&message).unwrap();
+        assert!(!json.contains("easemob.com"));
     }
 }

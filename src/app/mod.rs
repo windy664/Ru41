@@ -8,6 +8,7 @@ pub mod homework_work;
 pub mod identity;
 pub mod interactions;
 pub mod knowledge;
+pub mod media;
 pub mod merge;
 pub mod messages;
 pub mod obsidian;

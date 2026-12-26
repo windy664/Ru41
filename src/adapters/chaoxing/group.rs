@@ -19,7 +19,10 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 use super::calendar::ChaoxingCalendarClient;
-use crate::ports::messaging::{MessageKind, ensure_message_text};
+use crate::ports::messaging::{
+    MEDIA_MAX_BYTES, MediaAttachment, MediaPayload, MessageKind, ensure_message_text,
+    media_host_allowed,
+};
 
 const CONTACTS: &str = "https://contactsyd.chaoxing.com";
 const LEARN: &str = "https://learn.chaoxing.com";
@@ -407,6 +410,58 @@ impl ChaoxingGroupClient {
         Ok(out)
     }
 
+    /// 下载附件（环信 chatfiles）：Bearer hxToken + share-secret。
+    /// 白名单校验含重定向逐跳；单文件上限 [`MEDIA_MAX_BYTES`]。
+    pub fn download_media(&self, attachment: &MediaAttachment) -> Result<MediaPayload> {
+        let url = url::Url::parse(&attachment.url).context("附件 url 非法")?;
+        ensure!(media_host_allowed("chaoxing", &url), "附件域名不在白名单");
+        self.session.ensure_login()?;
+        let token = self.im_token()?;
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 4 {
+                    attempt.stop()
+                } else if media_host_allowed("chaoxing", attempt.url()) {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
+            .build()
+            .context("构建媒体下载 client 失败")?;
+        let mut request = client
+            .get(url)
+            .header("Authorization", format!("Bearer {}", token.hx_token))
+            .header("User-Agent", "Easemob-SDK(Android) 4.9.0.1");
+        if let Some(secret) = &attachment.secret {
+            request = request.header("share-secret", secret.clone());
+        }
+        let response = request.send().context("学习通附件下载失败")?;
+        ensure!(
+            response.status().is_success(),
+            "学习通附件上游返回 {}",
+            response.status()
+        );
+        if let Some(length) = response.content_length()
+            && length > MEDIA_MAX_BYTES as u64
+        {
+            bail!("附件超过大小上限");
+        }
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        let bytes = response.bytes().context("学习通附件读取失败")?;
+        ensure!(bytes.len() <= MEDIA_MAX_BYTES, "附件超过大小上限");
+        Ok(MediaPayload {
+            content_type,
+            bytes: bytes.to_vec(),
+        })
+    }
+
     /// 解散群（群主）。`em_group_id` 用 Easemob 数字 id；只应对自建群调用。
     pub fn dissolve_group(&self, em_group_id: &str) -> Result<()> {
         ensure!(!em_group_id.trim().is_empty(), "群 id 不能为空");
@@ -460,6 +515,7 @@ impl ChaoxingGroupClient {
             timestamp: sent.timestamp,
             text: text.to_owned(),
             kind: MessageKind::Text,
+            attachment: None,
         })
     }
 
@@ -627,6 +683,9 @@ pub struct ChatMessage {
     pub timestamp: i64,
     pub text: String,
     pub kind: MessageKind,
+    /// 附件原始信息（内部流转；统一接口只暴露不透明 media id）。
+    #[serde(skip)]
+    pub attachment: Option<MediaAttachment>,
 }
 
 /// 解一条 Easemob 漫游消息（Base64 → Meta → MessageBody → contents）。
@@ -666,6 +725,7 @@ fn decode_roaming_message(raw: &str) -> Option<ChatMessage> {
     }
     let mut text = String::new();
     let mut kind = MessageKind::Other;
+    let mut attachment: Option<MediaAttachment> = None;
     let mut p = 0usize;
     while p < payload.len() {
         let tag = read_varint(&payload, &mut p)?;
@@ -694,6 +754,9 @@ fn decode_roaming_message(raw: &str) -> Option<ChatMessage> {
                     text = parsed.text;
                 }
             }
+            if attachment.is_none() {
+                attachment = parsed.attachment;
+            }
         } else {
             skip_field(&payload, &mut p, wire)?;
         }
@@ -706,6 +769,7 @@ fn decode_roaming_message(raw: &str) -> Option<ChatMessage> {
         timestamp: timestamp as i64,
         text,
         kind,
+        attachment,
     })
 }
 
@@ -731,13 +795,15 @@ fn parse_easemob_peer(bytes: &[u8]) -> Option<String> {
 struct ParsedContent {
     kind: MessageKind,
     text: String,
+    attachment: Option<MediaAttachment>,
 }
 
 fn parse_content(bytes: &[u8]) -> Option<ParsedContent> {
     let mut pos = 0usize;
     let mut type_code = 0u64;
     let mut text = String::new();
-    let mut extras = Vec::new();
+    let mut strings: Vec<(u64, String)> = Vec::new();
+    let mut numbers: Vec<(u64, u64)> = Vec::new();
     while pos < bytes.len() {
         let tag = read_varint(bytes, &mut pos)?;
         let field = tag >> 3;
@@ -749,17 +815,23 @@ fn parse_content(bytes: &[u8]) -> Option<ParsedContent> {
                 if let Ok(s) = String::from_utf8(read_bytes(bytes, &mut pos)?)
                     && !s.is_empty()
                 {
-                    extras.push(s);
+                    strings.push((field, s));
+                }
+            }
+            (_, 0) => {
+                if let Some(value) = read_varint(bytes, &mut pos) {
+                    numbers.push((field, value));
                 }
             }
             _ => skip_field(bytes, &mut pos, wire)?,
         }
     }
     // 透传里常见撤回标记（环信撤回后原文常消失；若漫游仍留标记则落 recalled）。
-    if type_code == 6 && extras.iter().any(|s| s.contains("REVOKE")) {
+    if type_code == 6 && strings.iter().any(|(_, s)| s.contains("REVOKE")) {
         return Some(ParsedContent {
             kind: MessageKind::Recalled,
             text: String::new(),
+            attachment: None,
         });
     }
     let (kind, placeholder) = match type_code {
@@ -775,13 +847,48 @@ fn parse_content(bytes: &[u8]) -> Option<ParsedContent> {
         _ => (MessageKind::Other, "[非文本消息]"),
     };
     if type_code == 0 {
-        return Some(ParsedContent { kind, text });
+        return Some(ParsedContent {
+            kind,
+            text,
+            attachment: None,
+        });
     }
+    // 附件字段（图片实测：6=文件名 7=url 8=secret 9=字节数；同一 Content 结构）。
+    // url 取第一个 http(s) 串，secret 取紧随其后的字段，兼容字段号微调。
+    let attachment = if matches!(type_code, 1 | 2 | 4 | 5) {
+        strings
+            .iter()
+            .find(|(_, s)| s.starts_with("http"))
+            .map(|(url_field, url)| {
+                let secret = strings
+                    .iter()
+                    .find(|(f, s)| *f == url_field + 1 && !s.starts_with("http"))
+                    .map(|(_, s)| s.clone());
+                let name = strings
+                    .iter()
+                    .find(|(f, s)| *f == 6 && !s.trim().is_empty())
+                    .map(|(_, s)| s.clone());
+                let size = numbers.iter().find(|(f, _)| *f == 9).map(|(_, v)| *v);
+                let mime = name
+                    .as_deref()
+                    .and_then(crate::ports::messaging::mime_from_filename)
+                    .map(str::to_owned);
+                MediaAttachment {
+                    url: url.clone(),
+                    secret,
+                    name,
+                    size,
+                    mime,
+                }
+            })
+    } else {
+        None
+    };
     // 附件类：正文常是文件名；没有就用占位。
     let label = if !text.trim().is_empty() {
         text
-    } else if let Some(extra) = extras.into_iter().find(|s| !s.starts_with("http")) {
-        extra
+    } else if let Some((_, extra)) = strings.iter().find(|(_, s)| !s.starts_with("http")) {
+        extra.clone()
     } else {
         placeholder.to_owned()
     };
@@ -793,6 +900,7 @@ fn parse_content(bytes: &[u8]) -> Option<ParsedContent> {
             // 文件名或已有占位都直接用；kind 已标明类型。
             label
         },
+        attachment,
     })
 }
 
@@ -965,6 +1073,47 @@ mod tests {
         let msg = decode_roaming_message(&raw).unwrap();
         assert_eq!(msg.kind, MessageKind::Image);
         assert_eq!(msg.text, "[图片]");
+        assert!(msg.attachment.is_none());
+    }
+
+    #[test]
+    fn decodes_image_attachment_url_secret_name_size() {
+        use base64::Engine;
+        // 实测字段：6=文件名 7=url 8=secret 9=字节数
+        let mut content = Vec::new();
+        put_num(&mut content, 1, 1);
+        put_field(&mut content, 6, 2, b"img_o_abc");
+        put_field(
+            &mut content,
+            7,
+            2,
+            b"https://a1-vip6.easemob.com/cx-dev/cxstudy/chatfiles/x",
+        );
+        put_field(&mut content, 8, 2, b"SECRET123");
+        put_num(&mut content, 9, 25788);
+        let mut body = Vec::new();
+        put_field(&mut body, 4, 2, &content);
+        let mut from_peer = Vec::new();
+        put_field(&mut from_peer, 2, 2, b"423706177");
+        let mut to_peer = Vec::new();
+        put_field(&mut to_peer, 2, 2, b"327294933598210");
+        let mut meta = Vec::new();
+        put_num(&mut meta, 1, 100);
+        put_field(&mut meta, 2, 2, &from_peer);
+        put_field(&mut meta, 3, 2, &to_peer);
+        put_num(&mut meta, 4, 1000);
+        put_field(&mut meta, 6, 2, &body);
+        let raw = base64::engine::general_purpose::STANDARD.encode(&meta);
+        let msg = decode_roaming_message(&raw).unwrap();
+        assert_eq!(msg.kind, MessageKind::Image);
+        let attachment = msg.attachment.expect("attachment");
+        assert_eq!(
+            attachment.url,
+            "https://a1-vip6.easemob.com/cx-dev/cxstudy/chatfiles/x"
+        );
+        assert_eq!(attachment.secret.as_deref(), Some("SECRET123"));
+        assert_eq!(attachment.name.as_deref(), Some("img_o_abc"));
+        assert_eq!(attachment.size, Some(25788));
     }
 
     #[test]

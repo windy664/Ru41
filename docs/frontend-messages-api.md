@@ -164,11 +164,29 @@ GET /api/v1/messages/{platform}/conversations/{id}/history?before_id=<next_befor
     `text` 为空（前端拼「张三撤回了一条消息」）；同一 id 撤回前后合并/替换；
   - `other`：暂未细分，**`text` 必非空**（如 `[表情]` / `[卡片]` / `[位置]`）；
   - 请勿再把系统提示标成 `text`，也勿再出现 `other` + 空 `text`。
-  第一阶段不返回附件 url；可选增强字段 `recalled_at` 尚未提供；
+  附件见下方 `media` 字段与 4.6 节；可选增强字段 `recalled_at` 尚未提供；
 - 学习通：撤回后漫游里原文常直接消失（接近方案 B）；若仍能识别到撤回标记则返回 `recalled`。
   智慧树：`msgStatus=REVOKE` / TIM `IsRevoked` → `recalled` 占位。
 - **响应是对象，不是裸数组**——请读 `messages` 字段。
+- `media`（可选，仅 `image/file/audio/video` 可能有）：附件元数据，
+  **只有不透明 id，没有上游直链**：
+
+```json
+{
+  "kind": "image",
+  "text": "img_1794550886673.jpg",
+  "media": {
+    "id": "m_400e5dc511a9d67ef692195d",
+    "name": "img_1794550886673.jpg",
+    "size": 114346,
+    "mime": "image/jpeg"
+  }
+}
+```
+
 - UI 建议虚拟列表，只渲染可见区。
+- **路径里的 id 一律 URL 编码**：智慧树孤儿群 id 形如 `@TGS#1IG5LOLVB`，
+  `#` 不编码会被当成 fragment，请求直接 404（Dio/Uri 构造时注意）。
 
 
 ## 4.5 头像代理（学习通 CDN 需要 Referer）
@@ -199,6 +217,41 @@ Image.network(
 - 服务端还有 24 小时内存缓存（最多 128 条），不会每次都打 CDN；
 - 失败返回 400/502，前端用 `errorBuilder` 占位即可；
 - 智慧树头像可以直接用原 URL，也可以走同一个代理（域名不在白名单会 400）。
+
+## 4.6 附件下载（媒体代理，不暴露上游直链）
+
+消息里的图片/文件/语音/视频通过 `media.id` 取字节。**前端永远不访问
+学习通/智慧树/TIM 的 CDN**——上游要的 cookie、share-secret、Referer 全由
+服务端带上，前后端分离下天然可用：
+
+```http
+GET /api/v1/messages/media/{media_id}
+Authorization: Bearer <RU41_API_TOKEN>
+```
+
+Flutter：
+
+```dart
+Image.network(
+  '$base/api/v1/messages/media/${message.media!.id}',
+  headers: {'Authorization': 'Bearer $token'},
+  errorBuilder: (_, __, ___) => const Icon(Icons.broken_image),
+)
+```
+
+约定：
+
+- `media.id` 是**不透明 token**（`m_` 开头），不要解析；同一条附件反复轮询
+  id 不变，可以按 id 缓存图片；
+- 返回真实字节 + 归一化后的 `Content-Type`（上游给裸 `jpg` /
+  `application/octet-stream` 时服务端按魔数/文件名修正）；
+- 图片/音视频 `Content-Disposition: inline`，文件类 `attachment`（带文件名）；
+- `Cache-Control: private, max-age=3600`；单文件上限 50MB；
+- **404** = id 未知或过期（服务端重启/超 24 小时未轮询到）→ 重拉一次 history
+  即可重新登记，再取字节；
+- **502** = 上游下载失败；前端用占位图/重试按钮；
+- 域名白名单 + 重定向逐跳校验（防 SSRF），JSON 与错误信息里都不出现上游 URL；
+- 没有 `media` 的 `image/file/...` 消息（上游没给下载地址）只显示 `text` 占位。
 
 ## 5. 发消息
 
@@ -253,7 +306,7 @@ POST /api/v1/messages/{platform}/conversations/{id}/members/remove  { "member_id
 - 群 `id` 是智慧树的 `friendNid`，`native_id` 是课程 id；
 - 同学私聊 `id` 是对方 `friendNid`（如何毅 `PKaQP6z7ra`），`kind = "direct"`，
   `native_id` 为标签（如「学生」）；
-- 历史接口含文本/附件占位；系统提示 `kind=system`；已撤回 `kind=recalled`（text 空）；
+- 历史接口含文本/附件（`media` + 4.6 节代理下载）；系统提示 `kind=system`；已撤回 `kind=recalled`（text 空）；
 - `timestamp` 按平台墙钟（UTC+8）换算成 Unix 毫秒；
 - 群发消息走 TIM，返回的 `id` 形如 `seq:<序号>`；撤回既接受它，也接受历史里的 `msgId`；
 - 私聊发消息返回 / 历史上翻的 `id` 形如 `c2c:{seq}_{random}_{time}`，撤回用这个完整 id；

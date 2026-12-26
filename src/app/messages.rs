@@ -8,11 +8,12 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{
     app::chaoxing_group::ChaoxingGroupService,
+    app::media::MediaRegistry,
     app::zhihuishu_chat::ZhihuishuChatService,
     bootstrap::config::Config,
     ports::messaging::{
-        Conversation, ConversationMember, ConversationMessage, HistoryPage, MessagePlatform,
-        MessagingBackend,
+        Conversation, ConversationMember, ConversationMessage, HistoryPage, MediaPayload, MediaRef,
+        MessagePlatform, MessagingBackend,
     },
 };
 
@@ -20,6 +21,7 @@ use crate::{
 #[derive(Default)]
 pub struct MessageService {
     backends: BTreeMap<String, Arc<dyn MessagingBackend>>,
+    media: Arc<MediaRegistry>,
 }
 
 impl MessageService {
@@ -28,12 +30,15 @@ impl MessageService {
     }
 
     /// 按配置注册可用的平台；未配置凭证的平台不会出现。
+    /// 所有平台共享一份媒体注册表（历史登记的附件 id 在 media 接口可还原）。
     pub fn from_config(config: &Config) -> Result<Self> {
         let mut service = Self::new();
-        if let Some(chaoxing) = ChaoxingGroupService::from_config(config)? {
+        let media = service.media.clone();
+        if let Some(chaoxing) = ChaoxingGroupService::from_config_with_media(config, media.clone())?
+        {
             service.register(Arc::new(chaoxing));
         }
-        if let Some(zhihuishu) = ZhihuishuChatService::from_config(config)? {
+        if let Some(zhihuishu) = ZhihuishuChatService::from_config_with_media(config, media)? {
             service.register(Arc::new(zhihuishu));
         }
         Ok(service)
@@ -41,6 +46,21 @@ impl MessageService {
 
     pub fn register(&mut self, backend: Arc<dyn MessagingBackend>) {
         self.backends.insert(backend.platform().to_owned(), backend);
+    }
+
+    /// 媒体注册表（自定义后端登记附件用）。
+    pub fn media_registry(&self) -> Arc<MediaRegistry> {
+        self.media.clone()
+    }
+
+    /// 不透明媒体 id → 上游引用；未知/过期返回 None（HTTP 层落 404）。
+    pub fn media_ref(&self, id: &str) -> Option<MediaRef> {
+        self.media.get(id)
+    }
+
+    /// 下载附件：按引用里的平台路由到对应后端（后端自带凭证与白名单校验）。
+    pub fn download_media(&self, reference: &MediaRef) -> Result<MediaPayload> {
+        self.backend(&reference.platform)?.download_media(reference)
     }
 
     /// 已注册的平台（含能力声明）。
@@ -213,6 +233,7 @@ mod tests {
                     timestamp: 1,
                     text: "hi".into(),
                     kind: MessageKind::Text,
+                    media: None,
                 }],
                 limit,
                 before_id,
@@ -228,6 +249,7 @@ mod tests {
                 timestamp: 2,
                 text: text.into(),
                 kind: MessageKind::Text,
+                media: None,
             })
         }
         fn recall(&self, _conversation_id: &str, _message_id: &str) -> Result<()> {
