@@ -34,7 +34,15 @@ ru41 --config ru41.toml worker --once
 - 不把 prompt 接受回执或 agent_end 当作完成；等待 agent_settled，再验证最终 assistant message 的 stopReason 和内容。
 - 工具按配置白名单开放（生产含 `read,write,edit,bash,browser_execute`）；扩展只显式加载配置写下的文件，不做扩展发现。
 - 浏览器走 Pi 生态的 `pi-chrome-use` 扩展：Pi 原生拿到 `browser_execute` 工具，实际 Chromium 是 Ru41 部署的共享 `ru41-browser` 容器，经 CDP 连接。
-- 会话持久化可选：`session = true` 时通过 `get_state` 取会话 ID，后续按 `resume_session_id` 用 `--session` 续跑；会话底座单独注册为 `pi-session`。
+- 会话持久化可选：`session = true` 时通过 `get_state` 取会话 ID，后续按 `resume_session_id` 用 `--fork` 续跑；会话底座单独注册为 `pi-session`。
+- **前端聊天（GZSpace）走原生会话（2026-12-26）**：`POST /api/v1/tasks` 的
+  `request_key` 形如 `ui:conv:<会话 id>:msg:<n>` 时，serve 自动把 `pi` 切到
+  `pi-session`，worker 用它做会话键 ⇒ 同一会话的多轮消息由 Pi 原生续接；
+  其它后端/后台任务不受影响。
+- **技能交还 Pi 原生发现（2026-12-26）**：技能包仍 materialize 到运行目录的
+  `.agents/skills/`，但**不再**由 Ru41 拼一份技能索引塞进 prompt——Pi 自己会
+  发现并生成索引（之前那份索引占了 prompt 90% 以上，把用户请求挤到末尾）。
+  只有无工具的纯文本任务才 `--no-skills` + 内联全文（它读不到文件）。
 - 交互（2026-11-08 起）：pi 原生 `extension_ui_request` 的 `select`/`confirm`/`input`/`editor` 经宿主交互通道转发（QQ 卡片 + `/答复`），confirm 超时=拒绝，其余按 pi 协议的取消语义继续，运行不中断。
 - 插话（2026-11-08 起）：会话繁忙时用户续发的消息经合并排水（12s 窗口）写入 `steer`
   记录，运行循环每 2s 泵入 pi 进程（`steer` 命令），不再打断重跑；
