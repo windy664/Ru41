@@ -1,5 +1,5 @@
 [Unit]
-Description=学习平台(在线好课 gzus.aihaoke.net)课程视频挂机(单轮跑完即退)
+Description=知途好课(aihaoke)课程视频挂机(纯 Rust, 单轮跑完即退)
 After=docker.service
 
 [Service]
@@ -26,7 +26,7 @@ ExecStart=/bin/bash -c 'set -euo pipefail; \
     -v %h/Projects/zhihuishu-sidecar/data:/app/data \
     -v %h/Projects/zhihuishu-sidecar/scripts:/scripts:ro \
     zhihuishu-sidecar:local \
-    python -u /scripts/ru41_run.py /scripts/brush_ahk.py --speed 1.5 --max-videos 3'
+    /scripts/ru41-ahk-brush --speed 1.5 --max-videos 3'
 TimeoutStartSec=14400
 RemainAfterExit=no
 # 失败要有人知道: CAS 的 TGT 有有效期, 过期后浏览器不被 CAS 认 → 登录失败 →
