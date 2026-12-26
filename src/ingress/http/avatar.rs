@@ -162,6 +162,8 @@ pub(super) async fn proxy(
     if bytes.len() > MAX_BYTES {
         return error(StatusCode::BAD_GATEWAY, "头像过大");
     }
+    // 上游 Content-Type 可能与真实字节不符（见过 .jpg 给 PNG）：按魔数归一化。
+    let content_type = crate::app::media::normalize_mime(&content_type, &bytes, None);
     state
         .avatar_cache
         .put(key, content_type.clone(), bytes.clone())

@@ -16,7 +16,12 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use super::calendar::ChaoxingCalendarClient;
 use crate::ports::messaging::{
@@ -67,7 +72,14 @@ struct ImToken {
 #[derive(Clone)]
 pub struct ChaoxingGroupClient {
     session: ChaoxingCalendarClient,
+    /// 合并后的群列表短缓存（成员集匹配要多打几次上游）。
+    groups_cache: GroupsCache,
 }
+
+/// 群列表缓存 TTL：建群/改名/解散会主动失效。
+const GROUPS_TTL: Duration = Duration::from_secs(60);
+
+type GroupsCache = Arc<Mutex<Option<(Instant, Vec<ChatGroup>)>>>;
 
 impl ChaoxingGroupClient {
     pub fn new(
@@ -77,6 +89,7 @@ impl ChaoxingGroupClient {
     ) -> Self {
         Self {
             session: ChaoxingCalendarClient::new(phone, password, cookie_path),
+            groups_cache: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -123,7 +136,42 @@ impl ChaoxingGroupClient {
     }
 
     /// 已加入的群（课程班级群 + 自建群）。
+    ///
+    /// 名字/头像以 Easemob 为准：通讯录 `groupname` 对未命名群给的是
+    /// 「成员姓名拼接」，`pic` 是成员头像拼接；真实群名在 Easemob `name` 或
+    /// `description.courseInfo.coursename`，真实群头像在 `courseInfo.imageUrl`。
+    /// 通讯录 32 位 id 与 Easemob 数字 id 没有公开换算关系：先按群名/课程名
+    /// 配对，配不上的用**成员 uid 集合**相等配对（两边成员接口都实测可用）。
     pub fn list_groups(&self) -> Result<Vec<ChatGroup>> {
+        {
+            let guard = self
+                .groups_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((at, groups)) = guard.as_ref()
+                && at.elapsed() < GROUPS_TTL
+            {
+                return Ok(groups.clone());
+            }
+        }
+        let groups = self.fetch_groups()?;
+        let mut guard = self
+            .groups_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some((Instant::now(), groups.clone()));
+        Ok(groups)
+    }
+
+    fn invalidate_groups(&self) {
+        let mut guard = self
+            .groups_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = None;
+    }
+
+    fn fetch_groups(&self) -> Result<Vec<ChatGroup>> {
         self.session.ensure_login()?;
         let value: Value = self
             .http()
@@ -142,55 +190,77 @@ impl ChaoxingGroupClient {
                 .and_then(Value::as_str)
                 .unwrap_or("未知原因")
         );
-        let mut out = Vec::new();
+        let mut contacts = Vec::new();
         if let Some(list) = value.pointer("/msg/list").and_then(Value::as_array) {
             for item in list {
                 let Some(id) = json_str(item.get("groupid")) else {
                     continue;
                 };
-                let name = item
-                    .get("groupname")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
-                let avatar = item
-                    .get("pic")
-                    .and_then(Value::as_str)
-                    .and_then(|s| s.split(';').next())
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-                let disabled = item
-                    .get("disabled")
-                    .map(|v| match v {
-                        Value::Bool(b) => *b,
-                        Value::String(s) => s == "true",
-                        _ => false,
-                    })
-                    .unwrap_or(false);
-                out.push(ChatGroup {
+                contacts.push(ContactRaw {
                     id,
-                    em_group_id: None,
-                    name,
-                    avatar,
-                    disabled,
+                    name: item
+                        .get("groupname")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                    avatar: item
+                        .get("pic")
+                        .and_then(Value::as_str)
+                        .and_then(|s| s.split(';').next())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
+                    disabled: item
+                        .get("disabled")
+                        .map(|v| match v {
+                            Value::Bool(b) => *b,
+                            Value::String(s) => s == "true",
+                            _ => false,
+                        })
+                        .unwrap_or(false),
                 });
             }
         }
-        // 补 Easemob 数字群 id（历史/解散/成员管理用），按群名映射。
-        if let Ok(token) = self.im_token()
-            && let Ok(em_groups) = self.em_groups(&token)
-        {
-            let by_name: std::collections::BTreeMap<String, String> =
-                em_groups.into_iter().collect();
-            for group in &mut out {
-                group.em_group_id = by_name.get(&group.name).cloned();
+        let token = self.im_token()?;
+        let ems = self.em_group_details(&token)?;
+        // 名字/课程名能配对的不用拉成员；剩下的才比成员集。
+        let em_names: Vec<&str> = ems
+            .iter()
+            .flat_map(|e| [e.name.as_str(), e.course_name.as_str()])
+            .filter(|s| !s.is_empty())
+            .collect();
+        let contact_names: Vec<&str> = contacts
+            .iter()
+            .map(|c| c.name.as_str())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let mut contact_uids: HashMap<String, Vec<String>> = HashMap::new();
+        for contact in &contacts {
+            if contact.name.is_empty() || em_names.contains(&contact.name.as_str()) {
+                continue;
+            }
+            if let Ok(members) = self.list_members(&contact.id) {
+                contact_uids.insert(
+                    contact.id.clone(),
+                    members.into_iter().map(|m| m.uid).collect(),
+                );
             }
         }
-        Ok(out)
+        let mut em_uids: HashMap<String, Vec<String>> = HashMap::new();
+        for em in &ems {
+            if (!em.name.is_empty() && contact_names.contains(&em.name.as_str()))
+                || (!em.course_name.is_empty() && contact_names.contains(&em.course_name.as_str()))
+            {
+                continue;
+            }
+            if let Ok(users) = self.em_group_users(&token, &em.id) {
+                em_uids.insert(em.id.clone(), users);
+            }
+        }
+        Ok(merge_groups(contacts, ems, &contact_uids, &em_uids))
     }
 
-    /// Easemob 已加入群：`(name, em group id)`，用于补 `em_group_id`。
-    fn em_groups(&self, token: &ImToken) -> Result<Vec<(String, String)>> {
+    /// Easemob 已加入群（含课程名/群头像）；`name` 可能为空（未命名群）。
+    fn em_group_details(&self, token: &ImToken) -> Result<Vec<EmRaw>> {
         let value: Value = self
             .http()
             .get(format!(
@@ -209,28 +279,64 @@ impl ChaoxingGroupClient {
                 let Some(id) = json_str(item.get("id")) else {
                     continue;
                 };
-                let name = item
-                    .get("name")
+                let course = item
+                    .get("description")
                     .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .map(str::to_owned)
-                    .or_else(|| {
-                        item.get("description")
-                            .and_then(Value::as_str)
-                            .and_then(|text| serde_json::from_str::<Value>(text).ok())
-                            .and_then(|desc| {
-                                desc.pointer("/courseInfo/coursename")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_owned)
-                            })
-                    })
-                    .unwrap_or_default();
-                if !name.is_empty() {
-                    out.push((name, id));
-                }
+                    .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                    .and_then(|desc| desc.pointer("/courseInfo").cloned())
+                    .unwrap_or(Value::Null);
+                out.push(EmRaw {
+                    id,
+                    name: item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                    course_name: course
+                        .get("coursename")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                    image_url: course
+                        .get("imageUrl")
+                        .and_then(Value::as_str)
+                        .filter(|s| s.starts_with("http"))
+                        .map(str::to_owned),
+                    owner: json_str(item.get("owner")).unwrap_or_default(),
+                    disabled: item
+                        .get("disabled")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                });
             }
         }
         Ok(out)
+    }
+
+    /// Easemob REST 群成员 uid（`data[].member`），用于成员集配对。
+    fn em_group_users(&self, token: &ImToken, em_group_id: &str) -> Result<Vec<String>> {
+        let value: Value = self
+            .http()
+            .get(format!("{EASEMOB}/chatgroups/{em_group_id}/users"))
+            .header("Authorization", format!("Bearer {}", token.hx_token))
+            .header("User-Agent", "Easemob-SDK(Android) 4.9.0.1")
+            .send()
+            .context("学习通 Easemob 群成员请求失败")?
+            .json()
+            .context("学习通 Easemob 群成员响应不是 JSON")?;
+        Ok(value
+            .pointer("/data")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|item| {
+                        item.get("member")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
     }
 
     /// 群成员；必须传 Chaoxing 32 位群 id（不是 Easemob 数字 id）。
@@ -288,6 +394,7 @@ impl ChaoxingGroupClient {
 
     /// 新建群聊（只传群名；成员邀请走 App/WebIM，暂不开放 HTTP）。
     pub fn create_group(&self, name: &str) -> Result<CreatedGroup> {
+        self.invalidate_groups();
         let name = name.trim();
         ensure!(!name.is_empty(), "群名不能为空");
         ensure!(name.chars().count() <= 100, "群名过长");
@@ -340,6 +447,7 @@ impl ChaoxingGroupClient {
 
     /// 改群名；`em_group_id` 是建群返回的 Easemob 数字 id。
     pub fn rename_group(&self, em_group_id: &str, name: &str) -> Result<()> {
+        self.invalidate_groups();
         let name = name.trim();
         ensure!(!name.is_empty(), "群名不能为空");
         ensure!(!em_group_id.trim().is_empty(), "群 id 不能为空");
@@ -464,6 +572,7 @@ impl ChaoxingGroupClient {
 
     /// 解散群（群主）。`em_group_id` 用 Easemob 数字 id；只应对自建群调用。
     pub fn dissolve_group(&self, em_group_id: &str) -> Result<()> {
+        self.invalidate_groups();
         ensure!(!em_group_id.trim().is_empty(), "群 id 不能为空");
         self.session.ensure_login()?;
         let token = self.im_token()?;
@@ -662,6 +771,142 @@ impl ChaoxingGroupClient {
         let token = self.im_token()?;
         Ok((token.puid, token.hx_token))
     }
+}
+
+/// 通讯录群原始字段（`groupname` 可能是成员姓名拼接，`pic` 是成员头像拼接）。
+struct ContactRaw {
+    id: String,
+    name: String,
+    avatar: Option<String>,
+    disabled: bool,
+}
+
+/// Easemob 群原始字段（真实群名/课程名/群头像在这里）。
+struct EmRaw {
+    id: String,
+    name: String,
+    course_name: String,
+    image_url: Option<String>,
+    /// 群主 uid：通讯录成员表含群主，Easemob users 表不含，配对时要容忍。
+    owner: String,
+    disabled: bool,
+}
+
+/// 通讯录 ↔ Easemob 配对：先群名/课程名，再成员 uid 集合相等。
+/// 名字优先 Easemob `name` → 课程名 → 通讯录名；头像优先课程图 → 通讯录首图。
+fn merge_groups(
+    contacts: Vec<ContactRaw>,
+    ems: Vec<EmRaw>,
+    contact_uids: &HashMap<String, Vec<String>>,
+    em_uids: &HashMap<String, Vec<String>>,
+) -> Vec<ChatGroup> {
+    let mut em_used = vec![false; ems.len()];
+    let mut links: Vec<Option<usize>> = vec![None; contacts.len()];
+    for (ci, contact) in contacts.iter().enumerate() {
+        if contact.name.trim().is_empty() {
+            continue;
+        }
+        for (ei, em) in ems.iter().enumerate() {
+            if em_used[ei] {
+                continue;
+            }
+            if (!em.name.is_empty() && em.name == contact.name)
+                || (!em.course_name.is_empty() && em.course_name == contact.name)
+            {
+                em_used[ei] = true;
+                links[ci] = Some(ei);
+                break;
+            }
+        }
+    }
+    let sorted = |uids: &[String]| {
+        let mut v = uids.to_vec();
+        v.sort();
+        v.dedup();
+        v
+    };
+    for (ci, contact) in contacts.iter().enumerate() {
+        if links[ci].is_some() {
+            continue;
+        }
+        let Some(cuids) = contact_uids.get(&contact.id) else {
+            continue;
+        };
+        let cset = sorted(cuids);
+        if cset.is_empty() {
+            continue;
+        }
+        for (ei, em) in ems.iter().enumerate() {
+            if em_used[ei] {
+                continue;
+            }
+            let Some(euids) = em_uids.get(&em.id) else {
+                continue;
+            };
+            let eset = sorted(euids);
+            // 群主可能只出现在一边：两种补群主后的集合也认。
+            let with_owner = |set: &[String]| {
+                let mut v = set.to_vec();
+                if !em.owner.is_empty() {
+                    v.push(em.owner.clone());
+                    v.sort();
+                    v.dedup();
+                }
+                v
+            };
+            if eset == cset || with_owner(&eset) == cset || eset == with_owner(&cset) {
+                em_used[ei] = true;
+                links[ci] = Some(ei);
+                break;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (ci, contact) in contacts.iter().enumerate() {
+        let em = links[ci].map(|ei| &ems[ei]);
+        let name = em
+            .map(|e| {
+                if !e.name.is_empty() {
+                    e.name.clone()
+                } else if !e.course_name.is_empty() {
+                    e.course_name.clone()
+                } else {
+                    contact.name.clone()
+                }
+            })
+            .unwrap_or_else(|| contact.name.clone());
+        out.push(ChatGroup {
+            id: contact.id.clone(),
+            em_group_id: em.map(|e| e.id.clone()),
+            name,
+            avatar: em
+                .and_then(|e| e.image_url.clone())
+                .or_else(|| contact.avatar.clone()),
+            disabled: contact.disabled || em.map(|e| e.disabled).unwrap_or(false),
+        });
+    }
+    // 通讯录里没有的 Easemob 群也保留（历史/收发仍可用，成员接口缺 32 位 id）。
+    for (ei, em) in ems.iter().enumerate() {
+        if em_used[ei] {
+            continue;
+        }
+        let name = if !em.name.is_empty() {
+            em.name.clone()
+        } else {
+            em.course_name.clone()
+        };
+        if name.is_empty() {
+            continue;
+        }
+        out.push(ChatGroup {
+            id: em.id.clone(),
+            em_group_id: Some(em.id.clone()),
+            name,
+            avatar: em.image_url.clone(),
+            disabled: em.disabled,
+        });
+    }
+    out
 }
 
 fn json_str(value: Option<&Value>) -> Option<String> {
@@ -1114,6 +1359,105 @@ mod tests {
         assert_eq!(attachment.secret.as_deref(), Some("SECRET123"));
         assert_eq!(attachment.name.as_deref(), Some("img_o_abc"));
         assert_eq!(attachment.size, Some(25788));
+    }
+
+    fn contact(id: &str, name: &str) -> ContactRaw {
+        ContactRaw {
+            id: id.into(),
+            name: name.into(),
+            avatar: Some("https://photo.chaoxing.com/p/1_120".into()),
+            disabled: false,
+        }
+    }
+
+    fn em(id: &str, name: &str, course: &str) -> EmRaw {
+        EmRaw {
+            id: id.into(),
+            name: name.into(),
+            course_name: course.into(),
+            image_url: Some("https://p.ananas.chaoxing.com/star3/origin/x.jpg".into()),
+            owner: String::new(),
+            disabled: false,
+        }
+    }
+
+    #[test]
+    fn merge_prefers_easemob_name_and_course_avatar() {
+        let groups = merge_groups(
+            vec![contact("AA", "大学英语20261011")],
+            vec![em(
+                "327294933598210",
+                "大学英语20261011",
+                "大学英语20261011",
+            )],
+            &HashMap::new(),
+            &HashMap::new(),
+        );
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].id, "AA");
+        assert_eq!(groups[0].em_group_id.as_deref(), Some("327294933598210"));
+        assert_eq!(groups[0].name, "大学英语20261011");
+        assert_eq!(
+            groups[0].avatar.as_deref(),
+            Some("https://p.ananas.chaoxing.com/star3/origin/x.jpg")
+        );
+    }
+
+    #[test]
+    fn merge_unnamed_class_group_by_member_set_and_course_name() {
+        // 通讯录给成员姓名拼接 + 成员头像；Easemob name 空、课程名才是真群名。
+        let mut contact_uids = HashMap::new();
+        contact_uids.insert("BB".to_owned(), vec!["u1".into(), "u2".into()]);
+        let mut em_uids = HashMap::new();
+        em_uids.insert("327778309308417".to_owned(), vec!["u2".into(), "u1".into()]);
+        let groups = merge_groups(
+            vec![contact("BB", "蔡承峰、李俊宏")],
+            vec![em("327778309308417", "", "大学英语新视野")],
+            &contact_uids,
+            &em_uids,
+        );
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].name, "大学英语新视野");
+        assert_eq!(groups[0].em_group_id.as_deref(), Some("327778309308417"));
+        assert_eq!(groups[0].id, "BB");
+    }
+
+    #[test]
+    fn merge_tolerates_owner_only_in_contacts_members() {
+        let mut contact_uids = HashMap::new();
+        contact_uids.insert("BB".to_owned(), vec!["u1".into(), "owner1".into()]);
+        let mut em_uids = HashMap::new();
+        em_uids.insert("999".to_owned(), vec!["u1".into()]);
+        let mut e = em("999", "", "课程群");
+        e.owner = "owner1".into();
+        let groups = merge_groups(
+            vec![contact("BB", "成员甲、成员乙")],
+            vec![e],
+            &contact_uids,
+            &em_uids,
+        );
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].name, "课程群");
+        assert_eq!(groups[0].em_group_id.as_deref(), Some("999"));
+    }
+
+    #[test]
+    fn merge_member_set_mismatch_keeps_contacts_name() {
+        let mut contact_uids = HashMap::new();
+        contact_uids.insert("BB".to_owned(), vec!["u1".into()]);
+        let mut em_uids = HashMap::new();
+        em_uids.insert("999".to_owned(), vec!["u9".into()]);
+        let groups = merge_groups(
+            vec![contact("BB", "自建群")],
+            vec![em("999", "别的群", "")],
+            &contact_uids,
+            &em_uids,
+        );
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].name, "自建群");
+        assert!(groups[0].em_group_id.is_none());
+        assert_eq!(groups[1].id, "999");
+        assert_eq!(groups[1].em_group_id.as_deref(), Some("999"));
     }
 
     #[test]
