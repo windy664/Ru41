@@ -1,6 +1,6 @@
 """容器内自测: /status 暴露的 brush_log 时间戳是北京时间.
 
-背景(2026-11-27 实测): brush_courses 用 time.strftime 写 brush_log.generated_at,
+背景(2026-11-27 实测): 旧 Python brush 用 time.strftime 写 brush_log.generated_at,
 那是**容器本地时间(UTC)**. serve.py 原样透出, 于是 /status 里
 「上一轮: 2026-11-26 12:49:00」实际是 20:49 跑完的那轮——差 8 小时.
 边界上统一转成北京时间.

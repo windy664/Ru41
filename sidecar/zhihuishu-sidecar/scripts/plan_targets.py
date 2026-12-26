@@ -60,7 +60,7 @@ SECTION_RE = re.compile(r"^\s*\[(?P<name>[^\]]+)\]\s*$")
 #
 #   polymas(南京大学 AI教学中心, 5 门课在那边): 点资源会**跳页**、播放器在
 #   **iframe** 里, 而上游要求「视频与目录同页」(page.wait_for_selector("video")),
-#   结构上刷不了 → 走我们自研的挂机脚本(sidecar/scripts/brush_polymas.py)。
+#   结构上刷不了 → 走自研引擎（2026-12-27 起由 Rust ru41-zhs-brush 执行）。
 #
 ENGINE_AUTOVISOR = "autovisor"
 ENGINE_POLYMAS = "polymas"
@@ -76,8 +76,8 @@ def classify_engine(course: dict[str, Any]) -> str | None:
     """这门课该由哪个刷课引擎刷; None = 现在谁都刷不了(别放进清单).
 
     - catalog 有值 → 上游 Autovisor 认得这门课(采集器实测命中了目录选择器)
-    - polymas 域名 → 自研挂机脚本(brush_polymas.py)
-    - ai-smart 域名 → 自研挂机脚本(brush_aismart.py)
+    - polymas 域名 → Rust 刷课（hike 协议）
+    - ai-smart 域名 → Rust 刷课（AI 协议）
     """
     url = (course.get("course_home_url") or "").strip()
     host = ""

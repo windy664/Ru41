@@ -8,7 +8,8 @@
 - 上游：https://github.com/CXRunfree/Autovisor （pinned `5c71562`，2026-10-18）
 - **刷课（2026-12-27）**：`serve.py /brush` 调用 `scripts/ru41-zhs-brush`
   （纯 Rust 协议，无 Playwright/浏览器）；`targets.json` 仍由 `plan_targets.py` 生成。
-  `brush_courses.py` / `brush_*.py` 保留为历史参考，不再是生产入口。
+  Python 的 `brush_courses.py` / `brush_polymas.py` / `brush_aismart*.py` 已于
+  2026-12-27 删除（git 历史可找回）；只有 `brush_ahk.py`（在线好课）仍保留。
 - 浏览器：**2026-12-26 起不再由 sidecar 自己 launch**。sidecar 的 Playwright 通过
   `RU41_BROWSER_CDP_URL=ws://ru41-browser:3000/chromium?headed=1` 连接 Ru41 的
   Rust `ru41-browserd` headed 实例；容器内没有 chromium/Xvfb 进程。入口统一走

@@ -162,7 +162,8 @@ WebView 路线用于客户端登录/播放（`wry` 跨平台，Windows 可直读
 - **已接入 serve**：`serve.py /brush` 现在是 `ru41-zhs-brush brush-targets`，
   由 Rust 写 `brush_log.json`；`POST /brush` 实测返回 200、
   `outcome=nothing_to_do`（targets 为空），插件 `ru41 course-brush brush` 也走通。
-  `zhihuishu-brush.service` 的 ExecStart 已改成 Rust CLI（Python brush 不再是入口）。
+  `zhihuishu-brush.service` 的 ExecStart 已改成 Rust CLI；
+  `brush_courses/brush_polymas/brush_aismart*` 已删除（git 历史保留）。
 - `/status` 仍由 serve.py 计算（读 Rust 写的 brush_log），`/targets/refresh` 仍跑
   Python `plan_targets.py`；下一阶段再把这两块也 Rust 化。
 

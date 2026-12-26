@@ -49,7 +49,7 @@ STATE_PATH = DATA_DIR / "serve_state.json"
 
 # 判定「今天该不该刷」统一在 sidecar 侧做, ru41 那边不自己算日期 ——
 # 容器时区是 UTC, 宿主/ru41 是 CST, 两边各算各的必然错开一天。
-# brush_courses 写 brush_log.generated_at 用的是容器本地时间(UTC),
+# 旧 Python brush_courses 写 brush_log.generated_at 用的是容器本地时间(UTC),
 # 这里解析成 UTC 再换算到 CST 比较。
 try:
     from zoneinfo import ZoneInfo
@@ -127,7 +127,7 @@ def parse_generated_at(raw: str | None) -> datetime | None:
 def cst_stamp(raw: str | None) -> str | None:
     """容器本地(UTC)时间串 → 本地时间(CST)串，给 /status 暴露用。
 
-    brush_log.generated_at 由 brush_courses 用 time.strftime 写(容器本地=UTC),
+    brush_log.generated_at 由 旧 Python brush_courses 用 time.strftime 写(容器本地=UTC),
     原样透出去会被读成北京时间, 差 8 小时(2026-11-27 实测: 实际 20:49 跑完的
     那轮, /status 显示成 12:49)。
 
@@ -275,7 +275,7 @@ def run_brush(total_minutes: int, max_courses: int) -> dict:
     started = time.time()
     try:
         # 2026-12-27: 刷课已换成 Rust（crates/ru41-zhs-brush），不再 import
-        # Python brush_courses / Playwright。serve.py 只负责调度与状态。
+        # Python brush / Playwright（相关脚本已于 2026-12-27 删除）。serve.py 只负责调度与状态。
         bin_path = os.environ.get("RU41_ZHS_BRUSH_BIN", "/scripts/ru41-zhs-brush")
         per_course = int(os.environ.get("SIDECAR_PER_COURSE_MINUTES", "30"))
         cmd = [

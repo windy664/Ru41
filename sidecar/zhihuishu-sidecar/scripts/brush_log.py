@@ -1,7 +1,7 @@
 """刷课轮次日志: brush_log.json 的读写与「这一轮干了什么」的结论(纯 stdlib).
 
 为什么单独成文件(2026-11-30):
-brush_courses.py 顶层 import playwright + /app/modules, 在宿主上根本 import 不了
+旧 Python brush 脚本顶层 import playwright + /app/modules, 在宿主上根本 import 不了（2026-12-27 已删除）
 ⇒ 里面的纯逻辑就只能靠「上生产机手动跑」验证。于是出了「没课可刷就直接 return、
 **不写日志**」这个 bug:
 
