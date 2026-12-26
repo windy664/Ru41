@@ -24,6 +24,11 @@ ru41-zhs-brush --cookies /path/to/cookies.json brush hike   --id <courseId>
 ru41-zhs-brush --cookies /path/to/cookies.json brush ai     --id <courseId> --class-id <classId>
 
 # 常用参数：--speed 1.5 --limit-min 60 --end-thre 0.91
+
+# sidecar /brush 使用：批量执行 targets.json 并写 brush_log.json
+ru41-zhs-brush --cookies /app/data/cookies.json brush-targets \
+  --targets /app/data/targets.json --log /app/data/brush_log.json \
+  --total-minutes 120 --max-courses 3 --limit-min 30
 ```
 
 进度事件以 JSON Lines 打到 stdout（`kind=video_start/video_progress/video_done/...`），

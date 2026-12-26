@@ -1,11 +1,11 @@
 """sidecar 服务模式: 给 ru41 调用的 HTTP 接口。
 
-为什么要有这一层(2026-11-24):
-    刷课要在**有浏览器的环境**里跑 —— 平台的完成上报是浏览器里的前端 JS 做的,
-    请求体还是加密的(secretStr), 所以只能真开浏览器点。
-    sidecar 镜像里有 Playwright + Xvfb; ru41 的容器两样都没有, 也没挂 docker.sock。
-    所以: sidecar 常驻一个 HTTP 服务, ru41 插件通过内网调它触发刷课。
-    分工还是老样子 —— **ru41 负责「什么时候刷 / 汇报 / 通知」, sidecar 负责「真的刷」**。
+为什么要有这一层(2026-11-24, 2026-12-27 更新):
+    2026-12-27 起刷课由纯 Rust 的 scripts/ru41-zhs-brush 执行（协议直连，
+    不再开浏览器/Playwright）。本文件只保留 HTTP 调度与状态：
+    ru41 插件通过内网调它触发刷课，serve.py 再调 Rust CLI 并读写 brush_log/targets。
+    分工 —— **ru41 负责「什么时候刷 / 汇报 / 通知」, 本服务负责「调度 + 状态」,
+    Rust CLI 负责「真的刷」**。
 
 端点:
     GET  /health           -> {"ok": true, "busy": bool}
@@ -274,16 +274,32 @@ def run_brush(total_minutes: int, max_courses: int) -> dict:
         return {"ok": False, "error": "上一轮还没跑完"}
     started = time.time()
     try:
-        import brush_courses  # 延迟 import: 里面会拉起 playwright 等重依赖
-
-        argv = ["--total-minutes", str(total_minutes)]
-        if max_courses:
-            argv += ["--max-courses", str(max_courses)]
-        log(f"开始刷课: {argv}")
-        code = asyncio.run(brush_courses.main_async(argv))
+        # 2026-12-27: 刷课已换成 Rust（crates/ru41-zhs-brush），不再 import
+        # Python brush_courses / Playwright。serve.py 只负责调度与状态。
+        bin_path = os.environ.get("RU41_ZHS_BRUSH_BIN", "/scripts/ru41-zhs-brush")
+        per_course = int(os.environ.get("SIDECAR_PER_COURSE_MINUTES", "30"))
+        cmd = [
+            bin_path,
+            "--cookies", str(DATA_DIR / "cookies.json"),
+            "brush-targets",
+            "--targets", str(TARGETS_PATH),
+            "--log", str(BRUSH_LOG_PATH),
+            "--total-minutes", str(total_minutes),
+            "--max-courses", str(max_courses or 0),
+            "--limit-min", str(per_course),
+        ]
+        log(f"开始刷课(Rust): {cmd}")
+        timeout = max(900, total_minutes * 60 + 900)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd="/app")
         elapsed = int(time.time() - started)
-        log(f"刷课结束, 退出码 {code}, 用时 {elapsed} 秒")
-        return {"ok": code == 0, "exit_code": code, "elapsed_secs": elapsed}
+        tail = ((result.stdout or "") + (result.stderr or ""))[-1200:]
+        log(f"刷课结束, 退出码 {result.returncode}, 用时 {elapsed} 秒; {tail}")
+        return {
+            "ok": result.returncode == 0,
+            "exit_code": result.returncode,
+            "elapsed_secs": elapsed,
+            **({} if result.returncode == 0 else {"error": tail[:300]}),
+        }
     except Exception as exc:  # noqa: BLE001
         log(f"刷课异常: {exc}")
         return {"ok": False, "error": str(exc)[:300]}

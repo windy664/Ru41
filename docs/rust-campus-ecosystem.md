@@ -159,9 +159,12 @@ WebView 路线用于客户端登录/播放（`wry` 跨平台，Windows 可直读
 - 已实测（生产 cookies）：列出 hike 3 门、AI 2 门课程；`brush hike --id 11527976`
   成功加载课程并走完目录（该课无未完成视频，未产生写操作）。
 - 11 个协议/加密单测通过（AES、ev 编码、hms、WatchPoint、session 等）。
-
-下一步：把 `serve.py` 的 `/status /brush` 与 Ru41 的 `course-brush`/`zhihuishu` 调度
-接到这个 crate，替代 Python `brush_*`；登录仍由现有 CAS/扫码负责。
+- **已接入 serve**：`serve.py /brush` 现在是 `ru41-zhs-brush brush-targets`，
+  由 Rust 写 `brush_log.json`；`POST /brush` 实测返回 200、
+  `outcome=nothing_to_do`（targets 为空），插件 `ru41 course-brush brush` 也走通。
+  `zhihuishu-brush.service` 的 ExecStart 已改成 Rust CLI（Python brush 不再是入口）。
+- `/status` 仍由 serve.py 计算（读 Rust 写的 brush_log），`/targets/refresh` 仍跑
+  Python `plan_targets.py`；下一阶段再把这两块也 Rust 化。
 
 ## 6. 参考链接
 

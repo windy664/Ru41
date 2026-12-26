@@ -1,5 +1,5 @@
 [Unit]
-Description=zhihuishu 视频挂机(多平台自研脚本, 单轮跑完即退)
+Description=zhihuishu 视频挂机(纯 Rust 协议实现, 单轮跑完即退)
 After=docker.service
 
 [Service]
@@ -12,21 +12,19 @@ Type=oneshot
 #   08-17  课堂签到值守      —— 白天轮转巡课
 # 同时跑会互相踩 cookies(挂机中途续期, 采集读到半张表)。
 #
-# 跑的是 scripts/brush_courses.py: 按课程 URL 分发到对应平台的自研挂机
-#   polymas → brush_polymas.py   (我的学习 → 学习资源 → 逐个 mp4, 播放器在 iframe)
-#   aismart → brush_aismart.py   (课程视频 → 章节 → 逐个视频, 播放器在同页)
-# 上游 Autovisor 认不了这两个平台的页面结构, 且它「一门失败就 break 整轮」,
-# 所以这两条线自己实现(见 docs/zhihuishu-watch.md)。
+# 2026-12-27: 改为 /scripts/ru41-zhs-brush（纯 Rust 协议，不再开浏览器/Playwright）。
+# 目标清单仍由 plan_targets.py 生成（data/targets.json）；本单元只执行 Rust 刷课。
 WorkingDirectory=%h/Projects/zhihuishu-sidecar
 ExecStart=/usr/bin/docker run --rm \
   --network ru41-net \
-  -e RU41_BROWSER_CDP_URL=ws://ru41-browser:3000/chromium?headed=1 \
   -v %h/Projects/zhihuishu-sidecar/config.ini:/app/config.ini:ro \
   -v %h/Projects/zhihuishu-sidecar/data:/app/data \
   -v %h/Projects/zhihuishu-sidecar/logs:/app/logs \
   -v %h/Projects/zhihuishu-sidecar/scripts:/scripts:ro \
   zhihuishu-sidecar:local \
-  python -u /scripts/ru41_run.py /scripts/brush_courses.py --total-minutes 120
+  /scripts/ru41-zhs-brush --cookies /app/data/cookies.json brush-targets \
+    --targets /app/data/targets.json --log /app/data/brush_log.json \
+    --total-minutes 120 --max-courses 3 --limit-min 30
 # 每门课的时长由 config.ini 的 limitMaxTime 兜底(现为 90min/课), 但**整轮**
 # 由 --total-minutes 兜住(120 分钟): 否则「每门 90 分钟 × 5 门」会超过
 # TimeoutStartSec 被 systemd 杀在半路 —— 进度只涨一半, 下一轮又从头来。
