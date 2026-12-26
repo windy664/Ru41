@@ -2,259 +2,222 @@
 type: research-decision
 status: draft
 updated: 2026-12-26
-tags: [Ru41, client, cross-platform, windows, ios, android, architecture]
+tags: [Ru41, client, cross-platform, serverless, windows, ios, android, architecture]
 ---
 
-# Ru41 跨平台客户端：可行性研究与架构建议
+# 去服务器化的跨平台校园助手：技术路线
 
-> 目标：把目前「一台服务器 + 34 个容器」的 Ru41，做成能发给普通用户安装的
-> Windows / macOS / Linux / iOS / Android 客户端，且不再依赖 Docker。
+> 目标：**运行时不需要任何自建服务器 / 容器**。用户装一个 App，数据、调度、
+> 抓取、提醒都在本机完成；可选调用用户自己配置的 LLM / ASR API（BYOK）。
+> 平台：Windows / macOS / Linux / iOS / Android。
 >
-> 本文只做研究与方案，不代表已实施；所有「现状」都有仓库或生产实测依据。
+> 本文只谈技术可行性、改造项与工作量；不含产品取舍判断。
 
-## 1. 结论（先看这里）
+## 1. 运行时形态
 
-1. **容器数量不是架构需要，只是部署形态。** 34 个容器跑的是同一个 `ru41`
-   二进制的不同子命令（`serve` / `worker` / `schedule run <job>` / `<模块> run`）。
-   客户端要做的第一件事是把这些子命令**合并进一个进程**（`ru41 app`）。
-2. **一个代码库、两种构建档位**：
-   - `ru41-server`：现有形态（容器、热更插件、渠道网关、抓取、agent），继续留在服务器；
-   - `ru41-client`：单进程本地引擎 + 按需功能子集（静态编插件），桌面全功能，移动端瘦客户端。
-3. **桌面（Win/mac/Linux）可以做到「本地全功能」**：单进程引擎 + UI，
-   agent 底座、浏览器、抓取全部本地或按需；不需要 Docker。
-4. **移动端（iOS/Android）做不了「全天候本地引擎」**，这是 OS 限制而不是 Rust 限制：
-   后台执行被系统掐断、禁止 dlopen 外部代码、没有 Node/Chromium/外部 CLI。
-   移动端定位为**远程客户端 + 可选离线薄核心**（`ru41-ffi` 已经在做这件事）。
-5. **UI 建议 Flutter 一套五端**：仓库里的 FFI 契约（C ABI + JSON）本来就是按
-   Flutter 前端团队的需求写的（`docs/ffi-api.md`），复用面最大。Tauri 2 可作为
-   备选（复用 Web 前端），但移动端 WebView/后台行为差异更大。
-6. **最大工程风险不是 UI，而是 agent 与附属工具**：pi/codex 是 Node CLI，
-   ffmpeg/yt-dlp/pandoc/git 是外部二进制，chromium 是桌面重依赖。客户端要么
-   自建 Rust agent 底座，要么把这些能力留在服务器/云端。
+```
+Flutter UI（五端同一套）
+        │ 同进程 FFI（C ABI + JSON，现成 crates/ru41-ffi）
+┌───────▼──────────────────────────────────────────────┐
+│ ru41-client（Rust 静态库，编进 App）                   │
+│  domain / ports / app / adapters / runtime             │
+│  SQLite（bundled, WAL） + 调度器 + 抓取 + 通知          │
+│  静态编入的插件（rlib，不 dlopen）                       │
+└───────┬───────────────┬───────────────┬───────────────┘
+        │               │               │
+   OS 凭据库        平台能力（FFI/通道）   可选出网
+   Keychain/DPAPI   通知/后台/WebView     学校接口 / LLM / ASR
+```
 
-## 2. 现状盘点（可复用资产与真实阻塞点）
+- **没有 daemon、没有本地 HTTP 常驻、没有 Docker、没有 Node**。
+- 需要后台时用平台机制（见 §5.5），桌面端可托盘常驻。
+- 唯一「服务端」是学校自己的系统与用户自选的 LLM/ASR API；我们不运行任何后端。
 
-### 2.1 已经对客户端友好的部分
+## 2. 服务器职责 → 设备职责映射
 
-| 资产 | 位置 | 为什么重要 |
+| 现在（服务器） | 单机客户端替代 | 技术手段 |
 |---|---|---|
-| 插件是 Rust cdylib，但 crate 同时声明 `rlib` | `plugins/*/Cargo.toml`（`crate-type = ["cdylib", "rlib"]`） | 静态编进客户端可行，不必 dlopen |
-| 插件入口只有一行 `DEF` 静态 | `plugins/jobs/src/lib.rs:30` | 静态注册只需要加一份 DEF 列表 |
-| 模块注册表数据驱动 | `src/modules/mod.rs`（`linkme` + `external_defs`） | 新增静态注册入口很小 |
-| 瘦核心 FFI 已存在 | `crates/ru41-ffi`（C ABI + JSON，ABI v2） | Flutter 同进程读写 SQLite 已设计 |
-| 配置根可移植 | `RU41_HOME`（`crates/ru41-plugin-api/src/config.rs`） | 不再依赖 `/etc/ru41`、`/data` |
-| SQLite bundled + WAL | `rusqlite` bundled | Win/mac/iOS/Android 都能编 |
-| 浏览器已去 Node | `crates/ru41-browserd`（2026-12-26） | 桌面可选用；移动端直接不装 |
-| HTTP 面完整 | `src/ingress/http` | 移动端远程客户端可直接复用 |
+| `serve`（HTTP API） | 不需要；Flutter 走 FFI | 桌面保留可选 debug HTTP |
+| `worker`（任务执行） | App 内任务执行器 | 同进程 tokio runtime + SQLite 队列 |
+| `schedule run <job>`（每容器一个循环） | App 内调度器 | `next_due()` + 平台后台唤醒 |
+| pi / codex（Node CLI agent） | **原生 Rust agent** 或单轮 AI 总结 | `AgentBackend` 新实现，LLM HTTP + 工具循环 |
+| ru41-browser（browserless Node） | 平台 WebView（移动）/ 可选内嵌 chromium（桌面） | `BrowserPort` 抽象 |
+| sidecar 刷课（Python+Playwright） | App 内 WebView 自动化引擎 | 需重写（见 §4-D） |
+| pace-forge 控制台（校园跑） | App 内直连学校接口 | 需重写外部服务逻辑（见 §4-D） |
+| 外部 CLI：git/ffmpeg/pandoc/soffice/python/yt-dlp | Rust 替代或平台 API | 见 §5.4 |
+| 环境变量凭据 | OS 凭据库 | keyring 五平台 |
+| 主动推送（QQ/TG 机器人） | 本地通知 + 打开时刷新 | 不需要消息网关 |
+| Postgres | SQLite | 客户端只留 SQLite |
+| 插件 `.so` 热更 | 编译期静态插件包 | rlib + `register_static` |
+| polymas 网关 / 笔记同步 | 删除或改成可选纯 HTTP 实现 | 不依赖子进程 |
 
-### 2.2 阻塞点（需要改造，按影响排序）
+## 3. 现有插件的可移植性分级（按实现依赖，不按业务）
 
-| # | 阻塞点 | 证据 | 影响平台 |
-|---|---|---|---|
-| 1 | 服务按子命令拆进程，没有单进程 runner | `src/ingress/cli.rs`：`serve` / `worker` / `schedule` / `<模块>` 各自独立 | 全部 |
-| 2 | 服务端总镜像内置 Node 22 + Codex + Pi + python3 + ffmpeg + pandoc | `Dockerfile:62-107` | 全部（体积/依赖） |
-| 3 | Agent 是外部 CLI（pi/codex），走 `tokio::process::Command` | `src/adapters/agent/pi/rpc.rs:279`、`src/adapters/agent/codex/exec.rs` | 移动端不可行，桌面需打包 Node |
-| 4 | 插件靠 `libloading` dlopen `.so` | `src/plugins.rs:1-40` | iOS 禁止；Android 只能从 APK lib 目录加载 |
-| 5 | 运行时 shell 外部二进制：`git`×7、`ffmpeg`、`ffprobe`、`pandoc`、`soffice`、`yt-dlp`、`python3` | `grep Command::new` 统计 | iOS/Android 全不可用；桌面要随包或要求安装 |
-| 6 | 浏览器用 chromium（sidecar 镜像） | `ru41-browser` 容器、`crates/ru41-browserd` | 移动端只能用系统 WebView |
-| 7 | 凭据走环境变量 / 明文文件 | `AGENTS.md` 凭据托管、`plugins.d` 纪律 | 客户端必须换 OS 凭据库 |
-| 8 | 渠道网关（QQ/Telegram 长连接）是独立进程 | `ru41 qq run`、`ru41 telegram run` | 移动端无意义；桌面可选 |
-| 9 | 内嵌课程网关以子进程方式启动 | `src/gateway_process.rs` | 移动端不可用；桌面应改 in-process 或关闭 |
-| 10 | 默认配置搜索含 `/etc/ru41/ru41.toml` | `crates/ru41-plugin-api/src/config.rs:544` | 客户端要只认 App 数据目录 |
-| 11 | 27 个插件全部可选加载，但都依赖 `ru41` 默认 features（含 http/postgres） | `plugins/*/Cargo.toml`：`ru41 = { path = "../.." }` | 客户端体积/编译面过大，需要 `default-features = false` |
-| 12 | 调度靠常驻循环（`run_periodic`） | `src/ingress/schedule.rs` | 移动端需要 WorkManager/前台服务改写 |
+| 级别 | 判定 | 插件 |
+|---|---|---|
+| **A. 纯 HTTP，可直接编进 App** | 只用 reqwest/HTTP + SQLite | jwxt、ecard、library、events、programs、projects、research、planner、jobs、papers、rss、competitions（除讯飞）、compshare、teachermate、notices、chaoxing、zhihuishu、homework、tingwu |
+| **B. 需要页面 JS** | 要真浏览器渲染 | competitions/xfyun、zhihuishu 冷启动、可能的部分签到/作业页 |
+| **C. 依赖外部二进制** | 当前 `Command::new` | obsidian（git）、lecture（ffmpeg + 本地 ASR 兜底）、youtube（yt-dlp）、zhihuishu 附件（pandoc/soffice/python） |
+| **D. 依赖外部服务** | 现有实现就是另一个服务 | course-brush（`ru41-sidecar`）、campusrun（`pace-forge` 控制台） |
+| **E. 服务端专属** | 与单机无关 | QQ/Telegram 网关、polymas 网关、notes 同步通道 |
 
-## 3. 平台硬约束（决定产品形态，不是实现细节）
+A 类可以直接进客户端；B/C/D 是本节要解决的技术改造；E 不在客户端构建里。
 
-| 能力 | Windows | macOS | Linux | iOS | Android |
-|---|---|---|---|---|---|
-| 单进程常驻引擎 | ✅ 托盘/服务 | ✅ 菜单栏/launchd | ✅ 用户 systemd | ❌ 不允许常驻 | ⚠️ 前台服务+通知 |
-| 后台定时（分钟级） | ✅ | ✅ | ✅ | ❌ 只有 BGTask 机会式（不保证） | ⚠️ WorkManager ≥15min，不精确 |
-| 动态加载外部代码 | ✅ `.dll` | ✅（需签名/公证） | ✅ `.so` | ❌ 禁止 | ⚠️ 仅 APK 自带 `lib/` |
-| 外部 CLI（git/ffmpeg/yt-dlp） | ✅ 随包或要求安装 | ✅ 随包 | ✅ | ❌ | ❌ |
-| 打包 Node（pi/codex） | ⚠️ 可行但 +100MB | ⚠️ | ⚠️ | ❌ | ❌ |
-| Chromium | ✅ 可选按需 | ✅ | ✅ | ❌ 只有 WKWebView | ❌ 只有 WebView |
-| 本地 SQLite | ✅ | ✅ | ✅ | ✅ | ✅ |
-| 系统凭据库 | Credential Manager | Keychain | Secret Service | Keychain | Keystore |
-| 商店审核 | 无（可选签名） | 公证/沙箱（MAS） | 无 | App Store 审核严格 | Play 审核 + 16KB 对齐 |
-| 自动更新 | 自签/安装器 | Sparkle 式/自签 | AppImage/仓库 | ❌ 只能商店 | ⚠️ Play/自更新 |
+## 4. 关键技术改造
 
-**推论**：iOS 上「本地常驻自动助手」在系统层面就不成立；Android 也只能靠前台服务
-（用户可见通知）。所以跨平台客户端必须支持「**引擎在别处（服务器/桌面）+ 手机只做终端**」
-这一模式，否则 iOS 无法交付。
+### 4.1 核心库化：`ru41` 作为静态库使用（P0）
 
-## 4. 目标架构
+- 现状：根 crate 同时是服务端（features `http`/`postgres`）与库；
+  `crates/ru41-ffi` 已经用 `ru41 = { default-features = false }` 证明可裁剪。
+- 做法：
+  - 客户端构建用 `default-features = false`；`axum`/`postgres` 不参与。
+  - 新增 `crates/ru41-client`（或直接在 FFI 里加 `engine_start/stop`），负责：
+    打开 SQLite → 静态注册插件 → 启动调度循环 → 启动通知桥。
+  - 插件静态注册：新增 `plugins::register_static(&[&'static ModuleDef])`，
+    各插件 crate 已是 `cdylib + rlib`，`DEF` 是普通静态。
+    ✅ 已验证：`plugins/jobs` 把依赖改成 `default-features = false` 后
+    `cargo check --offline` 通过（22s，无业务改动）。
+  - 插件依赖统一改为 `default-features = false`（grep 确认插件不引用
+    `ru41::ingress::http` / `ru41::api`，只用到 `ingress::schedule`）。
+- 估：3–5 天（含把一个插件静态编进示例客户端）。
 
-```
-┌────────────────────────────── UI 层（Flutter，一套五端） ──────────────────────────────┐
-│  待办 / 日程 / 课表 / 聊天 / 任务流 / 设置 / 凭据 / 通知                                │
-└───────────────┬───────────────────────────────┬────────────────────────────────────────┘
-                │ 同进程 FFI（C ABI + JSON）      │ HTTPS /api/v1 + SSE（远程引擎）
-┌───────────────▼──────────────────┐   ┌────────▼─────────────────────────────────────┐
-│ ru41-core（静态库）               │   │ 远程 ru41-server（现有部署，可选）            │
-│ - domain/ports/app/runtime        │   │ - worker + agent + 插件全集 + 渠道网关        │
-│ - SQLite + 调度 + 通知             │   │ - 抓取 / 浏览器 / 外部工具                    │
-│ - 启用的功能（静态编译）            │   │                                              │
-└───────────────┬──────────────────┘   └──────────────────────────────────────────────┘
-                │ 可选子进程（桌面）
-      ┌─────────▼──────────┐   ┌──────────────────┐
-      │ ru41-browserd      │   │ agent 运行时       │
-      │ （按需 chromium）   │   │ 原生 Rust / 打包 pi │
-      └────────────────────┘   └──────────────────┘
-```
+### 4.2 Agent：原生 Rust 运行时（P1，替代 pi/codex）
 
-三种运行档位（同一 codebase，不同 feature/packaging）：
+现状：agent 是外部 Node CLI（`src/adapters/agent/pi/rpc.rs`、`codex/exec.rs`），
+单机分发不可行（体积/后台/权限）。`AgentBackend` 契约已存在
+（`docs/agent-backends.md`），新增实现即可：
 
-| 档位 | 引擎位置 | 功能 | 目标 |
-|---|---|---|---|
-| **Desktop Engine** | 本机单进程 | 调度全部启用 job + worker + 本地 API + 启用插件 | Win/mac/Linux 全功能 |
-| **Mobile Remote** | 家/服务器 | 手机只做 UI + 推送 + 少量本地待办 | iOS/Android 推荐形态 |
-| **Mobile Offline** | 本机瘦核心 | 待办/日程/课表缓存/任务记录（`ru41-ffi`） | 无网可用，重活交远程 |
+1. **Provider 层**：OpenAI 兼容 / Anthropic Messages，BYOK；流式可选。
+2. **工具循环**：模型 → tool_calls → 宿主执行 → 回填 → 继续。
+   工具只暴露「App 能负责的」：
+   - 读 App 数据（待办/日程/课表/作业/历史记录）；
+   - HTTP GET（白名单/超时/大小限制）；
+   - WebView 打开/取文本/截图/点击/填表（见 4.3）；
+   - 写提醒/待办/日程（走同一应用服务，带审批开关）；
+   - 不开放 shell / 任意文件系统。
+3. **会话**：SQLite 表存 messages 与 tool 结果；上下文裁剪；
+4. **回退**：无 API key 时功能降级为规则/本地摘要，不阻塞主流程。
 
-## 5. 需要改造的 8 件事（按依赖顺序）
+分两档落地：
+- **A（1 周）**：单轮「AI 总结/分类」——把页面/作业文本直接发给 LLM，无工具；
+- **B（4–8 周）**：完整工具循环 + 会话 + 审批 + 预算。
 
-### 5.1 `ru41 app`：单进程 runner（P0，所有平台的前提）
+### 4.3 浏览器与页面自动化：`BrowserPort`（P1）
 
-- 新 CLI 子命令：一个 tokio runtime 内同时跑
-  - `run_periodic` 的各 job（把「一个进程一个 job」改成「一个循环跑全部启用 job」）
-  - `Worker`（同进程，不再独立容器）
-  - 本地 `axum`（只绑 `127.0.0.1`）或直接不走 HTTP、只给 FFI 用
-  - 需要时包一层托盘/自启
-- 复用现成组件：`runtime::worker::Worker`、`ingress::schedule::run_periodic`、
-  `bootstrap::assembly::scheduled_jobs`。
-- 并发模型：job 之间 `JoinSet` 隔离 panic；共享一个 `TaskStore`。
-- 估：1–2 周（含 Windows 冒烟）。
+- 抽象：`open(url) / wait / eval(js) / click / type / html / screenshot / cookies`。
+- 实现：
+  - **iOS**：`WKWebView` + `evaluateJavaScript`（必须主线程，配消息桥）；
+  - **Android**：`WebView` + `addJavascriptInterface` / `evaluateJavascript`；
+  - **桌面**：可选内嵌 chromium（复用 `crates/ru41-browserd` 的 CDP 逻辑，
+    作为子进程或同进程 hub），或同样用系统 WebView（WebView2 / WebKitGTK / WKWebView）。
+- 现有 B 类功能（讯飞赛事页、智慧树冷启动登录）通过它落地；
+  登录页 JS/CAS 算术验证码沿用 `plugins/zhihuishu/src/sso.rs` 的 Rust 逻辑，
+  只在「必须让页面 JS 跑」的步骤用 WebView。
+- Cookie 同步：WebView cookie ↔ Rust jar（平台 API 导入导出）。
+- 估：3–6 周（平台差异主要在 iOS 线程模型与 Android 回调桥）。
 
-### 5.2 插件静态注册（P0，客户端不 dlopen）
+### 4.4 外部二进制替换（P1，按插件拆）
 
-- 现状：插件 `DEF` 是普通 `static`，入口函数只在 `plugin-entry` feature 下导出。
-- 做法：新增客户端 crate（如 `crates/ru41-client`）依赖 `ru41` + 选中的插件 rlib，
-  在启动时把 `&'static ModuleDef` 注册进注册表（`plugins::register_static`）。
-- 前置：把插件对 `ru41` 的依赖改成 `default-features = false`（它们只用
-  `util/modules/ports/adapters/domain/bootstrap/app/ingress(schedule)`，不需要
-  `http/postgres`），否则客户端会拖进 axum/postgres。
-  ✅ 2026-12-26 已验证：`plugins/jobs` 在把 `ru41` 依赖改为 `default-features = false`
-  后 `cargo check --offline` 通过（22s，无需改业务代码）。
-- 服务端继续用 cdylib 热更；同一插件 crate 两种用法。
-- 估：3–5 天（含各插件编译验证）。
+| 现状 | 替换 | 难度 |
+|---|---|---|
+| `git`×6（`src/adapters/vault.rs`） | `gitoxide`/`git2` 纯 Rust；或桌面保留 git、移动端禁用同步 | 中 |
+| `ffmpeg`（lecture 切片/转码） | `symphonia` 解码 + `mp3lame-encoder`/`opus` 编码；或只做分段上传 | 中 |
+| 本地 ASR 兜底 | 已有云端路径：OpenAI 兼容 `/audio/transcriptions`（`plugins/lecture/src/config.rs`），BYOK 直接用 | 低 |
+| `yt-dlp`（youtube 列表/字幕） | Rust HTTP 实现（频道 RSS + timedtext）；必要时桌面随包 yt-dlp | 中 |
+| `pandoc`/`soffice`/`python-openpyxl`（zhihuishu 附件转 md） | `zip` + `quick-xml` 直接解析 OOXML（docx/pptx/xlsx）为文本/表格；渲染交 UI | 中 |
+| `tingwu` 子进程（插件间通道） | 插件改为同进程 trait 调用（静态链接后不再有 cdylib 隔离） | 低 |
 
-### 5.3 配置 / 数据 / 凭据客户端化（P0）
+### 4.5 调度与后台（P0/P1）
 
-- `RU41_HOME` 指向 App 目录（Win `%APPDATA%\Ru41`、mac `~/Library/Application Support/Ru41`、
-  Linux XDG、iOS/Android `filesDir`），移除 `/etc/ru41` 回退。
-- 凭据：新增 `keyring` 适配（Credential Manager / Keychain / Keystore / Secret Service），
-  配置里仍保存变量名，运行时从凭据库取值；保留 env 覆盖用于服务器。
-- 首次启动向导：模型供应商、渠道（可选）、功能包选择（学生/开发者/极简）。
+- 把 `run_periodic`（`src/ingress/schedule.rs`）抽象为：
+  - `JobSchedule { next_due(last_run, now) }`
+  - 引擎循环：桌面常驻；移动端导出 `next_due` 给平台调度器。
+- 平台实现：
+  - **Windows/macOS/Linux**：进程内循环 + 托盘 + 开机自启；窗口关闭不退出。
+  - **Android**：`WorkManager`（≥15min）+ `AlarmManager` 精确闹钟（用户授权）+
+    可选前台服务；`BOOT_COMPLETED` 后重排。
+  - **iOS**：`BGAppRefreshTask`/`BGProcessingTask` 做机会式刷新；
+    **已知截止时间的提醒提前排成 `UNNotificationRequest`**，不依赖后台执行。
+- 兜底：App 每次前台恢复先补跑过期 job（`last_run` 存在 SQLite）。
+- 估：2–3 周（含两端平台代码）。
+
+### 4.6 通知与凭据（P0）
+
+- 通知：本地通知（五端）；无自建推送（APNs/FCM 需要后端，技术上可选择
+  「不使用」或后续接入用户自己的推送渠道）。
+- 凭据：`keyring` crate（Credential Manager / Keychain / Secret Service /
+  Keystore）；配置只存引用名；首次登录用 UI 输入（CAS 账号密码、cookies 导入）。
 - 估：1 周。
 
-### 5.4 Agent 底座（P1，决定「大众可用」上限）
+### 4.7 存储与数据（P0）
 
-三条路线，按投入排序：
+- SQLite bundled + WAL（`rusqlite` 已 bundled，五端可编）；单写者串行；
+  启动迁移；备份=导出加密文件（用户自选目录/iCloud/OneDrive）。
+- 可选 SQLCipher 加密（移动端沙箱 + 系统加密已足够时可后置）。
+- 估：3 天（迁移与备份）。
 
-| 路线 | 做法 | 体积/成本 | 适合 |
+### 4.8 打包与构建（P2）
+
+- Rust：`aarch64-apple-ios`、`aarch64-linux-android`（NDK）、
+  `x86_64-pc-windows-msvc`、`aarch64/x86_64-apple-darwin`、`x86_64-unknown-linux-gnu`。
+  产物用 `staticlib`（`crates/ru41-ffi` 已声明 `staticlib`）。
+- 插件：静态编入，按功能包分组（`client-basic` / `client-campus` / 全量），
+  避免 27 插件 × 5 平台的编译矩阵爆炸。
+- iOS/Android 技术限制：不能 dlopen 外部库；Android 15+ 需要 16KB 页对齐
+  （链接加 `-Wl,-z,max-page-size=16384`）。
+- UI：Flutter 五端；桌面安装器 MSI/dmg/AppImage；移动商店或企业分发。
+- 体积目标：安装包 60–120MB（无 Node/Chromium/模型）。
+- 估：3–4 周（CI 矩阵 + 签名 + 更新）。
+
+## 5. 平台能力矩阵（全部本地，无远程兜底）
+
+| 能力 | Win | macOS | Linux | iOS | Android |
+|---|---|---|---|---|---|
+| 常驻引擎 | ✅ 托盘 | ✅ 菜单栏 | ✅ user systemd/托盘 | ❌ | ⚠️ 前台服务 |
+| 定时刷新 | ✅ | ✅ | ✅ | ⚠️ BGTask 机会式 | ✅ WorkManager/Alarm |
+| 已知截止提醒 | ✅ | ✅ | ✅ | ✅ 预排本地通知 | ✅ 预排本地通知 |
+| WebView 自动化 | ✅（WebView2 或内嵌 chromium） | ✅（WKWebView/chromium） | ✅（WebKitGTK/chromium） | ✅ WKWebView | ✅ WebView |
+| 内嵌 chromium | ✅ 可选 | ✅ 可选 | ✅ 可选 | ❌ | ❌ |
+| 外部 CLI | ✅ | ✅ | ✅ | ❌ | ❌ |
+| 凭据库 | Credential Manager | Keychain | Secret Service | Keychain | Keystore |
+| 自更新 | ✅ | ✅ | ✅ | ❌（商店） | ⚠️（商店/自更新） |
+
+## 6. 分阶段技术路线
+
+| 阶段 | 技术内容 | 验收（可自动/可复现） | 估 |
 |---|---|---|---|
-| A. 远程 agent | 客户端把任务 POST 给远程 `ru41 serve` | 0 | 移动端、低配机器、首发 |
-| B. 打包 pi | 各平台随包 Node + pi（SEA/单文件） | +80–140MB/平台 | 桌面快速上线 |
-| C. 原生 Rust agent | 实现 `AgentBackend`：HTTP 供应商 + 工具循环 + 会话 | 开发 4–8 周 | 长期正解（去 Node） |
+| **S0 静态客户端骨架** | `crates/ru41-client` + `register_static` + 2 个插件（jobs/events）+ 本地 SQLite；Windows 起进程跑一轮 | `cargo build --target x86_64-pc-windows-msvc`；空载 RSS < 80MB；job 执行写库 | 1 周 |
+| **S1 单机核心闭环** | FFI 扩展（engine start/stop、todo/calendar）；Flutter 最小页；本地通知 | 飞行模式：待办/课表可见；到点本地通知弹出 | 2–3 周 |
+| **S2 校园适配器落地** | 1 所学校端到端（CAS→课表→作业→提醒）；纯 HTTP 适配器编入 | 断网重连后自动补跑；错峰刷新 | 3–4 周 |
+| **S3 平台后台** | Win 托盘自启；Android WorkManager/Alarm；iOS BGTask + 预排通知 | 关 App 后截止提醒仍准点；Android 重启后任务仍在 | 2–3 周 |
+| **S4 浏览器/自动化** | `BrowserPort`（三端 WebView + 桌面 chromium 可选）；B/D 类功能改造 | 讯飞页渲染成功；智慧树冷启动登录；WebView 自动化脚本可回归 | 4–6 周 |
+| **S5 原生 Agent** | Provider + 工具循环 + 会话 + 审批 | 断网/无 key 降级；工具白名单测试；token 预算 | 4–8 周 |
+| **S6 外部工具替换** | gitoxide / 音频 / OOXML / youtube HTTP | 逐项功能测试 + 大文件/异常输入 | 3–5 周 |
+| **S7 五端打包** | CI 矩阵、签名、更新、体积/内存门槛 | 五端安装包冒烟清单 | 3–4 周 |
 
-建议：首发用 A（移动）+ B（桌面，可选安装），中期做 C；C 完成后服务端也能去 Node。
-`AgentBackend` 契约（`docs/agent-backends.md`）已经就绪，新增底座不需要改调度。
+## 7. 技术风险（只列工程风险）
 
-### 5.5 外部二进制能力分层（P1）
+1. **多学校适配碎片化**：每所学校 CAS service / 接口不同，A 类插件仍需逐校实现；
+   可把可变部分收敛为数据（`SchoolProfile`），代码仍要逐校验收。
+2. **WebView 自动化稳定性**：页面改版、iframe、异步渲染、Cookie 同步；需要
+   录制回放式回归（存页面快照 + 脚本断言），否则线上不可维护。
+3. **iOS 后台**：BGTask 不保证次数；所有「时效性」必须转化为预排本地通知。
+4. **OOXML 转换保真度**：pandoc/soffice 替换成 Rust 解析会丢公式/排版；
+   先做文本/表格，富文本交 UI 渲染原件。
+5. **静态插件矩阵**：27 插件 × 5 平台编译爆炸 ⇒ 必须功能分组 + CI 缓存。
+6. **SQLite 并发/损坏**：UI 线程与引擎线程要串行写；启动检查 + 备份。
+7. **Agent 成本与安全**：BYOK key 存 OS 凭据库；工具白名单；无 shell。
+8. **体积**：Flutter + Rust + SQLite 可控；若内嵌 chromium/模型会显著变大，按需下载。
+9. **更新与签名**：Windows 未签名易被 SmartScreen 拦；macOS 需公证；iOS 只能商店。
 
-- **桌面**：git / ffmpeg / yt-dlp / pandoc 随包或首次下载；找不到时对应功能禁用并提示。
-- **移动**：这些功能直接标为「需要远程引擎」，由服务器执行。
-- 可选改造：`git` → `gitoxide`/`git2`（纯 Rust）消除桌面依赖；ffmpeg 可保留子进程。
-- 估：桌面 1 周；移动端只做能力开关 2–3 天。
+## 8. 立即可做的技术 spike（1 周）
 
-### 5.6 调度与后台（P1，移动端关键）
+1. `crates/ru41-client`：依赖 `ru41`（`default-features = false`）+ `ru41-plugin-jobs`
+   + `ru41-plugin-events` 的 rlib；新增 `plugins::register_static`。
+2. 在 Windows 上执行：打开 SQLite → 列出 `scheduled_jobs()` → 跑 `events` 一次 →
+   写入 records；打印耗时与 RSS。
+3. 用 Flutter 最小工程通过 `crates/ru41-ffi` 读 `todos.list`，验证同进程 FFI。
+4. 在 iOS 模拟器/Android 真机上空跑同一 FFI（不加载插件），确认静态库可编可调。
+5. 记录：二进制/包大小、冷启动、空闲内存、`cargo check --target` 结果。
 
-- 桌面：进程内循环 + 开机自启（Win 计划任务/注册表、mac launchd、Linux systemd user）。
-- Android：`WorkManager`（15min 粒度）+ 可选 `ForegroundService(dataSync)`；
-  Doze 白名单引导；「打开 App 时补跑」作为兜底。
-- iOS：`BGAppRefreshTask`/`BGProcessingTask` 只做机会式同步；真正自动化靠远程引擎 + 推送。
-- 需要把 job 的「睡眠循环」抽象成「下次到期时间」，由平台调度器唤醒（新 trait，
-  例如 `SchedulerHook`）。
-- 估：2 周（主要时间在移动端平台代码）。
-
-### 5.7 UI 与本地传输（P1）
-
-- **Flutter + `ru41-ffi`**：扩展 FFI 面（`engine.start/stop`、任务触发、SSE 替代物、
-  通知回调），移动端薄核心直接复用；桌面同进程全引擎也走 FFI，不需要本地 token。
-- 若坚持 Web UI：Tauri 2（Rust 后端 + WebView）可复用现有 `/api/v1` 前端，但
-  五端 WebView 差异与移动端后台限制仍需同样处理；Linux 还依赖 WebKitGTK。
-- 建议：Flutter（与现有 FFI 契约和前端团队一致），HTTP 保留给远程引擎模式。
-- 估：UI 本身 4–8 周（看现有前端进度），FFI 扩展 1–2 周。
-
-### 5.8 打包、签名、更新（P2）
-
-| 平台 | 包 | 签名 | 更新 |
-|---|---|---|---|
-| Windows | MSI/NSIS + 便携 zip | Authenticode（EV 证书减少 SmartScreen） | 自更新（签名清单）+ 可选商店 |
-| macOS | dmg（公证） / MAS | Developer ID + notarization；MAS 需沙箱（Vault 访问受限） | Sparkle 式自更新 |
-| Linux | AppImage / deb / rpm / Flatpak | 无强制 | AppImage zsync / 仓库 |
-| iOS | ipa / TestFlight / App Store | Apple 证书 | 只能商店 |
-| Android | AAB / APK | 上传密钥 / Play App Signing | Play 或自带（需用户允许） |
-
-CI：沿用现有 GitHub Actions 矩阵，新增 `client` job（`cargo build --target` × 平台 +
-Flutter build）。**iOS/Android 原生库注意**：Android 15+ 需要 16KB page 对齐
-（`-Wl,-z,max-page-size=16384`）；iOS 不允许外部 dylib，插件必须静态。
-
-## 6. 单进程 runner 需要合并的 CLI（附录）
-
-来自 `src/ingress/cli.rs`：
-
-- `serve`（HTTP）
-- `worker`（任务执行）
-- `schedule run <job>`（各数据源轮询）
-- `<模块> run`（插件 tracker 循环）
-- `qq run` / `telegram run` / `notify`（渠道，桌面可选、移动不做）
-- `notes`（笔记同步，桌面可选）
-- `gateway`（课程网关，桌面可选/改 in-process）
-
-客户端 runner = `serve` + `worker` + 全部启用 `schedule` job + 选定渠道，其余按配置关闭。
-
-## 7. 分阶段路线（建议）
-
-| 阶段 | 内容 | 产出验收 | 估时 |
-|---|---|---|---|
-| **P0 移动远程客户端** | Flutter 壳连远程 `/api/v1` + SSE，推送；不改服务端 | iOS/Android 能看板/待办/聊天/触发任务 | 2–3 周 |
-| **P1 桌面单进程引擎** | `ru41 app` + 静态插件子集 + 本地 SQLite；Windows 优先 | Windows 不装 Docker 跑通待办/课表/RSS 一个 job | 3–4 周 |
-| **P2 桌面 UI + 打包** | Flutter/Tauri 桌面 UI、凭据库、安装器、自动更新 | Win/mac/Linux 安装包 | 4–6 周 |
-| **P3 桌面 agent** | pi 随包（B）或原生 Rust agent（C） | 桌面本地跑任务 | 3–8 周 |
-| **P4 移动离线薄核心** | 扩 FFI 面（待办/日程/任务记录） | 飞行模式可用 | 1–2 周 |
-| **P5 功能分层** | 插件 feature 预设、首次向导、能力开关（外部工具/浏览器） | 非技术用户可装可用 | 2–3 周 |
-
-## 8. 验收指标（给「大众可用」量化）
-
-- **安装**：无需 Docker/WSL/终端；Windows 双击安装 ≤ 5 分钟出界面。
-- **体积**：桌面安装包 ≤ 120MB（不含可选浏览器/ASR 模型）；移动端 ≤ 60MB。
-- **内存**：桌面空闲 ≤ 80MB RSS；移动薄核 ≤ 40MB；不常驻 chromium。
-- **启动**：冷启动 ≤ 2s（UI 可见），引擎就绪 ≤ 3s。
-- **后台**：桌面开机自启后 24h 无人工干预完成定时任务；Android 前台服务方案 ≥ 95% 准时率；
-  iOS 明确文案「自动化在服务器执行」。
-- **离线**：移动端飞行模式可读写待办/日程缓存。
-- **安全**：密钥只进 OS 凭据库；`ru41 config dump` 脱敏；日志无明文。
-- **升级**：桌面自动更新失败可回滚；数据迁移自动备份。
-
-## 9. 风险清单
-
-1. **iOS 后台限制**无法绕过；若产品承诺「手机本地全自动」，会直接翻车。
-2. **插件静态化**会放大编译矩阵（27 个插件 × 5 平台），需要 feature 分组（学生包/开发者包）。
-3. **pi Node 体积与许可**；长期应该走原生 Rust agent。
-4. **Windows 杀软误报**：未签名自更新二进制易被拦；需要代码签名与增量更新。
-5. **macOS 沙箱**（MAS）与 Vault 文件访问冲突：MAS 版功能必须缩水，或只走公证直发。
-6. **凭据迁移**：服务器现有 env 形态要平滑迁到客户端凭据库，需要一次性导入向导。
-7. **双形态一致性**：桌面本地引擎与服务器引擎行为会漂移，必须共用同一套契约测试。
-8. **插件爆炸半径**：客户端没有容器隔离，插件 panic 会带崩 App；静态注册时按功能
-   包分组，并用 `catch_unwind`/独立 job 任务隔离（进程内能做到的上限）。
-
-## 10. 建议的最小验证（spike，1 周内可做）
-
-1. 新建 `crates/ru41-client`：依赖 `ru41`（`default-features = false`）+ `ru41-plugin-jobs` 等 2 个插件 rlib；
-2. 实现 `plugins::register_static`，在 Windows 上跑 `ru41 app --once`：初始化 SQLite、
-   执行一个定时 job、打印结果；
-3. 量：二进制大小、空闲 RSS、冷启动时间；
-4. 用 Flutter 最小页面通过 FFI 读同一个库的待办。
-
-这四步过了，再投入 UI 与打包；过不了就先解决 5.2/5.3 的结构问题。
+这四步只验证「静态核心 + FFI + 单进程」这条地基；过了再按 S2–S7 推。

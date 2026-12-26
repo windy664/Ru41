@@ -13,7 +13,7 @@
 ## 产品、状态与规划
 
 - [产品设计](product-design.md)：产品目标、业务场景与总体设计
-- [跨平台客户端研究（Win/mac/Linux/iOS/Android）](cross-platform-client.md)：去 Docker 的单进程引擎、插件静态化、移动端远程模式、打包与路线
+- [去服务器化的跨平台客户端研究（Win/mac/Linux/iOS/Android）](cross-platform-client.md)：单机静态引擎、插件静态化、平台后台/WebView/本地通知、外部工具替换与路线
 - [开发路线](roadmap.md)：已完成能力与后续阶段
 - [核心宿主状态](core-status.md)：核心边界、并行开发约定和未完成项
 - [浏览器能力](browser-automation.md)：快照管道（默认）与 pi-chrome-use 真浏览器（可选）
