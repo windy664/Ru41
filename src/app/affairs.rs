@@ -70,6 +70,7 @@ struct Cache {
 enum PendingForm {
     Bpm { form: BpmForm, at: i64 },
     Xglckz { at: i64 },
+    Unsupported { at: i64 },
 }
 
 #[derive(Debug)]
@@ -193,7 +194,7 @@ impl AffairsService {
         let url = card.url.clone().unwrap_or_default();
         let now = crate::util::now();
         self.prune_pending(now);
-        if url.contains("/xglckz/") {
+        if url.contains("/xglckz/") || url.contains("processRun?processId=") {
             let schema = xglckz_schema(&self.client, &url)
                 .await
                 .map_err(FormError::Upstream)?;
@@ -204,11 +205,24 @@ impl AffairsService {
             return Ok(schema);
         }
         if url.contains("/bpm/r") || url.contains("wf_num=") {
-            let html = self
-                .client
-                .bpm_form_html(&url)
-                .await
-                .map_err(FormError::Upstream)?;
+            let html = match self.client.bpm_form_html(&url).await {
+                Ok(html) => html,
+                Err(error) => {
+                    let message = format!("{error:#}");
+                    if message.contains("缺少 linkeyform") {
+                        let schema = unsupported_schema(
+                            &card.name,
+                            "该事项在 ehall 平台侧表单打开异常，请在网页版办理",
+                        );
+                        self.pending
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .insert(id.to_owned(), PendingForm::Unsupported { at: now });
+                        return Ok(schema);
+                    }
+                    return Err(FormError::Upstream(error));
+                }
+            };
             let form = BpmForm::parse(&html).map_err(FormError::Upstream)?;
             let schema = form.schema.clone();
             self.pending
@@ -240,6 +254,7 @@ impl AffairsService {
                     at: *at,
                 },
                 PendingForm::Xglckz { at } => PendingForm::Xglckz { at: *at },
+                PendingForm::Unsupported { at } => PendingForm::Unsupported { at: *at },
             })
         };
         let Some(pending) = pending else {
@@ -248,6 +263,9 @@ impl AffairsService {
         match pending {
             PendingForm::Xglckz { .. } => {
                 AffairsSubmitResult::fail("学工流程表单暂不支持原生提交，请在网页版办理")
+            }
+            PendingForm::Unsupported { .. } => {
+                AffairsSubmitResult::fail("该表单暂不支持原生提交，请在网页版办理")
             }
             PendingForm::Bpm { form, at } => {
                 if now - at >= FORM_TTL_SECS {
@@ -281,7 +299,9 @@ impl AffairsService {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.retain(|_, item| match item {
-            PendingForm::Bpm { at, .. } | PendingForm::Xglckz { at } => now - *at < FORM_TTL_SECS,
+            PendingForm::Bpm { at, .. }
+            | PendingForm::Xglckz { at }
+            | PendingForm::Unsupported { at } => now - *at < FORM_TTL_SECS,
         });
     }
 
@@ -616,9 +636,27 @@ fn parse_inline_options(value: Option<&Value>) -> Option<Vec<BpmSchemaOption>> {
     Some(options)
 }
 
+fn unsupported_schema(title: &str, reason: &str) -> BpmFormSchema {
+    BpmFormSchema {
+        title: title.to_owned(),
+        description: Some(reason.to_owned()),
+        submit_label: "提交".to_owned(),
+        fields: vec![BpmSchemaField {
+            key: "__unsupported".to_owned(),
+            label: "表单暂不支持原生办理".to_owned(),
+            kind: "unsupported".to_owned(),
+            required: false,
+            placeholder: None,
+            help: Some(reason.to_owned()),
+            options: Vec::new(),
+            max_length: None,
+        }],
+    }
+}
+
 async fn xglckz_schema(client: &EhallClient, card_url: &str) -> Result<BpmFormSchema> {
     let query_part = card_url
-        .split_once('?')
+        .rsplit_once('?')
         .map(|(_, query)| query)
         .unwrap_or("");
     let process_id = url::form_urlencoded::parse(query_part.as_bytes())
