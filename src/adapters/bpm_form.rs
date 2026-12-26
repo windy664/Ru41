@@ -1339,7 +1339,7 @@ mod tests {
 <tr><td>学号</td><td><input data-options="required:true" name="XH" value=""/><input name="NODEID" type="hidden" value=""/></td></tr>
 <tr><td>申请事由</td><td><textarea data-options="required:true" name="SQSY"></textarea></td></tr>
 <tr><td>类型</td><td><select name="ZSLB"><option value="a">甲</option><option value="b">乙</option></select></td></tr>
-<tr><td>联系电话</td><td><input data-options="required:true" name="LXDH" value="13800000000"/></td></tr>
+<tr><td>联系电话</td><td><input data-options="required:true" name="LXDH" value="138-0000-0000"/></td></tr>
 <tr><td>是否消耗品</td><td><input type="radio" name="SFXHP" value="是"/>是<input type="radio" name="SFXHP" value="否"/>否</td></tr>
 <tr><td>政治面貌</td><td><select name="ZZMM"><option value="1">群众</option><option value="2">共青团员</option><option value="3">中共党员</option></select></td></tr>
 <tr><td>日期</td><td><input class="easyui-datebox" name="RQ" value=""/></td></tr>
@@ -1387,7 +1387,7 @@ mod tests {
         assert_eq!(by_key("ZSLB").options.len(), 2);
         // 预填字段不再强制前端必填，并带 placeholder
         assert!(!by_key("LXDH").required);
-        assert_eq!(by_key("LXDH").placeholder.as_deref(), Some("13800000000"));
+        assert_eq!(by_key("LXDH").placeholder.as_deref(), Some("138-0000-0000"));
         assert_eq!(by_key("SFXHP").kind, "radio");
         assert_eq!(
             by_key("SFXHP")
@@ -1429,7 +1429,7 @@ mod tests {
         assert_eq!(get("XH"), vec!["2640243101"]);
         assert_eq!(get("SQSY"), vec!["测试事由"]);
         assert_eq!(get("ZSLB"), vec!["b"]);
-        assert_eq!(get("LXDH"), vec!["13800000000"]);
+        assert_eq!(get("LXDH"), vec!["138-0000-0000"]);
         assert_eq!(get("SFXHP"), vec!["是"]);
         assert_eq!(get("ZZMM"), vec!["2"]);
         // 共青团员 → 团员节点
