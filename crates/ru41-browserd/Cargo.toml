@@ -1,0 +1,27 @@
+[package]
+name = "ru41-browserd"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Ru41 共享无头浏览器（纯 Rust + CDP）：替代 browserless/chromium Node 服务"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
+futures-util = "0.3"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = [
+  "rt-multi-thread",
+  "macros",
+  "signal",
+  "process",
+  "time",
+  "sync",
+  "net",
+  "fs",
+  "io-util",
+] }
+tokio-tungstenite = "0.29"

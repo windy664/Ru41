@@ -313,7 +313,7 @@ ru41 doctor
 |---|---|---|
 | [`sidecar/boss-crawler/`](../sidecar/boss-crawler/) | Python + DrissionPage + Chromium | `boss_jobs.json` → jobs 插件 |
 | [`sidecar/zhihuishu-sidecar/`](../sidecar/zhihuishu-sidecar/) | 上游 Autovisor（Playwright + Xvfb） | `report.json` → zhihuishu 插件；另含**视频挂机**（刷课）与作业采集器 |
-| compose `browser` profile | browserless/chromium | JS 重度页面的统一渲染出口 |
+| compose `browser` profile | ru41-browserd（Rust+CDP，复用 sidecar 镜像的 chromium） | JS 重度页面的统一渲染出口（按需拉起、空闲回收） |
 
 **sidecar 镜像也走 CI**（`.github/workflows/sidecar-image.yml`，与主仓 `ci.yml` 并行）：上游源码按钉死的 sha 拉取、套 `patches/` 再构建，推 `ghcr.io/windy664/zhihuishu-sidecar`。主仓的 `ci.yml` 用 `paths-ignore` 排除了 `sidecar/**`，所以 sidecar 走单独一条 workflow。
 

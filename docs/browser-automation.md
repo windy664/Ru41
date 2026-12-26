@@ -9,7 +9,7 @@ Ru41 的 agent（pi）默认**没有**浏览器：它能跑 bash（curl/wget）�
 
 ## 1. 现状：快照管道（默认够用）
 
-共享无头浏览器 `ru41-browser`（browserless/chromium）提供 HTTP 接口：
+共享无头浏览器 `ru41-browser`（**ru41-browserd**: 纯 Rust + CDP，按需拉起 sidecar 镜像里的 chromium、空闲自动回收）提供 HTTP 接口：
 
 ```bash
 curl -s http://ru41-browser:3000/content?url=<URL> | \
@@ -61,8 +61,8 @@ BU_CDP_WS = "ws://ru41-browser:3000/chromium"
 
 ### 2.2 CDP 端点
 
-browserless/chromium v2 的 CDP WebSocket 在 `/chromium`（不是 `/webkit`，
-那是旧 chrome 镜像的路径）：
+共享浏览器的 CDP WebSocket 在 `/chromium`（浏览器级 CDP 的 WS 代理，指向
+本容器里按需拉起的 chromium；不是旧的 `/webkit` 路径）：
 
 | 端点 | 用途 |
 |---|---|
@@ -75,9 +75,9 @@ browserless/chromium v2 的 CDP WebSocket 在 `/chromium`（不是 `/webkit`，
 ### 2.3 边界与代价
 
 - **会话即占用**：pi-chrome-use 在一次 pi 会话里复用同一个 CDP 连接，
-  也就是**整个任务期间占着一个 chromium 槽位**（browserless
-  `maxConcurrent=10`）。任务并发一高，共享浏览器会被占满，页面监控那些
-  依赖渲染的附属就会排队。必要时把 `maxConcurrent` 调大。
+  也就是**整个任务期间占着一个 chromium 槽位**（`RU41_BROWSER_MAX_CONCURRENT`，
+  默认 4，每次 HTTP 渲染还要先拿并发许可）。任务并发一高，共享浏览器会被占满，页面监控那些
+  依赖渲染的附属就会排队。必要时把 `RU41_BROWSER_MAX_CONCURRENT` 调大。
 - **CDP = 浏览器完全控制权**：连上的浏览器能访问的，agent 都能访问
   （容器网络内的其他服务也在射程内）。我们默认不给 agent 开这个工具，
   要开就明确开在 `[agent.pi].tools` 里。

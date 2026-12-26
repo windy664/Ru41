@@ -3,7 +3,7 @@ name: web-browser
 description: 用共享无头浏览器渲染 JS 重度页面（X、知乎、SPA 站点）抓取内容。普通静态页面优先 curl/python requests 直接抓，不要动用浏览器。
 ---
 
-# 共享无头浏览器（browserless）
+# 共享无头浏览器（ru41-browserd）
 
 worker 容器里没有浏览器；浏览器是独立容器（ru41-browser），通过 HTTP API 使用。
 

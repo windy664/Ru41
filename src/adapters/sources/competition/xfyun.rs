@@ -1,5 +1,5 @@
 //! 讯飞 AI 开发者大赛（challenge.xfyun.cn）：Next.js 静态导出站，数据全靠
-//! 客户端渲染，无公开 API——经 ru41-browser（browserless /content）渲染后
+//! 客户端渲染，无公开 API——经 ru41-browser（ru41-browserd /content）渲染后
 //! 解析赛事卡片。在 rss 模块里以 `xfyun+<page-url>` 前缀接入。
 //! 该站赛道多、奖金明确、含智能体应用赛，是重点在盯的国内源。
 
@@ -21,7 +21,7 @@ pub const DEF: super::super::SourceDef = super::super::SourceDef {
 
 pub struct XfyunClient {
     http: reqwest::Client,
-    /// browserless /content 端点；默认取 ru41-net 里的 ru41-browser 容器。
+    /// 共享浏览器 /content 端点；默认取 ru41-net 里的 ru41-browser 容器（ru41-browserd）。
     browser_url: String,
 }
 

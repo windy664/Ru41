@@ -74,7 +74,7 @@ for name in "${NAMES[@]}"; do
   CUR_ID="$(jq -r '.[0].Image' "$BACKUP/$name.json")"
   NEW_ID_TARGET="$TARGET_IMAGE"
   # 只滚 ru41 自己的容器。
-  # 有些容器跑的是**外部镜像**(ru41-browser = browserless/chromium:latest),
+  # 有些容器跑的是**非 ru41 镜像**(ru41-browser = zhihuishu-sidecar:local + /browser/ru41-browserd),
   # 换成 ru41 镜像会起不来 —— 那个镜像里没有容器指定的用户(blessuser),
   # docker 直接报 "unable to find user blessuser"(2026-11-22 实测踩到)。
   #

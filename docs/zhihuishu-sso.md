@@ -165,6 +165,7 @@ HTTP 链路能在会话还活着时续期，但**网页会话整体过期后必�
 | **容器 DNS 不认校级域名** | `cas.gzus.edu.cn` 解析失败 | DoH（阿里/腾讯/Cloudflare）+ `--host-resolver-rules=MAP …` |
 | **root 跑 Chromium** | `Running as root without --no-sandbox is not supported` | 以 `pwuser` 跑，或显式 `--no-sandbox` |
 | **本地编译的二进制搬过去** | trixie glibc 2.41 vs sidecar jammy 2.35 | 用 `x86_64-unknown-linux-musl` 静态编 |
+| **退出后留下孤儿 chromium** | 2026-12-26 实测：打完结果正常退出，sidecar 里留了个 190MB 的 chromium 跑 11 小时，`/tmp/zhs-sso-profile-*` 没删 | 拉起时 `process_group(0)`，`ChromeGuard::drop` 整组 `SIGKILL` + `wait` + 重试删 profile（`?` 提前返回也收）；宿主 `zhihuishu-login.sh` 再加 `trap cleanup EXIT` 兜底 |
 
 ### 7.3 调度
 
@@ -174,6 +175,10 @@ HTTP 链路能在会话还活着时续期，但**网页会话整体过期后必�
     zhs-sso-browser                  # 只有失效才启动浏览器，走完整 CAS 单点登录
 
 也就是说**平时零浏览器**，只有会话真的过期才拉起一次。
+
+⚠️ 宿主脚本带 `trap cleanup EXIT`（杀 `[z]hs-sso-profile` + 删临时 profile）作为最后一道闸；
+`pkill` 与 `rm` 必须拆成两条 `docker exec`——同一条 `sh -c` 的命令行里含 profile 路径会被
+`pkill -f` 匹配到自己，rm 永远跑不到。脚本副本在仓库 `deploy/zhihuishu-login.sh`。
 
 ### 7.4 与 Ru41 插件的关系
 

@@ -18,8 +18,9 @@ use chromiumoxide::browser::Browser;
 use chromiumoxide::cdp::browser_protocol::network::CookieParam;
 use chromiumoxide::Page;
 use futures::StreamExt;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SCHOOL_DEFAULT: &str = "广州软件学院";
@@ -27,6 +28,79 @@ const CAPTCHA_TRIES: usize = 6;
 
 fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_owned())
+}
+
+/// 拉起的 Chromium 与临时 profile 的看护者：无论从哪条路径退出都收干净。
+///
+/// 2026-12-26 事故：`zhs-sso-browser` 打完结果正常退出，sidecar 里却留下一个
+/// 孤儿 chromium（190MB、跑了 11 小时，`/tmp/zhs-sso-profile-*` 也没删）。
+/// 旧清理是「`browser.close()` → `child.kill()` → `remove_dir_all`」三次 `let _ =`，
+/// 失败全被吞掉，`?` 提前返回时更是完全不执行。现在改成：
+///   - 拉起时放进独立进程组（`process_group(0)`），清理时杀整组（zygote/renderer 一起走）；
+///   - kill 后 `wait` 确认主进程退出，再删 profile（重试几次，失败打日志，不静默）；
+///   - 显式 `cleanup()` + `Drop` 兜底，任何错误路径都不会漏。
+struct ChromeGuard {
+    child: Child,
+    profile: String,
+    done: bool,
+}
+
+impl ChromeGuard {
+    fn new(child: Child, profile: String) -> Self {
+        Self {
+            child,
+            profile,
+            done: false,
+        }
+    }
+
+    fn kill_all(&mut self) {
+        let pid = self.child.id() as i32;
+        // 负 pid = 整个进程组（拉起时 setpgid 到子进程自己）
+        if unsafe { libc::kill(-pid, libc::SIGKILL) } != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::ESRCH) {
+                eprintln!("[sso-browser] 杀进程组 -{pid} 失败: {err}");
+            }
+        }
+        // 兜底直接杀主进程（万一 setpgid 没生效）
+        if let Err(err) = self.child.kill() {
+            if err.raw_os_error() != Some(libc::ESRCH) {
+                eprintln!("[sso-browser] 杀 chromium {pid} 失败: {err}");
+            }
+        }
+        if let Err(err) = self.child.wait() {
+            eprintln!("[sso-browser] wait chromium {pid} 失败: {err}");
+        }
+    }
+
+    fn remove_profile(&mut self) {
+        for attempt in 1..=5 {
+            match std::fs::remove_dir_all(&self.profile) {
+                Ok(()) => return,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+                Err(err) if attempt == 5 => {
+                    eprintln!("[sso-browser] 删除 profile {} 失败: {err}", self.profile)
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(200)),
+            }
+        }
+    }
+
+    fn cleanup(&mut self) {
+        if self.done {
+            return;
+        }
+        self.done = true;
+        self.kill_all();
+        self.remove_profile();
+    }
+}
+
+impl Drop for ChromeGuard {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
 }
 
 fn now_secs() -> f64 {
@@ -480,6 +554,7 @@ async fn main() -> Result<()> {
         .unwrap_or(0);
     let profile = format!("/tmp/zhs-sso-profile-{stamp}");
     let child = Command::new(&chrome)
+        .process_group(0)
         .args([
             "--headless=new",
             "--no-sandbox",
@@ -497,6 +572,8 @@ async fn main() -> Result<()> {
         .stderr(Stdio::null())
         .spawn()
         .context("拉起 Chromium 失败")?;
+    // 从这里开始，任何路径（包括 `?` 提前返回）退出都会清理浏览器与 profile。
+    let mut guard = ChromeGuard::new(child, profile.clone());
 
     let mut browser = None;
     for _ in 0..40 {
@@ -549,15 +626,7 @@ async fn main() -> Result<()> {
     if in_app {
         eprintln!("[sso-browser] 已在登录态内（{landed_url}），直接导出 cookie");
         absorb(&mut seen, &page.get_cookies().await?);
-        return export_and_exit(
-            &page,
-            &cookies_path,
-            &profile,
-            &mut browser,
-            child,
-            &mut seen,
-        )
-        .await;
+        return export_and_exit(&page, &cookies_path, &mut guard, &mut browser, &mut seen).await;
     }
 
     // 直连 authorize 时通常已经落在 CAS 登录页，那就跳过机构登录 UI；
@@ -750,15 +819,7 @@ async fn main() -> Result<()> {
         }
     }
 
-    export_and_exit(
-        &page,
-        &cookies_path,
-        &profile,
-        &mut browser,
-        child,
-        &mut seen,
-    )
-    .await
+    export_and_exit(&page, &cookies_path, &mut guard, &mut browser, &mut seen).await
 }
 
 /// 导出全部 cookie，按 Playwright storage_state 写回（0600 + 原子替换），打印结果并收尾。
@@ -791,9 +852,8 @@ fn absorb(
 async fn export_and_exit(
     page: &Page,
     cookies_path: &PathBuf,
-    profile: &str,
+    guard: &mut ChromeGuard,
     browser: &mut Browser,
-    mut child: std::process::Child,
     seen: &mut std::collections::BTreeMap<(String, String), serde_json::Value>,
 ) -> Result<()> {
     let url = page.url().await?.unwrap_or_default();
@@ -818,8 +878,8 @@ async fn export_and_exit(
         })
     );
 
-    let _ = browser.close().await;
-    let _ = child.kill();
-    let _ = std::fs::remove_dir_all(profile);
+    // 先试优雅关闭（限时，避免 CDP 挂住拖住清理），再整组强杀 + 删 profile。
+    let _ = tokio::time::timeout(Duration::from_secs(3), browser.close()).await;
+    guard.cleanup();
     Ok(())
 }
