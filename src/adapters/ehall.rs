@@ -128,36 +128,11 @@ impl EhallClient {
         self.refresh_session().await
     }
 
-    /// BPM 页面/接口还要求 `/shiro-cas` 种下的 `BPM_SID`；只有 myPage 探活成功
-    /// 但缺这个 cookie 时要补一次验票。
+    /// BPM 页面有自己的 `BPM_SID`：首次访问 `/bpm/...` 时 ehall 会走
+    /// `/auth?service=...` 用现有 Authorization 会话种下它（并 302 回原地址）；
+    /// 所以这里只需要保证 ehall 主会话有效，不要提前要求 BPM_SID 已存在。
     pub async fn ensure_bpm(&self) -> Result<()> {
-        self.ensure().await?;
-        if self.cas.has_cookie("BPM_SID") {
-            return Ok(());
-        }
-        if let Some(tgt) = self.cas.load_session().cas_tgt
-            && self.establish(&tgt).await.is_ok()
-            && self.cas.has_cookie("BPM_SID")
-        {
-            return Ok(());
-        }
-        if let Some(tgt) = read_session(&self.jwxt_session_path).and_then(|s| s.cas_tgt) {
-            let _ = self.cas.persist_tgt(&tgt);
-            if self.establish(&tgt).await.is_ok() && self.cas.has_cookie("BPM_SID") {
-                return Ok(());
-            }
-        }
-        let tgt = self
-            .cas
-            .auto_login(3)
-            .await
-            .context("ehall 登录失败：需要有效 TGT 或 [sources.jwxt]/RU41_JWXT_* 账密")?;
-        self.establish(&tgt).await?;
-        anyhow::ensure!(
-            self.cas.has_cookie("BPM_SID"),
-            "ehall 验票后仍未拿到 BPM_SID"
-        );
-        Ok(())
+        self.ensure().await
     }
 
     async fn refresh_session(&self) -> Result<()> {
@@ -195,14 +170,14 @@ impl EhallClient {
         let mut had_tgt = false;
         if let Some(tgt) = self.cas.load_session().cas_tgt {
             had_tgt = true;
-            if self.establish(&tgt).await.is_ok() && self.cas.has_cookie("BPM_SID") {
+            if self.establish(&tgt).await.is_ok() {
                 return Ok(());
             }
         }
         if let Some(tgt) = read_session(&self.jwxt_session_path).and_then(|s| s.cas_tgt) {
             had_tgt = true;
             let _ = self.cas.persist_tgt(&tgt);
-            if self.establish(&tgt).await.is_ok() && self.cas.has_cookie("BPM_SID") {
+            if self.establish(&tgt).await.is_ok() {
                 return Ok(());
             }
         }
