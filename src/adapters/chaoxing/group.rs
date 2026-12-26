@@ -74,12 +74,17 @@ pub struct ChaoxingGroupClient {
     session: ChaoxingCalendarClient,
     /// 合并后的群列表短缓存（成员集匹配要多打几次上游）。
     groups_cache: GroupsCache,
+    /// 群成员短缓存：历史补 sender_name / 找人聚合都会反复读。
+    members_cache: MembersCache,
 }
 
 /// 群列表缓存 TTL：建群/改名/解散会主动失效。
 const GROUPS_TTL: Duration = Duration::from_secs(60);
+/// 群成员缓存 TTL：邀请/移除会主动失效。
+const MEMBERS_TTL: Duration = Duration::from_secs(60);
 
 type GroupsCache = Arc<Mutex<Option<(Instant, Vec<ChatGroup>)>>>;
+type MembersCache = Arc<Mutex<HashMap<String, (Instant, Vec<GroupMember>)>>>;
 
 impl ChaoxingGroupClient {
     pub fn new(
@@ -90,6 +95,7 @@ impl ChaoxingGroupClient {
         Self {
             session: ChaoxingCalendarClient::new(phone, password, cookie_path),
             groups_cache: Arc::new(Mutex::new(None)),
+            members_cache: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -161,6 +167,14 @@ impl ChaoxingGroupClient {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *guard = Some((Instant::now(), groups.clone()));
         Ok(groups)
+    }
+
+    fn invalidate_members(&self, chat_group_id: &str) {
+        let mut guard = self
+            .members_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.remove(chat_group_id);
     }
 
     fn invalidate_groups(&self) {
@@ -342,6 +356,17 @@ impl ChaoxingGroupClient {
     /// 群成员；必须传 Chaoxing 32 位群 id（不是 Easemob 数字 id）。
     pub fn list_members(&self, chat_group_id: &str) -> Result<Vec<GroupMember>> {
         ensure!(!chat_group_id.trim().is_empty(), "群 id 不能为空");
+        {
+            let guard = self
+                .members_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((at, members)) = guard.get(chat_group_id)
+                && at.elapsed() < MEMBERS_TTL
+            {
+                return Ok(members.clone());
+            }
+        }
         self.session.ensure_login()?;
         let value: Value = self
             .http()
@@ -389,6 +414,11 @@ impl ChaoxingGroupClient {
                 });
             }
         }
+        let mut guard = self
+            .members_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.insert(chat_group_id.to_owned(), (Instant::now(), out.clone()));
         Ok(out)
     }
 
@@ -700,6 +730,7 @@ impl ChaoxingGroupClient {
     /// 邀请成员（**未做生产测试**：请用另一个账号/测试群验证）。
     /// `uids` 是群成员接口返回的 Easemob `uid`，不是 puid。
     pub fn add_members(&self, em_group_id: &str, uids: &[String]) -> Result<()> {
+        self.invalidate_members(em_group_id);
         ensure!(!em_group_id.trim().is_empty(), "群 id 不能为空");
         ensure!(!uids.is_empty(), "成员列表不能为空");
         self.session.ensure_login()?;
@@ -735,6 +766,7 @@ impl ChaoxingGroupClient {
     /// 移除成员（**未做生产测试**：请用另一个账号/测试群验证）。
     /// `uid` 是 Easemob uid；群主不能移除自己（解散用 dissolve）。
     pub fn remove_member(&self, em_group_id: &str, uid: &str) -> Result<()> {
+        self.invalidate_members(em_group_id);
         ensure!(!em_group_id.trim().is_empty(), "群 id 不能为空");
         ensure!(!uid.trim().is_empty(), "成员 uid 不能为空");
         self.session.ensure_login()?;

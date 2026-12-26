@@ -152,14 +152,26 @@ impl ChaoxingGroupService {
             }
         }
         let mut by_id: HashMap<String, MessagePerson> = HashMap::new();
-        for group in self.client.list_groups()? {
-            let conversation_id = group
-                .em_group_id
-                .clone()
-                .unwrap_or_else(|| group.id.clone());
-            let Ok(members) = self.client.list_members(&group.id) else {
-                continue;
-            };
+        // 群间并行拉成员（blocking client + 线程 scope），冷刷新不再串行叠加。
+        let client = self.client.clone();
+        let groups = self.client.list_groups()?;
+        let fetched: Vec<(String, Vec<crate::adapters::chaoxing::group::GroupMember>)> =
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = groups
+                    .iter()
+                    .map(|group| {
+                        let client = client.clone();
+                        let gid = group.id.clone();
+                        let conv = group
+                            .em_group_id
+                            .clone()
+                            .unwrap_or_else(|| group.id.clone());
+                        scope.spawn(move || (conv, client.list_members(&gid).unwrap_or_default()))
+                    })
+                    .collect();
+                handles.into_iter().filter_map(|h| h.join().ok()).collect()
+            });
+        for (conversation_id, members) in fetched {
             for member in members {
                 let entry = by_id
                     .entry(member.uid.clone())

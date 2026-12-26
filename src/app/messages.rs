@@ -4,7 +4,11 @@
 //! HTTP/SDK 面不需要变。
 
 use anyhow::{Result, bail};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use crate::{
     app::chaoxing_group::ChaoxingGroupService,
@@ -17,11 +21,22 @@ use crate::{
     },
 };
 
+/// 找人全量缓存条目：SWR——过期先回旧数据，后台刷新，请求不等上游。
+struct PeopleEntry {
+    at: Instant,
+    people: Vec<MessagePerson>,
+    refreshing: bool,
+}
+
+const PEOPLE_TTL: Duration = Duration::from_secs(60);
+
 /// 多平台消息服务。
 #[derive(Default)]
 pub struct MessageService {
     backends: BTreeMap<String, Arc<dyn MessagingBackend>>,
     media: Arc<MediaRegistry>,
+    /// 平台 → 找人全量（关键词在内存里滤，避免每键一击打上游）。
+    people_cache: Arc<Mutex<HashMap<String, PeopleEntry>>>,
 }
 
 impl MessageService {
@@ -105,20 +120,38 @@ impl MessageService {
     }
 
     /// 统一找人：跨平台聚合（platform 可选过滤），按匹配秩排序。
-    /// 空查询 = 列全量（选择器用）；未声明 people_search 的平台跳过。
+    /// 全量列表走 SWR 缓存：命中/过期都立即返回（过期后台刷新），
+    /// 关键词在内存里匹配；平台间并行。空查询 = 列全量（选择器用）。
     pub fn search_people(&self, platform: Option<&str>, query: &str) -> Result<Vec<MessagePerson>> {
         if let Some(platform) = platform {
             self.backend(platform)?;
         }
+        let selected: Vec<Arc<dyn MessagingBackend>> = self
+            .backends
+            .values()
+            .filter(|backend| {
+                platform.is_none_or(|p| p == backend.platform())
+                    && backend.capabilities().people_search
+            })
+            .cloned()
+            .collect();
+        let cache = self.people_cache.clone();
+        let lists: Vec<Vec<MessagePerson>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = selected
+                .into_iter()
+                .map(|backend| {
+                    let cache = cache.clone();
+                    scope.spawn(move || swr_people(&cache, backend))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap_or_default())
+                .collect()
+        });
         let mut ranked: Vec<(u8, MessagePerson)> = Vec::new();
-        for backend in self.backends.values() {
-            if platform.is_some_and(|p| p != backend.platform()) {
-                continue;
-            }
-            if !backend.capabilities().people_search {
-                continue;
-            }
-            for person in backend.search_people(query)? {
+        for people in lists {
+            for person in people {
                 if let Some(rank) = person_match_rank(&person, query) {
                     ranked.push((rank, person));
                 }
@@ -209,6 +242,68 @@ impl MessageService {
     }
 }
 
+/// SWR：新鲜→直接回；过期→回旧数据并后台刷新；没有→同步冷拉一次。
+/// 后台刷新失败保留旧数据（下轮再试），不让找人入口变 500。
+fn swr_people(
+    cache: &Arc<Mutex<HashMap<String, PeopleEntry>>>,
+    backend: Arc<dyn MessagingBackend>,
+) -> Vec<MessagePerson> {
+    let platform = backend.platform().to_owned();
+    {
+        let mut guard = cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = guard.get_mut(&platform) {
+            if entry.at.elapsed() < PEOPLE_TTL {
+                return entry.people.clone();
+            }
+            let stale = entry.people.clone();
+            if !entry.refreshing {
+                entry.refreshing = true;
+                let cache = cache.clone();
+                std::thread::spawn(move || {
+                    let fetched = backend.search_people("");
+                    let mut guard = cache
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    match fetched {
+                        Ok(people) => {
+                            guard.insert(
+                                platform,
+                                PeopleEntry {
+                                    at: Instant::now(),
+                                    people,
+                                    refreshing: false,
+                                },
+                            );
+                        }
+                        Err(error) => {
+                            eprintln!("[messages] people refresh {platform}: {error:#}");
+                            if let Some(entry) = guard.get_mut(&platform) {
+                                entry.refreshing = false;
+                            }
+                        }
+                    }
+                });
+            }
+            return stale;
+        }
+    }
+    let people = backend.search_people("").unwrap_or_default();
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.insert(
+        platform,
+        PeopleEntry {
+            at: Instant::now(),
+            people: people.clone(),
+            refreshing: false,
+        },
+    );
+    people
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,6 +387,111 @@ mod tests {
         assert_eq!(service.platforms()[0].id, "fake");
         assert_eq!(service.list_conversations("fake").unwrap()[0].id, "c1");
         assert_eq!(service.send_text("fake", "c1", "yo").unwrap().text, "yo");
+    }
+
+    struct Counting {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl MessagingBackend for Counting {
+        fn platform(&self) -> &str {
+            "count"
+        }
+        fn display_name(&self) -> &str {
+            "计数平台"
+        }
+        fn capabilities(&self) -> MessagingCapabilities {
+            let mut caps = MessagingCapabilities::chat_only();
+            caps.people_search = true;
+            caps
+        }
+        fn list_conversations(&self) -> Result<Vec<Conversation>> {
+            Ok(Vec::new())
+        }
+        fn list_members(&self, _conversation_id: &str) -> Result<Vec<ConversationMember>> {
+            Ok(Vec::new())
+        }
+        fn history(
+            &self,
+            _conversation_id: &str,
+            _days: i64,
+            _limit: usize,
+            _before_id: Option<&str>,
+        ) -> Result<HistoryPage> {
+            Ok(paginate_messages(Vec::new(), 10, None))
+        }
+        fn send_text(&self, _conversation_id: &str, _text: &str) -> Result<ConversationMessage> {
+            anyhow::bail!("unsupported")
+        }
+        fn recall(&self, _conversation_id: &str, _message_id: &str) -> Result<()> {
+            Ok(())
+        }
+        fn search_people(&self, _query: &str) -> Result<Vec<MessagePerson>> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(vec![MessagePerson {
+                platform: "count".into(),
+                id: "u1".into(),
+                native_id: None,
+                name: "何毅".into(),
+                nick: None,
+                avatar: None,
+                sources: vec![],
+                direct: false,
+                email: None,
+            }])
+        }
+    }
+
+    #[test]
+    fn people_swr_serves_stale_immediately_and_refreshes_in_background() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut service = MessageService::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        service.register(Arc::new(Counting {
+            calls: calls.clone(),
+        }));
+        // 冷：同步拉一次。
+        assert_eq!(service.search_people(None, "").unwrap().len(), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // 新鲜：内存滤，不再打后端。
+        assert_eq!(service.search_people(None, "何毅").unwrap().len(), 1);
+        assert_eq!(service.search_people(None, "不存在").unwrap().len(), 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // 过期：立即回旧数据，不等后台刷新。
+        {
+            let mut guard = service.people_cache.lock().unwrap();
+            guard.get_mut("count").unwrap().at = Instant::now() - Duration::from_secs(120);
+        }
+        let started = Instant::now();
+        assert_eq!(service.search_people(None, "").unwrap().len(), 1);
+        // 旧数据立即回：远小于假后端 80ms 的上游耗时（同步等刷新会 >=80ms）。
+        assert!(started.elapsed() < Duration::from_millis(50));
+        // 后台刷新已启动（计数在 fetch 开头加）。
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        // 刷新最终落地（缓存时间戳被重置）。
+        for _ in 0..100 {
+            let fresh = service
+                .people_cache
+                .lock()
+                .unwrap()
+                .get("count")
+                .is_some_and(|entry| entry.at.elapsed() < Duration::from_secs(1));
+            if fresh {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            service
+                .people_cache
+                .lock()
+                .unwrap()
+                .get("count")
+                .is_some_and(|entry| entry.at.elapsed() < Duration::from_secs(1))
+        );
+        // 刷新后又新鲜：不再打。
+        let _ = service.search_people(None, "").unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]
