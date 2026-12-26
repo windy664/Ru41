@@ -1,0 +1,22 @@
+[package]
+name = "ru41-zhs-brush"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "智慧树刷课内核（纯 Rust 协议实现，无浏览器）"
+
+[dependencies]
+anyhow = "1"
+aes = "0.8"
+base64 = "0.22"
+cbc = { version = "0.1", features = ["std"] }
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive"] }
+hex = "0.4"
+md-5 = "0.10"
+rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "gzip", "brotli", "socks", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }

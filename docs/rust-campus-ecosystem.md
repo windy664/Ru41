@@ -149,6 +149,20 @@ WebView 路线用于客户端登录/播放（`wry` 跨平台，Windows 可直读
 4. **账号验证成本**：刷课/作业相关操作必须用真实账号逐项回读验证，测试只能用 fixture。
 5. **多校适配**：智慧树/学习通之外（雨课堂、U 校园等）协议不同，仍按插件逐个做。
 
+## 5.1 已落地（2026-12-26）
+
+`crates/ru41-zhs-brush`：纯 Rust 智慧树刷课 CLI，复用 sidecar 的 `data/cookies.json`，
+不负责登录/Cookie：
+
+- `list` / `hike-list` / `ai-list`（只读）
+- `brush zhidao|hike|ai --id ... [--class-id] [--speed] [--limit-min] [--end-thre]`
+- 已实测（生产 cookies）：列出 hike 3 门、AI 2 门课程；`brush hike --id 11527976`
+  成功加载课程并走完目录（该课无未完成视频，未产生写操作）。
+- 11 个协议/加密单测通过（AES、ev 编码、hms、WatchPoint、session 等）。
+
+下一步：把 `serve.py` 的 `/status /brush` 与 Ru41 的 `course-brush`/`zhihuishu` 调度
+接到这个 crate，替代 Python `brush_*`；登录仍由现有 CAS/扫码负责。
+
 ## 6. 参考链接
 
 - 智慧树：<https://github.com/declanhe/FuckZhihuishuPro> · <https://github.com/Course-Flow-Lab/courseflow-zhs>
