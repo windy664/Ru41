@@ -672,9 +672,11 @@ fn parse_history_item(item: &Value) -> Option<ZhihuishuMessage> {
         let text = ensure_message_text(MessageKind::System, raw_text);
         return Some(ZhihuishuMessage {
             id,
-            // 系统条不展示发送者头像/气泡对齐。
-            sender_id: String::new(),
-            sender_name: None,
+            // 系统条的发送者 = 动作主体（加入者/操作者）：上游 fromUserNid /
+            // fromUserInfo.name 就是本人，前端用它补「何毅 加入群聊」的主语。
+            // kind=system 仍居中灰条、不带头像气泡。
+            sender_id,
+            sender_name,
             timestamp,
             text,
             kind: MessageKind::System,
@@ -907,8 +909,9 @@ mod tests {
         let message = parse_history_item(&system).expect("system");
         assert_eq!(message.kind, MessageKind::System);
         assert_eq!(message.text, "加入群聊");
-        assert_eq!(message.sender_id, "");
-        assert!(message.sender_name.is_none());
+        // 系统条保留动作主体（加入者），前端用它补主语。
+        assert_eq!(message.sender_id, "u");
+        assert_eq!(message.sender_name.as_deref(), Some("谁"));
 
         let revoked = json!({
             "nid": "r1",

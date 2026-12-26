@@ -827,7 +827,7 @@ fn parse_tim_group_message(item: &Value) -> Option<TimMessage> {
         .or_else(|| group_info.get("From_Account").and_then(Value::as_str))
         .unwrap_or_default()
         .to_owned();
-    let mut sender_name = group_info
+    let sender_name = group_info
         .get("From_AccountNick")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
@@ -935,20 +935,29 @@ fn parse_tim_group_message(item: &Value) -> Option<TimMessage> {
                 text
             },
         ),
-        "TIMGroupTipElem" => (
-            MessageKind::System,
-            if text.is_empty() {
-                "[系统消息]".to_owned()
-            } else {
-                text
-            },
-        ),
+        "TIMGroupTipElem" => (MessageKind::System, group_tip_text(&content, text)),
         _ if !text.is_empty() => (MessageKind::Text, text),
         _ => (MessageKind::Other, "[非文本消息]".to_owned()),
     };
     if matches!(kind, MessageKind::System) {
-        sender_id.clear();
-        sender_name = None;
+        // 系统条发送者 = 动作主体；From_Account 缺时从 MsgContent 补
+        // （Operator_Account = 操作者，MemberList = 被操作/加入成员）。
+        if sender_id.is_empty() {
+            sender_id = content
+                .get("Operator_Account")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+        }
+        if sender_id.is_empty() {
+            sender_id = content
+                .get("MemberList")
+                .and_then(Value::as_array)
+                .and_then(|list| list.first())
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+        }
     }
     let attachment = tim_attachment(msg_type, &content);
     Some(TimMessage {
@@ -960,6 +969,19 @@ fn parse_tim_group_message(item: &Value) -> Option<TimMessage> {
         kind,
         attachment,
     })
+}
+
+/// 群提示文案：上游给 Text 就用；否则按 GroupTipType 补动作（主语由前端拼）。
+fn group_tip_text(content: &Value, text: String) -> String {
+    if !text.trim().is_empty() {
+        return text;
+    }
+    match intish(content, &["GroupTipType"]) {
+        Some(1) => "加入群聊".to_owned(),
+        Some(2) => "退出群聊".to_owned(),
+        Some(3) => "被移出群聊".to_owned(),
+        _ => "[系统消息]".to_owned(),
+    }
 }
 
 /// 从 TIM 消息体解附件下载地址（官方 SDK 的 MsgContent 结构）。
@@ -1104,6 +1126,23 @@ mod tests {
         assert_eq!(attachment.name.as_deref(), Some("doc.pdf"));
         assert_eq!(attachment.size, Some(999));
         assert_eq!(attachment.mime.as_deref(), Some("application/pdf"));
+    }
+
+    #[test]
+    fn group_tip_keeps_actor_and_maps_type() {
+        let item = json!({
+            "From_Account": "",
+            "MsgTimeStamp": 1793367499i64,
+            "MsgSeq": 86,
+            "MsgBody": [{
+                "MsgType": "TIMGroupTipElem",
+                "MsgContent": {"GroupTipType": 1, "MemberList": ["PKaQP6z7ra"]}
+            }]
+        });
+        let message = parse_tim_group_message(&item).expect("tip");
+        assert_eq!(message.kind, MessageKind::System);
+        assert_eq!(message.text, "加入群聊");
+        assert_eq!(message.sender_id, "PKaQP6z7ra");
     }
 
     #[test]

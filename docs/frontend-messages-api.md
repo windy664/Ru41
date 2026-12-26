@@ -158,8 +158,9 @@ GET /api/v1/messages/{platform}/conversations/{id}/history?before_id=<next_befor
 - `timestamp` 是 **Unix 毫秒**；
 - `kind`：
   - `text / image / file / audio / video`：正常气泡；
-  - `system`：系统提示（入群/退群等）→ 居中灰条，不带头像；`text` 为可读中文，
-    `sender_id` / `sender_name` 为空；
+  - `system`：系统提示（入群/退群等）→ 居中灰条，不带头像气泡；`text` 为动作
+    文案（如「加入群聊」），**`sender_id` / `sender_name` 是动作主体**（加入者/
+    操作者），前端拼「何毅 加入群聊」；上游缺主体时两字段才为空；
   - `recalled`：已撤回占位（推荐方案 A）→ 居中弱提示；**保留原消息 `id` 与发送者**，
     `text` 为空（前端拼「张三撤回了一条消息」）；同一 id 撤回前后合并/替换；
   - `other`：暂未细分，**`text` 必非空**（如 `[表情]` / `[卡片]` / `[位置]`）；
