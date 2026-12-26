@@ -447,7 +447,10 @@ impl Worker {
         let mut poll = tokio::time::interval(Duration::from_secs(1));
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // loop/break 结构：所有退出路径统一在循环外停掉活动流，避免泄漏推送任务。
-        let outcome: Result<Option<String>> = loop {
+        // Ok 携带本次输出，**成功落库放在活动流 flush 之后**：
+        // 先 succeed 会把任务标成终态，而 SSE 在「终态 + 暂无新事件」时立刻断开，
+        // 最后几个 delta 还没写进去就丢了（2026-12-26 实测：前端正文停在半句话）。
+        let outcome: Result<Option<crate::ports::agent::AgentOutput>> = loop {
             macro_rules! abort_run {
                 ($error:expr) => {{
                     let _ = cancel_tx.send(true);
@@ -498,16 +501,34 @@ impl Worker {
                             if let Err(error) = output.result.validate() {
                                 break Err(Ru41Error::InvalidOutput(error).into());
                             }
-                            match self.store.succeed(claim, &output.result, output.session_id.as_deref(), now()) {
-                                Ok(true) => break Ok(output.session_id),
-                                Ok(false) => break Err(anyhow::anyhow!("task cancelled or lease lost before commit")),
-                                Err(error) => break Err(error),
-                            }
+                            break Ok(Some(output));
                         }
                         Err(error) => break Err(error),
                     }
                 }
             }
+        };
+        // 停活动流并等它 flush 完剩余行（丢弃 handle 会让最后的 chunk 丢失）。
+        // 必须**先 flush、再标记任务终态**：否则 SSE 看到终态就断开，尾部正文丢失。
+        let _ = activity_stop.send(true);
+        if let Some(handle) = stream_handle {
+            let _ = tokio::time::timeout(Duration::from_secs(6), handle).await;
+        }
+        let outcome = match outcome {
+            Ok(Some(output)) => {
+                match self
+                    .store
+                    .succeed(claim, &output.result, output.session_id.as_deref(), now())
+                {
+                    Ok(true) => Ok(output.session_id),
+                    Ok(false) => Err(anyhow::anyhow!(
+                        "task cancelled or lease lost before commit"
+                    )),
+                    Err(error) => Err(error),
+                }
+            }
+            Ok(None) => Ok(None),
+            Err(error) => Err(error),
         };
         eprintln!(
             "[worker] task {} agent run {} in {:.1}s",
@@ -519,11 +540,6 @@ impl Worker {
             },
             agent_start.elapsed().as_secs_f64()
         );
-        // 停活动流并等它 flush 完剩余行（丢弃 handle 会让最后的 chunk 丢失）。
-        let _ = activity_stop.send(true);
-        if let Some(handle) = stream_handle {
-            let _ = tokio::time::timeout(Duration::from_secs(6), handle).await;
-        }
         // 自愈：本次是续接旧会话且执行失败，说明供应商侧会话可能已失效
         // （换 provider、会话过期等），清掉会话让下一条消息从头开始。
         if outcome.is_err()
