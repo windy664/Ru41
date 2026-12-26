@@ -13,7 +13,7 @@ use crate::{
     bootstrap::config::Config,
     ports::messaging::{
         Conversation, ConversationMember, ConversationMessage, HistoryPage, MediaPayload, MediaRef,
-        MessagePlatform, MessagingBackend,
+        MessagePerson, MessagePlatform, MessagingBackend, person_match_rank,
     },
 };
 
@@ -102,6 +102,34 @@ impl MessageService {
             bail!("平台 {platform} 不支持拉取历史");
         }
         backend.history(conversation_id, days, limit, before_id)
+    }
+
+    /// 统一找人：跨平台聚合（platform 可选过滤），按匹配秩排序。
+    /// 空查询 = 列全量（选择器用）；未声明 people_search 的平台跳过。
+    pub fn search_people(&self, platform: Option<&str>, query: &str) -> Result<Vec<MessagePerson>> {
+        if let Some(platform) = platform {
+            self.backend(platform)?;
+        }
+        let mut ranked: Vec<(u8, MessagePerson)> = Vec::new();
+        for backend in self.backends.values() {
+            if platform.is_some_and(|p| p != backend.platform()) {
+                continue;
+            }
+            if !backend.capabilities().people_search {
+                continue;
+            }
+            for person in backend.search_people(query)? {
+                if let Some(rank) = person_match_rank(&person, query) {
+                    ranked.push((rank, person));
+                }
+            }
+        }
+        ranked.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.platform.cmp(&b.1.platform))
+                .then_with(|| a.1.name.cmp(&b.1.name))
+        });
+        Ok(ranked.into_iter().map(|(_, person)| person).collect())
     }
 
     pub fn send_text(

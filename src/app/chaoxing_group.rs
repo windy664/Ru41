@@ -16,8 +16,8 @@ use crate::{
     bootstrap::config::Config,
     ports::messaging::{
         Conversation, ConversationKind, ConversationMember, ConversationMessage, HISTORY_POOL_CAP,
-        HistoryPage, MediaPayload, MediaRef, MessageMedia, MessagingBackend, MessagingCapabilities,
-        paginate_messages,
+        HistoryPage, MediaPayload, MediaRef, MessageMedia, MessagePerson, MessagingBackend,
+        MessagingCapabilities, paginate_messages, person_match_rank,
     },
 };
 
@@ -29,10 +29,14 @@ struct ChaoxingSection {
     cookie_path: Option<String>,
 }
 
+type PeopleCache = Arc<std::sync::Mutex<Option<(std::time::Instant, Vec<MessagePerson>)>>>;
+
 /// 学习通群聊服务。
 pub struct ChaoxingGroupService {
     client: ChaoxingGroupClient,
     media: Arc<MediaRegistry>,
+    /// 跨群成员聚合缓存（找人入口用，避免每次打 N 个群）。
+    people_cache: PeopleCache,
 }
 
 impl ChaoxingGroupService {
@@ -66,7 +70,11 @@ impl ChaoxingGroupService {
         if !client.can_open() {
             return Ok(None);
         }
-        Ok(Some(Self { client, media }))
+        Ok(Some(Self {
+            client,
+            media,
+            people_cache: Arc::new(std::sync::Mutex::new(None)),
+        }))
     }
 
     pub fn list_groups(&self) -> Result<Vec<ChatGroup>> {
@@ -130,6 +138,56 @@ impl ChaoxingGroupService {
             .with_context(|| format!("群 {conversation_id} 没有 Easemob id，无法执行该操作"))
     }
 
+    /// 跨群成员聚合（按环信 uid 去重，sources 记出现的会话 id）。
+    fn people(&self) -> Result<Vec<MessagePerson>> {
+        {
+            let guard = self
+                .people_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((at, people)) = guard.as_ref()
+                && at.elapsed() < std::time::Duration::from_secs(60)
+            {
+                return Ok(people.clone());
+            }
+        }
+        let mut by_id: HashMap<String, MessagePerson> = HashMap::new();
+        for group in self.client.list_groups()? {
+            let conversation_id = group
+                .em_group_id
+                .clone()
+                .unwrap_or_else(|| group.id.clone());
+            let Ok(members) = self.client.list_members(&group.id) else {
+                continue;
+            };
+            for member in members {
+                let entry = by_id
+                    .entry(member.uid.clone())
+                    .or_insert_with(|| MessagePerson {
+                        platform: "chaoxing".to_owned(),
+                        id: member.uid.clone(),
+                        native_id: Some(member.puid.clone()),
+                        name: member.name.clone(),
+                        nick: None,
+                        avatar: member.avatar.clone(),
+                        sources: Vec::new(),
+                        direct: false,
+                        email: None,
+                    });
+                if !entry.sources.contains(&conversation_id) {
+                    entry.sources.push(conversation_id.clone());
+                }
+            }
+        }
+        let people: Vec<MessagePerson> = by_id.into_values().collect();
+        let mut guard = self
+            .people_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some((std::time::Instant::now(), people.clone()));
+        Ok(people)
+    }
+
     /// 成员 uid → 姓名，用来给历史消息补 `sender_name`。
     fn sender_names(&self, conversation_id: &str) -> Result<HashMap<String, String>> {
         let group = self.resolve_group(conversation_id)?;
@@ -165,6 +223,7 @@ impl MessagingBackend for ChaoxingGroupService {
             add_members: false,
             remove_members: false,
             direct: false,
+            people_search: true,
         }
     }
 
@@ -221,6 +280,16 @@ impl MessagingBackend for ChaoxingGroupService {
 
     fn download_media(&self, reference: &MediaRef) -> Result<MediaPayload> {
         self.client.download_media(&reference.attachment)
+    }
+
+    fn search_people(&self, query: &str) -> Result<Vec<MessagePerson>> {
+        let people = self.people()?;
+        let mut ranked: Vec<(u8, MessagePerson)> = people
+            .into_iter()
+            .filter_map(|person| person_match_rank(&person, query).map(|rank| (rank, person)))
+            .collect();
+        ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
+        Ok(ranked.into_iter().map(|(_, person)| person).collect())
     }
 
     fn create_conversation(&self, name: &str) -> Result<Conversation> {
@@ -283,6 +352,7 @@ fn member_from_group(member: GroupMember) -> ConversationMember {
         id: member.uid,
         native_id: Some(member.puid),
         name: member.name,
+        nick: None,
         avatar: member.avatar,
         role: None,
     }

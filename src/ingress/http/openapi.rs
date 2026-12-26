@@ -63,6 +63,7 @@ pub(super) fn openapi_spec() -> Value {
                 "RemoveMemberRequest": component_schema::<super::chaoxing_groups::RemoveMember>(),
                 "SendTextRequest": component_schema::<super::chaoxing_groups::SendText>(),
                 "MessagePlatform": component_schema::<crate::ports::messaging::MessagePlatform>(),
+                "MessagePerson": component_schema::<crate::ports::messaging::MessagePerson>(),
                 "MessagingCapabilities": component_schema::<crate::ports::messaging::MessagingCapabilities>(),
                 "Conversation": component_schema::<crate::ports::messaging::Conversation>(),
                 "ConversationMember": component_schema::<crate::ports::messaging::ConversationMember>(),
@@ -249,6 +250,11 @@ pub(super) fn openapi_spec() -> Value {
                 "get": {"summary": "附件下载（不透明 media id，服务端带凭证访问上游）", "parameters": [
                     {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "description": "history 里 media.id（m_ 开头）"}}],
                     "responses": {"200": {"description": "附件字节（Content-Type 已归一化）"}, "404": {"description": "id 未知或过期，重拉 history"}, "502": {"description": "上游下载失败"}}}},
+            "/messages/people": {
+                "get": {"summary": "统一找人（id/真名/微信昵称/email 多轴）", "parameters": [
+                    {"name": "q", "in": "query", "required": false, "schema": {"type": "string", "description": "关键词；空=全量"}},
+                    {"name": "platform", "in": "query", "required": false, "schema": {"type": "string", "description": "可选平台过滤"}}],
+                    "responses": {"200": {"description": "匹配的人（按匹配秩排序）", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/MessagePerson"}}}}}, "404": {"description": "未知 platform"}}}},
             "/messages/platforms": {
                 "get": {"summary": "统一消息平台列表与能力",
                     "responses": {"200": {"description": "平台列表", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/MessagePlatform"}}}}}}}},

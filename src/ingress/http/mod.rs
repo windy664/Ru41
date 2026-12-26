@@ -44,6 +44,8 @@ pub struct ApiState {
     pub backends: Arc<BackendRegistry>,
     /// 请求体不写 backend 时用的默认底座（配置里的统一入口）。
     pub default_backend: String,
+    /// 前端聊天（`ui:conv:`）改用的会话底座（如 pi-session）；未启用会话时为 None。
+    pub chat_session_backend: Option<String>,
     /// 待办/日程的时区与视图窗口。
     pub todo_options: TodoOptions,
     /// 知识库服务；未配置时为 None（检索接口返回 503）。
@@ -91,6 +93,7 @@ impl ApiState {
             store,
             backends,
             default_backend,
+            chat_session_backend: None,
             todo_options: TodoOptions::default(),
             knowledge: None,
             calendar_cloud: None,
@@ -103,6 +106,12 @@ impl ApiState {
             affairs: None,
             token: token.into(),
         })
+    }
+
+    /// 前端聊天改用的会话底座（`ru41 serve` 在 `[agent.pi].session = true` 时注入）。
+    pub fn with_chat_session_backend(mut self, backend: Option<String>) -> Self {
+        self.chat_session_backend = backend;
+        self
     }
 
     /// 覆盖待办/日程时区与窗口（`ru41 serve` 从 `[todo]` 配置注入）。
@@ -252,6 +261,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/v1/messages/media/{id}", get(messages::media))
         .route("/v1", any(gateway::proxy))
         .route("/v1/{*path}", any(gateway::proxy))
+        .route("/api/v1/messages/people", get(messages::people))
         .route("/api/v1/messages/platforms", get(messages::platforms))
         .route(
             "/api/v1/messages/{platform}/conversations",
@@ -448,6 +458,18 @@ impl From<crate::domain::Task> for TaskDto {
         }
     }
 }
+/// 前端聊天（`request_key = ui:conv:<会话 id>:msg:<n>`）在启用会话底座时改用它：
+/// 同一条会话的多轮消息由底座原生续接；后端任务与显式指定别的底座不受影响。
+fn chat_backend_for_key(key: &str, requested: String, session: Option<&str>) -> String {
+    if key.starts_with("ui:conv:")
+        && requested == "pi"
+        && let Some(session) = session
+    {
+        return session.to_owned();
+    }
+    requested
+}
+
 async fn create_task(
     State(s): State<ApiState>,
     Json(input): Json<CreateTask>,
@@ -459,7 +481,8 @@ async fn create_task(
     {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid_input"));
     }
-    let backend = input.backend.unwrap_or_else(|| s.default_backend.clone());
+    let requested = input.backend.unwrap_or_else(|| s.default_backend.clone());
+    let backend = chat_backend_for_key(&input.key, requested, s.chat_session_backend.as_deref());
     let descriptor = s
         .backends
         .get(&backend)
@@ -632,4 +655,34 @@ async fn reply(
 /// paths 在此集中维护。
 async fn openapi() -> Json<Value> {
     Json(openapi_spec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::chat_backend_for_key;
+
+    #[test]
+    fn ui_chat_uses_the_session_backend_only_when_enabled() {
+        assert_eq!(
+            chat_backend_for_key("ui:conv:c1:msg:2", "pi".into(), Some("pi-session")),
+            "pi-session"
+        );
+        assert_eq!(
+            chat_backend_for_key("ui:conv:c1:msg:2", "pi".into(), None),
+            "pi"
+        );
+        // 显式要求其它底座不改写；非前端会话也不改写。
+        assert_eq!(
+            chat_backend_for_key("ui:conv:c1:msg:2", "codex".into(), Some("pi-session")),
+            "codex"
+        );
+        assert_eq!(
+            chat_backend_for_key("arxiv:digest:1", "pi".into(), Some("pi-session")),
+            "pi"
+        );
+        assert_eq!(
+            chat_backend_for_key("ui:1700000000", "pi".into(), Some("pi-session")),
+            "pi"
+        );
+    }
 }

@@ -19,7 +19,7 @@ use crate::{
     app::messages::MessageService,
     ports::messaging::{
         Conversation, ConversationMember, ConversationMessage, HISTORY_DEFAULT_LIMIT,
-        HISTORY_MAX_LIMIT, HistoryPage, MessageKind, MessagePlatform,
+        HISTORY_MAX_LIMIT, HistoryPage, MessageKind, MessagePerson, MessagePlatform,
     },
 };
 
@@ -39,6 +39,15 @@ fn platform_service(state: &ApiState, platform: &str) -> Result<Arc<MessageServi
         ));
     }
     Ok(service)
+}
+
+#[derive(Deserialize)]
+pub(super) struct PeopleQuery {
+    /// 关键词：id 精确/前缀、真名/昵称/email 子串；空 = 全量。
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    platform: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -283,4 +292,20 @@ fn content_disposition(kind: MessageKind, name: Option<&str>) -> String {
         })
         .collect();
     format!("{mode}; filename=\"{fallback}\"; filename*=UTF-8''{encoded}")
+}
+
+/// 统一找人：跨平台聚合，id/真名/昵称（/email）多轴匹配。
+pub(super) async fn people(
+    State(state): State<ApiState>,
+    Query(query): Query<PeopleQuery>,
+) -> Result<Json<Vec<MessagePerson>>, ApiError> {
+    let service = service(&state)?;
+    if let Some(platform) = &query.platform {
+        platform_service(&state, platform)?;
+    }
+    let q = query.q.unwrap_or_default();
+    let platform = query.platform;
+    Ok(Json(
+        blocking(move || service.search_people(platform.as_deref(), &q)).await?,
+    ))
 }

@@ -18,8 +18,8 @@ use crate::{
     bootstrap::config::Config,
     ports::messaging::{
         Conversation, ConversationKind, ConversationMember, ConversationMessage, HISTORY_POOL_CAP,
-        HistoryPage, MediaPayload, MediaRef, MessageMedia, MessagingBackend, MessagingCapabilities,
-        paginate_messages,
+        HistoryPage, MediaPayload, MediaRef, MessageMedia, MessagePerson, MessagingBackend,
+        MessagingCapabilities, paginate_messages, person_match_rank,
     },
 };
 
@@ -40,6 +40,8 @@ pub struct ZhihuishuChatService {
     members_cache: Mutex<HashMap<String, (Instant, Vec<ConversationMember>)>>,
     /// 覆盖 REST + TIM 两条历史路径；key = `{id}|{days}`（整池缓存，再按 limit/before_id 切片）。
     history_cache: Mutex<HashMap<String, (Instant, Vec<ConversationMessage>)>>,
+    /// 找人聚合缓存（通讯录 + TIM 昵称）。
+    people_cache: Mutex<Option<(Instant, Vec<MessagePerson>)>>,
 }
 
 impl ZhihuishuChatService {
@@ -72,6 +74,7 @@ impl ZhihuishuChatService {
             media,
             members_cache: Mutex::new(HashMap::new()),
             history_cache: Mutex::new(HashMap::new()),
+            people_cache: Mutex::new(None),
         }))
     }
 
@@ -142,6 +145,69 @@ impl ZhihuishuChatService {
         conversation_id
             .strip_prefix("direct:")
             .unwrap_or(conversation_id)
+    }
+
+    /// 找人全量：通讯录（同群关系聚合，真名）+ TIM 资料（微信昵称）。
+    /// 通讯录不含群 id，sources 留空；direct 由同学私聊判定给出。
+    fn people(&self) -> Result<Vec<MessagePerson>> {
+        {
+            let guard = self
+                .people_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((at, people)) = guard.as_ref()
+                && at.elapsed() < Duration::from_secs(60)
+            {
+                return Ok(people.clone());
+            }
+        }
+        let contacts = self.client.contacts()?;
+        let me = self.client.user_id().to_owned();
+        let ids: Vec<String> = contacts
+            .iter()
+            .filter(|contact| contact.id != me)
+            .map(|contact| contact.id.clone())
+            .collect();
+        // TIM 昵称失败不阻断找人：真名仍可用。
+        let nicks: HashMap<String, String> = if ids.is_empty() {
+            HashMap::new()
+        } else {
+            let user = self.client.user_id().to_owned();
+            let sig = self.client.user_sig()?;
+            let ids_clone = ids.clone();
+            block_on(async move {
+                let mut connection = TimConnection::connect(&user, &sig).await?;
+                connection.fetch_profiles(&ids_clone).await
+            })
+            .map(|profiles| {
+                profiles
+                    .into_iter()
+                    .filter_map(|profile| profile.nick.map(|nick| (profile.id, nick)))
+                    .collect()
+            })
+            .unwrap_or_default()
+        };
+        let people: Vec<MessagePerson> = contacts
+            .into_iter()
+            .filter(|contact| contact.id != me)
+            .map(|contact| MessagePerson {
+                platform: "zhihuishu".to_owned(),
+                id: contact.id.clone(),
+                native_id: None,
+                name: contact.name.clone(),
+                nick: nicks.get(&contact.id).cloned(),
+                avatar: contact.avatar.clone(),
+                sources: Vec::new(),
+                direct: contact.is_classmate_direct(),
+                email: None,
+            })
+            .collect();
+        let mut guard = self
+            .people_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some((Instant::now(), people.clone()));
+        Ok(people)
     }
 
     fn map_rest_message(
@@ -294,6 +360,7 @@ impl MessagingBackend for ZhihuishuChatService {
             add_members: true,
             remove_members: true,
             direct: true,
+            people_search: true,
         }
     }
 
@@ -380,6 +447,7 @@ impl MessagingBackend for ZhihuishuChatService {
                     id: me_id,
                     native_id: None,
                     name: "我".to_owned(),
+                    nick: None,
                     avatar: None,
                     role: Some("self".to_owned()),
                 },
@@ -388,6 +456,7 @@ impl MessagingBackend for ZhihuishuChatService {
                     id: peer_id.to_owned(),
                     native_id: peer_tag,
                     name: peer_name,
+                    nick: None,
                     avatar: peer_avatar,
                     role: Some("peer".to_owned()),
                 },
@@ -428,7 +497,9 @@ impl MessagingBackend for ZhihuishuChatService {
                     name: contact
                         .map(|contact| contact.name.clone())
                         .filter(|name| !name.is_empty())
-                        .unwrap_or(member.name),
+                        .unwrap_or_else(|| member.name.clone()),
+                    // TIM 昵称（微信名）保留在 nick；真名在 name。
+                    nick: (member.name != member.id).then(|| member.name.clone()),
                     avatar: contact
                         .and_then(|contact| contact.avatar.clone())
                         .or(member.avatar),
@@ -655,6 +726,16 @@ impl MessagingBackend for ZhihuishuChatService {
     fn download_media(&self, reference: &MediaRef) -> Result<MediaPayload> {
         self.client.download_media(&reference.attachment)
     }
+
+    fn search_people(&self, query: &str) -> Result<Vec<MessagePerson>> {
+        let people = self.people()?;
+        let mut ranked: Vec<(u8, MessagePerson)> = people
+            .into_iter()
+            .filter_map(|person| person_match_rank(&person, query).map(|rank| (rank, person)))
+            .collect();
+        ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
+        Ok(ranked.into_iter().map(|(_, person)| person).collect())
+    }
 }
 
 #[cfg(test)]
@@ -685,6 +766,7 @@ mod tests {
             add_members: true,
             remove_members: true,
             direct: true,
+            people_search: true,
         };
         assert!(caps.history && caps.members && caps.send_text && caps.recall && caps.direct);
         assert!(!caps.create_conversation && !caps.dissolve_conversation);

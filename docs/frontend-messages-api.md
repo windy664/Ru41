@@ -254,6 +254,40 @@ Image.network(
 - 域名白名单 + 重定向逐跳校验（防 SSRF），JSON 与错误信息里都不出现上游 URL；
 - 没有 `media` 的 `image/file/...` 消息（上游没给下载地址）只显示 `text` 占位。
 
+## 4.7 统一找人（id / 真名 / 微信昵称）
+
+```http
+GET /api/v1/messages/people?q=<关键词>&platform=<可选>
+Authorization: Bearer <RU41_API_TOKEN>
+```
+
+- 匹配轴：**id 精确/前缀**（含 `native_id`）→ **真名/昵称前缀** → **真名/昵称/email 子串**；
+  结果按该秩排序；`q` 空 = 全量（选择器用）；
+- 范围 = 你能看到的范围：学习通 = 已加入群成员并集（跨群去重）；
+  智慧树 = 通讯录（同群关系聚合）+ TIM 微信昵称；**不是全平台搜索**；
+- 返回：
+
+```json
+[
+  {
+    "platform": "zhihuishu",
+    "id": "PKaQP6z7ra",
+    "name": "何毅",
+    "nick": "在何之洲",
+    "avatar": "https://image.zhihuishu.com/...",
+    "sources": [],
+    "direct": true
+  }
+]
+```
+
+- `sources`：此人出现的会话 id（学习通跨群聚合填；智慧树通讯录不含群 id，留空）；
+- `direct`：能否直接私聊（智慧树真人同学 true；学习通 false）；
+- `nick`：微信昵称（智慧树 TIM 资料）；群成员列表里也带同名字段；
+- `email`：预留字段，后续 email 找人接入后参与匹配，当前省略；
+- 服务端聚合缓存 60s；前端输入请 debounce（300ms 左右），别每键一击；
+- 头像仍按 4.5 节规则走代理（学习通域名）。
+
 ## 5. 发消息
 
 ```http

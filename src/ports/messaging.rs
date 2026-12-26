@@ -111,6 +111,9 @@ pub struct ConversationMember {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_id: Option<String>,
     pub name: String,
+    /// 平台昵称（智慧树 = 微信昵称）；真名在 `name`。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nick: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -307,6 +310,8 @@ pub struct MessagingCapabilities {
     pub add_members: bool,
     pub remove_members: bool,
     pub direct: bool,
+    /// 统一找人入口（`/messages/people`）是否可用。
+    pub people_search: bool,
 }
 
 impl MessagingCapabilities {
@@ -323,8 +328,65 @@ impl MessagingCapabilities {
             add_members: false,
             remove_members: false,
             direct: false,
+            people_search: false,
         }
     }
+}
+
+/// 统一「找人」结果：跨群/通讯录聚合后的一个人。
+/// `sources` 是此人出现的会话 id（学习通跨群聚合填；智慧树通讯录不含群 id，留空）。
+/// `email` 为后续 email 找人预留：有值时 also 参与匹配。
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MessagePerson {
+    pub platform: String,
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_id: Option<String>,
+    /// 真名（学习通成员名 / 智慧树 friendNickName）。
+    pub name: String,
+    /// 昵称（智慧树微信昵称）；无则省略。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nick: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+    #[serde(default)]
+    pub sources: Vec<String>,
+    /// 能否直接私聊（智慧树真人同学 true）。
+    #[serde(default)]
+    pub direct: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+}
+
+/// 找人匹配秩：`None` 不匹配；0 = id 精确/前缀，1 = 名字/昵称前缀，2 = 子串。
+/// 空查询匹配所有人（秩 2），供选择器列全量。
+pub fn person_match_rank(person: &MessagePerson, query: &str) -> Option<u8> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Some(2);
+    }
+    if person.id == q
+        || person.id.starts_with(q)
+        || person
+            .native_id
+            .as_deref()
+            .is_some_and(|n| n == q || n.starts_with(q))
+    {
+        return Some(0);
+    }
+    let lower = q.to_lowercase();
+    let starts = |s: &str| s.to_lowercase().starts_with(&lower);
+    let contains = |s: &str| s.to_lowercase().contains(&lower);
+    if starts(&person.name) || person.nick.as_deref().is_some_and(starts) {
+        return Some(1);
+    }
+    if contains(&person.name)
+        || person.nick.as_deref().is_some_and(contains)
+        || person.email.as_deref().is_some_and(contains)
+    {
+        return Some(2);
+    }
+    None
 }
 
 /// 平台描述。
@@ -387,6 +449,11 @@ pub trait MessagingBackend: Send + Sync {
 
     fn remove_member(&self, _conversation_id: &str, _member_id: &str) -> Result<()> {
         Err(anyhow!("平台 {} 不支持移除成员", self.platform()))
+    }
+
+    /// 统一找人：id/真名/昵称（/email）多轴匹配；默认空（不支持）。
+    fn search_people(&self, _query: &str) -> Result<Vec<MessagePerson>> {
+        Ok(Vec::new())
     }
 
     /// 平台描述（`MessageService` 汇总用）。
@@ -499,6 +566,36 @@ mod tests {
             "unknown",
             &url("https://a.easemob.com/x")
         ));
+    }
+
+    fn person(name: &str, nick: Option<&str>) -> MessagePerson {
+        MessagePerson {
+            platform: "t".into(),
+            id: "PKaQP6z7ra".into(),
+            native_id: Some("473292060".into()),
+            name: name.into(),
+            nick: nick.map(str::to_owned),
+            avatar: None,
+            sources: vec![],
+            direct: false,
+            email: None,
+        }
+    }
+
+    #[test]
+    fn person_match_axes_and_ranks() {
+        let p = person("何毅", Some("在何之洲"));
+        assert_eq!(person_match_rank(&p, "PKaQP6z7ra"), Some(0));
+        assert_eq!(person_match_rank(&p, "PKaQ"), Some(0));
+        assert_eq!(person_match_rank(&p, "473292060"), Some(0));
+        assert_eq!(person_match_rank(&p, "何毅"), Some(1));
+        assert_eq!(person_match_rank(&p, "在何"), Some(1));
+        assert_eq!(person_match_rank(&p, "之洲"), Some(2));
+        assert_eq!(person_match_rank(&p, "不存在"), None);
+        assert_eq!(person_match_rank(&p, "  "), Some(2));
+        let mut e = person("张三", None);
+        e.email = Some("zhangsan@example.com".into());
+        assert_eq!(person_match_rank(&e, "ZhangSan@Example"), Some(2));
     }
 
     #[test]

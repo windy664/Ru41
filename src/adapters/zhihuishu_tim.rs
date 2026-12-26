@@ -57,6 +57,14 @@ pub struct TimMember {
     pub role: Option<String>,
 }
 
+/// TIM 资料（昵称=微信名 / 头像）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimProfile {
+    pub id: String,
+    pub nick: Option<String>,
+    pub avatar: Option<String>,
+}
+
 /// 一条 TIM 群消息（拉取用）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimMessage {
@@ -315,15 +323,16 @@ impl TimConnection {
         Ok(members)
     }
 
-    async fn fill_profiles(&mut self, members: &mut [TimMember]) -> Result<()> {
-        if members.is_empty() {
-            return Ok(());
+    /// 批量拉 TIM 资料（微信昵称/头像）；找人入口与成员列表共用。
+    pub async fn fetch_profiles(&mut self, ids: &[String]) -> Result<Vec<TimProfile>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
         }
-        let user_items: Vec<Value> = members
+        let user_items: Vec<Value> = ids
             .iter()
-            .map(|member| {
+            .map(|id| {
                 json!({
-                    "To_Account": member.id,
+                    "To_Account": id,
                     "StandardSequence": 0,
                     "CustomSequence": 0
                 })
@@ -343,15 +352,18 @@ impl TimConnection {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        let mut out = Vec::new();
         for item in items {
             let Some(account) = item.get("To_Account").and_then(Value::as_str) else {
                 continue;
             };
-            let Some(member) = members.iter_mut().find(|member| member.id == account) else {
-                continue;
+            let mut profile = TimProfile {
+                id: account.to_owned(),
+                nick: None,
+                avatar: None,
             };
-            if let Some(profile) = item.get("ProfileItem").and_then(Value::as_array) {
-                for entry in profile {
+            if let Some(entries) = item.get("ProfileItem").and_then(Value::as_array) {
+                for entry in entries {
                     let tag = entry.get("Tag").and_then(Value::as_str).unwrap_or_default();
                     let value = entry
                         .get("Value")
@@ -359,14 +371,35 @@ impl TimConnection {
                         .unwrap_or_default();
                     match tag {
                         "Tag_Profile_IM_Nick" if !value.is_empty() => {
-                            member.name = value.to_owned();
+                            profile.nick = Some(value.to_owned());
                         }
                         "Tag_Profile_IM_Image" if !value.is_empty() => {
-                            member.avatar = Some(value.to_owned());
+                            profile.avatar = Some(value.to_owned());
                         }
                         _ => {}
                     }
                 }
+            }
+            out.push(profile);
+        }
+        Ok(out)
+    }
+
+    async fn fill_profiles(&mut self, members: &mut [TimMember]) -> Result<()> {
+        if members.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
+        let profiles = self.fetch_profiles(&ids).await?;
+        for member in members.iter_mut() {
+            let Some(profile) = profiles.iter().find(|p| p.id == member.id) else {
+                continue;
+            };
+            if let Some(nick) = &profile.nick {
+                member.name = nick.clone();
+            }
+            if profile.avatar.is_some() {
+                member.avatar = profile.avatar.clone();
             }
         }
         Ok(())

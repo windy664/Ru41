@@ -14,8 +14,8 @@ use ru41::{
         agent::BackendRegistry,
         messaging::{
             Conversation, ConversationKind, ConversationMember, ConversationMessage, HistoryPage,
-            MediaAttachment, MediaPayload, MediaRef, MessageKind, MessageMedia, MessagingBackend,
-            MessagingCapabilities, paginate_messages,
+            MediaAttachment, MediaPayload, MediaRef, MessageKind, MessageMedia, MessagePerson,
+            MessagingBackend, MessagingCapabilities, paginate_messages,
         },
         storage::TaskStore,
     },
@@ -35,7 +35,40 @@ impl MessagingBackend for Fake {
     }
 
     fn capabilities(&self) -> MessagingCapabilities {
-        MessagingCapabilities::chat_only()
+        let mut caps = MessagingCapabilities::chat_only();
+        caps.people_search = true;
+        caps
+    }
+
+    fn search_people(&self, query: &str) -> Result<Vec<MessagePerson>> {
+        let people = vec![
+            MessagePerson {
+                platform: "fake".into(),
+                id: "PKaQP6z7ra".into(),
+                native_id: None,
+                name: "何毅".into(),
+                nick: Some("在何之洲".into()),
+                avatar: None,
+                sources: vec!["c1".into()],
+                direct: true,
+                email: None,
+            },
+            MessagePerson {
+                platform: "fake".into(),
+                id: "u2".into(),
+                native_id: None,
+                name: "张三".into(),
+                nick: None,
+                avatar: None,
+                sources: vec![],
+                direct: false,
+                email: None,
+            },
+        ];
+        Ok(people
+            .into_iter()
+            .filter(|p| ru41::ports::messaging::person_match_rank(p, query).is_some())
+            .collect())
     }
 
     fn list_conversations(&self) -> Result<Vec<Conversation>> {
@@ -57,6 +90,7 @@ impl MessagingBackend for Fake {
             id: "u1".into(),
             native_id: None,
             name: "甲".into(),
+            nick: None,
             avatar: None,
             role: None,
         }])
@@ -392,5 +426,29 @@ async fn media_id_roundtrip_and_unknown_404() {
     assert_eq!(bytes.as_ref(), JPEG);
 
     let (status, _) = request(&app, "GET", "/api/v1/messages/media/m_unknown", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn people_search_axes_and_platform_filter() {
+    let app = setup();
+    let (status, body) = request(&app, "GET", "/api/v1/messages/people?q=何毅", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("何毅"));
+    assert!(!body.contains("张三"));
+
+    let (status, body) = request(&app, "GET", "/api/v1/messages/people?q=PKaQ", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("PKaQP6z7ra"));
+
+    let (status, body) = request(&app, "GET", "/api/v1/messages/people?q=之洲", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("在何之洲"));
+
+    let (status, body) = request(&app, "GET", "/api/v1/messages/people", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("张三"));
+
+    let (status, _) = request(&app, "GET", "/api/v1/messages/people?platform=nope", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
