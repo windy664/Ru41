@@ -535,6 +535,31 @@ async fn main() -> Result<()> {
     let school = env_or("RU41_ZHS_SCHOOL", SCHOOL_DEFAULT);
     let port = env_or("RU41_ZHS_PORT", "9222");
     let chrome = env_or("CHROME", "/usr/local/bin/zhihuishu-chromium");
+    // 2026-12-26 浏览器合并：设置后不再自己拉起 Chromium，而是连 ru41-browserd
+    // 的 headed 实例（ws://ru41-browser:3000/chromium?headed=1）。
+    let cdp_url = std::env::var("RU41_ZHS_CDP_URL")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+
+    if std::env::args().any(|a| a == "--connect-test") {
+        let url = cdp_url
+            .as_deref()
+            .context("--connect-test 需要 RU41_ZHS_CDP_URL")?;
+        let (browser, handler) = Browser::connect(url).await?;
+        tokio::spawn(async move {
+            let mut h = handler;
+            while let Some(event) = h.next().await {
+                if event.is_err() {
+                    break;
+                }
+            }
+        });
+        let page = browser.new_page("about:blank").await?;
+        let _ = page.clone().close().await;
+        println!("{}", serde_json::json!({"cdp": "ok", "url": url}));
+        return Ok(());
+    }
 
     if std::env::args().any(|a| a == "--verify-only") {
         let ok = verify_only(&cookies_path).await?;
@@ -543,57 +568,82 @@ async fn main() -> Result<()> {
     }
 
     let creds = load_creds(&creds_path)?;
-    let cas_ip = doh_ip(CAS_HOST).await?;
-    eprintln!("[sso-browser] CAS {CAS_HOST} → {cas_ip}");
 
-    // ⚠️ profile 目录必须每次全新：用 PID 命名时容器里 PID 会重复，
-    // 上一轮留下的登录态会被复用，冷启动测试变成假成功（2026-12-13 踩过）。
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let profile = format!("/tmp/zhs-sso-profile-{stamp}");
-    let child = Command::new(&chrome)
-        .process_group(0)
-        .args([
-            "--headless=new",
-            "--no-sandbox",
-            "--disable-dev-shm-usage",
-            "--disable-gpu",
-            "--no-first-run",
-            "--no-default-browser-check",
-            &format!("--remote-debugging-port={port}"),
-            "--remote-debugging-address=127.0.0.1",
-            &format!("--user-data-dir={profile}"),
-            &format!("--host-resolver-rules=MAP {CAS_HOST} {cas_ip}"),
-            "about:blank",
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("拉起 Chromium 失败")?;
-    // 从这里开始，任何路径（包括 `?` 提前返回）退出都会清理浏览器与 profile。
-    let mut guard = ChromeGuard::new(child, profile.clone());
-
-    let mut browser = None;
-    for _ in 0..40 {
-        match Browser::connect(format!("http://127.0.0.1:{port}")).await {
-            Ok((b, h)) => {
-                tokio::spawn(async move {
-                    let mut h = h;
-                    while let Some(event) = h.next().await {
-                        if event.is_err() {
-                            break;
+    let mut guard: Option<ChromeGuard> = None;
+    let mut browser = if let Some(url) = cdp_url.as_deref() {
+        eprintln!("[sso-browser] 连接共享浏览器 {url}");
+        let mut connected = None;
+        for _ in 0..40 {
+            match Browser::connect(url).await {
+                Ok((b, h)) => {
+                    tokio::spawn(async move {
+                        let mut h = h;
+                        while let Some(event) = h.next().await {
+                            if event.is_err() {
+                                break;
+                            }
                         }
-                    }
-                });
-                browser = Some(b);
-                break;
+                    });
+                    connected = Some(b);
+                    break;
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(500)).await,
             }
-            Err(_) => tokio::time::sleep(Duration::from_millis(500)).await,
         }
-    }
-    let mut browser = browser.ok_or_else(|| anyhow::anyhow!("CDP 端口没起来"))?;
+        connected.context("共享浏览器 CDP 连接失败")?
+    } else {
+        let cas_ip = doh_ip(CAS_HOST).await?;
+        eprintln!("[sso-browser] CAS {CAS_HOST} → {cas_ip}");
+
+        // ⚠️ profile 目录必须每次全新：用 PID 命名时容器里 PID 会重复，
+        // 上一轮留下的登录态会被复用，冷启动测试变成假成功（2026-12-13 踩过）。
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let profile = format!("/tmp/zhs-sso-profile-{stamp}");
+        let child = Command::new(&chrome)
+            .process_group(0)
+            .args([
+                "--headless=new",
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                "--disable-gpu",
+                "--no-first-run",
+                "--no-default-browser-check",
+                &format!("--remote-debugging-port={port}"),
+                "--remote-debugging-address=127.0.0.1",
+                &format!("--user-data-dir={profile}"),
+                &format!("--host-resolver-rules=MAP {CAS_HOST} {cas_ip}"),
+                "about:blank",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("拉起 Chromium 失败")?;
+        // 从这里开始，任何路径（包括 `?` 提前返回）退出都会清理浏览器与 profile。
+        guard = Some(ChromeGuard::new(child, profile.clone()));
+
+        let mut connected = None;
+        for _ in 0..40 {
+            match Browser::connect(format!("http://127.0.0.1:{port}")).await {
+                Ok((b, h)) => {
+                    tokio::spawn(async move {
+                        let mut h = h;
+                        while let Some(event) = h.next().await {
+                            if event.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    connected = Some(b);
+                    break;
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(500)).await,
+            }
+        }
+        connected.context("CDP 端口没起来")?
+    };
     let page = browser.new_page("about:blank").await?;
     let mut seen: std::collections::BTreeMap<(String, String), serde_json::Value> =
         std::collections::BTreeMap::new();
@@ -626,7 +676,14 @@ async fn main() -> Result<()> {
     if in_app {
         eprintln!("[sso-browser] 已在登录态内（{landed_url}），直接导出 cookie");
         absorb(&mut seen, &page.get_cookies().await?);
-        return export_and_exit(&page, &cookies_path, &mut guard, &mut browser, &mut seen).await;
+        return export_and_exit(
+            &page,
+            &cookies_path,
+            guard.as_mut(),
+            &mut browser,
+            &mut seen,
+        )
+        .await;
     }
 
     // 直连 authorize 时通常已经落在 CAS 登录页，那就跳过机构登录 UI；
@@ -819,7 +876,14 @@ async fn main() -> Result<()> {
         }
     }
 
-    export_and_exit(&page, &cookies_path, &mut guard, &mut browser, &mut seen).await
+    export_and_exit(
+        &page,
+        &cookies_path,
+        guard.as_mut(),
+        &mut browser,
+        &mut seen,
+    )
+    .await
 }
 
 /// 导出全部 cookie，按 Playwright storage_state 写回（0600 + 原子替换），打印结果并收尾。
@@ -852,7 +916,7 @@ fn absorb(
 async fn export_and_exit(
     page: &Page,
     cookies_path: &PathBuf,
-    guard: &mut ChromeGuard,
+    guard: Option<&mut ChromeGuard>,
     browser: &mut Browser,
     seen: &mut std::collections::BTreeMap<(String, String), serde_json::Value>,
 ) -> Result<()> {
@@ -878,8 +942,13 @@ async fn export_and_exit(
         })
     );
 
-    // 先试优雅关闭（限时，避免 CDP 挂住拖住清理），再整组强杀 + 删 profile。
-    let _ = tokio::time::timeout(Duration::from_secs(3), browser.close()).await;
-    guard.cleanup();
+    if let Some(guard) = guard {
+        // 自己拉起的 Chromium：优雅关闭 + 整组强杀 + 删 profile。
+        let _ = tokio::time::timeout(Duration::from_secs(3), browser.close()).await;
+        guard.cleanup();
+    } else {
+        // 共享浏览器：只关自己的页面，绝不关浏览器（关掉会带走 sidecar 的刷课/采集连接）。
+        let _ = page.clone().close().await;
+    }
     Ok(())
 }

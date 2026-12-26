@@ -8,11 +8,13 @@ Type=oneshot
 # 工作目录须含 config.ini(账密) / data/ / scripts/ ; 镜像 zhihuishu-sidecar:local 已 build 或 load
 WorkingDirectory=%h/Projects/zhihuishu-sidecar
 ExecStart=/usr/bin/docker run --rm \
+  --network ru41-net \
+  -e RU41_BROWSER_CDP_URL=ws://ru41-browser:3000/chromium?headed=1 \
   -v %h/Projects/zhihuishu-sidecar/config.ini:/app/config.ini:ro \
   -v %h/Projects/zhihuishu-sidecar/data:/app/data \
   -v %h/Projects/zhihuishu-sidecar/scripts:/scripts:ro \
   zhihuishu-sidecar:local \
-  sh -c 'Xvfb :99 -screen 0 1600x900x24 -nolisten tcp & XPID=$!; sleep 1.5; DISPLAY=:99 python -u /scripts/collector.py; kill $XPID 2>/dev/null'
+  python -u /scripts/ru41_run.py /scripts/collector.py
 # 全量采集实测 ~195s; 放宽到 15 分钟防网络抖动误杀
 TimeoutStartSec=900
 # 失败自动重试：智慧树登录偶尔是网络超时（2026-11-15 09:55 与 23:33 两次

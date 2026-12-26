@@ -1,11 +1,17 @@
 # zhihuishu-sidecar
 
-智慧树水课视频挂机 sidecar：Autovisor 跑在官方 Playwright 镜像里，Xvfb 有头模式。
+智慧树水课视频挂机 sidecar：Autovisor/自研脚本的 Playwright 逻辑，浏览器由 Ru41 的 Rust
+`ru41-browserd`（headed 实例）提供（2026-12-26 起不再自己起 Chromium/Xvfb）。
 
 - 调研与决策：`../../docs/zhihuishu-recon.md`
 - 部署约定：Ru41 `../../deploy/README.md` §5 —— 重依赖（浏览器/Python）独立 sidecar 镜像，与 Ru41 零网络耦合
 - 上游：https://github.com/CXRunfree/Autovisor （pinned `5c71562`，2026-10-18）
-- 浏览器：镜像内 Chromium，经 `/usr/local/bin/zhihuishu-chromium` symlink 提供给 `EXE_PATH`
+- 浏览器：**2026-12-26 起不再由 sidecar 自己 launch**。sidecar 的 Playwright 通过
+  `RU41_BROWSER_CDP_URL=ws://ru41-browser:3000/chromium?headed=1` 连接 Ru41 的
+  Rust `ru41-browserd` headed 实例；容器内没有 chromium/Xvfb 进程。入口统一走
+  `scripts/ru41_run.py`（把 Autovisor 的 `create_browser_session` 替换成
+  `connect_over_cdp`，每次独立 context、关闭只关 context）。
+- 历史：镜像内 Chromium 仍存在（编译/兜底用），但正常路径不再启动它。
 
 ## 登录态不归 sidecar（2026-12-12）
 

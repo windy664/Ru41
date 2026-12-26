@@ -7,16 +7,17 @@ Type=simple
 WorkingDirectory=%h/Projects/zhihuishu-sidecar
 # 容器名固定, 先清掉可能残留的(上次被 kill 时 --rm 可能没跑到)
 ExecStartPre=-/usr/bin/docker rm -f ru41-sidecar
-# 常驻容器: 带 Playwright + Xvfb, 跑 sidecar 的 HTTP 服务
+# 常驻容器: Playwright 客户端（浏览器由 ru41-browserd 提供），跑 sidecar 的 HTTP 服务
 # 网络用 ru41-net —— ru41 的容器用容器名 ru41-sidecar 直接访问, 不走宿主端口。
 ExecStart=/usr/bin/docker run --rm --name ru41-sidecar \
+  -e RU41_BROWSER_CDP_URL=ws://ru41-browser:3000/chromium?headed=1 \
   --network ru41-net \
   -v %h/Projects/zhihuishu-sidecar/config.ini:/app/config.ini:ro \
   -v %h/Projects/zhihuishu-sidecar/data:/app/data \
   -v %h/Projects/zhihuishu-sidecar/logs:/app/logs \
   -v %h/Projects/zhihuishu-sidecar/scripts:/scripts:ro \
   zhihuishu-sidecar:local \
-  sh -c 'Xvfb :99 -screen 0 1600x900x24 -nolisten tcp & XPID=$!; sleep 1.5; DISPLAY=:99 python -u /scripts/serve.py --port 9100; kill $XPID 2>/dev/null'
+  python -u /scripts/ru41_run.py /scripts/serve.py --port 9100
 Restart=always
 RestartSec=5
 # 容器起停有开销, 给足启动宽限

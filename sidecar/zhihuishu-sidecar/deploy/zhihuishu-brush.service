@@ -19,12 +19,14 @@ Type=oneshot
 # 所以这两条线自己实现(见 docs/zhihuishu-watch.md)。
 WorkingDirectory=%h/Projects/zhihuishu-sidecar
 ExecStart=/usr/bin/docker run --rm \
+  --network ru41-net \
+  -e RU41_BROWSER_CDP_URL=ws://ru41-browser:3000/chromium?headed=1 \
   -v %h/Projects/zhihuishu-sidecar/config.ini:/app/config.ini:ro \
   -v %h/Projects/zhihuishu-sidecar/data:/app/data \
   -v %h/Projects/zhihuishu-sidecar/logs:/app/logs \
   -v %h/Projects/zhihuishu-sidecar/scripts:/scripts:ro \
   zhihuishu-sidecar:local \
-  sh -c 'Xvfb :99 -screen 0 1600x900x24 -nolisten tcp & XPID=$!; sleep 1.5; DISPLAY=:99 python -u /scripts/brush_courses.py --total-minutes 120; kill $XPID 2>/dev/null'
+  python -u /scripts/ru41_run.py /scripts/brush_courses.py --total-minutes 120
 # 每门课的时长由 config.ini 的 limitMaxTime 兜底(现为 90min/课), 但**整轮**
 # 由 --total-minutes 兜住(120 分钟): 否则「每门 90 分钟 × 5 门」会超过
 # TimeoutStartSec 被 systemd 杀在半路 —— 进度只涨一半, 下一轮又从头来。

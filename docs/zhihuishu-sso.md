@@ -176,6 +176,20 @@ HTTP 链路能在会话还活着时续期，但**网页会话整体过期后必�
 
 也就是说**平时零浏览器**，只有会话真的过期才拉起一次。
 
+**2026-12-26 起接共享浏览器**：`zhihuishu-login.sh` 给 `zhs-sso-browser` 传
+`RU41_ZHS_CDP_URL=ws://ru41-browser:3000/chromium?headed=1`，冷启动直接连
+Rust `ru41-browserd` 的 headed 实例（不再自己起 chromium/Xvfb/profile）；
+不传该变量时保留旧的「自起 chromium」兜底。`zhs-sso-browser --connect-test`
+可单独验证 CDP 连接。
+
+⚠️ **只看 polymas 会漏掉「网页会话先掉」这种情况**（2026-12-26 事故）：`ai-poly` 的寿命
+比 onlineweb/passport 网页会话长，`--verify-only` 一直返回 200，登录定时器于是从不拉起
+浏览器；而采集器用真浏览器打开 passport 一看，网页会话已掉 ⇒ 连续两轮「仍停在登录域」，
+作业停更两天。修法：采集器（`zhs_session.ensure_login`）在浏览器复检门户后，把结论写进
+cookies.json 同级的 `login_probe.json`（`portal_ok` / `ts`）；`zhihuishu-login.sh` 先看探针，
+`portal_ok=false` 时即便 polymas 验活通过也强制走一次完整浏览器登录，成功后删掉探针
+（下一轮采集按实际结果重写），避免每 30 分钟对着 CAS 反复登录。
+
 ⚠️ 宿主脚本带 `trap cleanup EXIT`（杀 `[z]hs-sso-profile` + 删临时 profile）作为最后一道闸；
 `pkill` 与 `rm` 必须拆成两条 `docker exec`——同一条 `sh -c` 的命令行里含 profile 路径会被
 `pkill -f` 匹配到自己，rm 永远跑不到。脚本副本在仓库 `deploy/zhihuishu-login.sh`。

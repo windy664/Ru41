@@ -56,6 +56,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from playwright.async_api import async_playwright  # noqa: E402
 
+CDP_URL = os.environ.get(
+    "RU41_BROWSER_CDP_URL", "ws://ru41-browser:3000/chromium?headed=1"
+)
+
 API = "https://gzus.aihaoke.net"
 LOGIN = (
     "https://passport.aihaoke.net/auth/login"
@@ -120,14 +124,7 @@ async def login() -> list[dict]:
     if not tgt:
         raise RuntimeError("没有 CAS_TGT(宿主 unit 从 jwxt 的 session.json 里取)")
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(
-            headless=False,
-            args=[
-                "--window-size=1600,900",
-                f"--host-resolver-rules={HOST_RULES}",
-                "--no-sandbox",
-            ],
-        )
+        browser = await pw.chromium.connect_over_cdp(CDP_URL)
         ctx = await browser.new_context(user_agent=BROWSER_UA)
         await ctx.add_cookies(
             [{"name": "CASTGC", "value": tgt, "domain": ".gzus.edu.cn", "path": "/"}]
@@ -154,7 +151,7 @@ async def login() -> list[dict]:
                 await page.wait_for_timeout(4_000)
             raise RuntimeError(f"没拿到 haoke-token, 停在 {last_url}")
         finally:
-            await browser.close()
+            await ctx.close()
 
 
 def task_list_payload(class_id: int, column_id: int) -> dict:
@@ -329,14 +326,7 @@ async def main_async() -> int:
 
     results = []
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(
-            headless=False,
-            args=[
-                "--window-size=1600,900",
-                f"--host-resolver-rules={HOST_RULES}",
-                "--no-sandbox",
-            ],
-        )
+        browser = await pw.chromium.connect_over_cdp(CDP_URL)
         ctx = await browser.new_context(user_agent=BROWSER_UA)
         for c in cookies:
             try:
@@ -358,7 +348,7 @@ async def main_async() -> int:
                 )
                 results.append({"taskId": t["taskId"], "name": t["taskName"], "ok": ok})
         finally:
-            await browser.close()
+            await ctx.close()
 
     # 回查进度(以平台记的为准)
     after = list_tasks(cookies, args.class_id, args.column_id)

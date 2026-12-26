@@ -13,8 +13,19 @@ sidecar 镜像里 playwright 的 `chromium-1248`）。
 | `GET /content?url=&waitUntil=&timeout=` | 同上（query 版） |
 | `POST /screenshot` `{"url","options":{"type":"jpeg\|png","quality":80,"fullPage":true}}` | 截图，返回 `image/*` |
 | `GET /screenshot?url=&type=&quality=&fullPage=true` | 同上（query 版） |
-| `GET /chromium`（WebSocket） | 浏览器级 CDP 代理，给 pi-chrome-use 的 `BU_CDP_WS` 用 |
-| `GET /health` / `GET /pressure` | `{"ok":true,"chrome":bool,"active":n}` |
+| `GET /chromium`（WebSocket） | 浏览器级 CDP 代理；`?headed=1` 用 headed 实例 |
+| `GET /json/version` / `GET /json/list` | DevTools HTTP 透传（`?headed=1` 选实例），给 Playwright/CDP 客户端做 target 发现 |
+| `GET /health` / `GET /pressure` | `{"ok":true,"headless":bool,"headed":bool,"active":n}` |
+
+### 两套实例（2026-12-26 起）
+
+- **headless**：`/content`、`/screenshot` 用；`--headless=new`。
+- **headed**：CDP 自动化用（`/chromium?headed=1`、`/json/*?headed=1`），
+  容器内自起 `Xvfb`，Chromium 不加 `--headless` —— sidecar 的 Playwright
+  刷课/采集保持原来的 headed 行为，但浏览器进程由这里（Rust）统一管理。
+- sidecar 不再自带 chromium/Xvfb：`RU41_BROWSER_CDP_URL=ws://ru41-browser:3000/chromium?headed=1`
+  时，`scripts/ru41_run.py` 把 Autovisor 的 `create_browser_session` 替换成
+  `connect_over_cdp`（每次独立 context，关会话只关 context）。
 
 - `waitUntil`：`load`（默认）/ `domcontentloaded` / `networkidle0` / `networkidle2`
   （`networkidle` 按 `networkidle0` 处理；超时不报错，返回当前页面并打日志）
@@ -34,6 +45,8 @@ sidecar 镜像里 playwright 的 `chromium-1248`）。
 | `RU41_BROWSER_MAX_CONCURRENT` | `4` | HTTP 渲染并发上限 |
 | `RU41_BROWSER_WIDTH` / `HEIGHT` | `1280` / `800` | 视口 |
 | `RU41_BROWSER_PROFILE_ROOT` | `/tmp` | 临时 profile 根目录（退出/启动时清理 `ru41-browserd-profile-*`） |
+| `RU41_BROWSER_XVFB` / `RU41_BROWSER_DISPLAY` | `Xvfb` / `:99` | headed 实例的虚拟显示 |
+| `RU41_BROWSER_HOST_RESOLVER` | 空 | 透传 `--host-resolver-rules`（学校域名等） |
 
 ## 构建（musl 静态，容器是 jammy/glibc 2.35）
 

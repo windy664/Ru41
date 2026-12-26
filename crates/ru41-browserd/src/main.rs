@@ -28,7 +28,7 @@ use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -64,6 +64,10 @@ struct Config {
     profile_root: String,
     proxy: Option<String>,
     no_proxy: Option<String>,
+    /// headed 实例用：Xvfb 可执行、显示号、额外 host-resolver 规则
+    xvfb_bin: String,
+    display: String,
+    host_resolver: Option<String>,
 }
 
 impl Config {
@@ -100,6 +104,9 @@ impl Config {
             // 不赌 Chromium 认不认大写 HTTP_PROXY（实测各发行版行为不一致）。
             proxy: env_proxy(),
             no_proxy: env_no_proxy(),
+            xvfb_bin: std::env::var("RU41_BROWSER_XVFB").unwrap_or_else(|_| "Xvfb".into()),
+            display: std::env::var("RU41_BROWSER_DISPLAY").unwrap_or_else(|_| ":99".into()),
+            host_resolver: env_any(&["RU41_BROWSER_HOST_RESOLVER"]),
         }
     }
 }
@@ -133,8 +140,35 @@ fn env_no_proxy() -> Option<String> {
 
 // ─────────────────────────── Chromium 进程 ───────────────────────────
 
+/// 两套实例：HTTP 渲染用 headless；CDP 自动化（sidecar Playwright）用 headed
+/// （Xvfb + 无 --headless），保证刷课/采集的页面行为与原来一致。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Headless,
+    Headed,
+}
+
+impl Mode {
+    fn port(self, cfg: &Config) -> u16 {
+        match self {
+            Mode::Headless => cfg.cdp_port,
+            Mode::Headed => cfg.cdp_port.saturating_add(1),
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Mode::Headless => "headless",
+            Mode::Headed => "headed",
+        }
+    }
+    fn is_headed(self) -> bool {
+        self == Mode::Headed
+    }
+}
+
 struct Chromium {
     child: std::process::Child,
+    xvfb: Option<std::process::Child>,
     profile: String,
     port: u16,
     browser_ws: String,
@@ -164,6 +198,12 @@ impl Drop for Chromium {
         if let Err(err) = self.child.wait() {
             eprintln!("[browserd] wait chromium {pid} 失败: {err}");
         }
+        if let Some(xvfb) = self.xvfb.as_mut() {
+            let xpid = xvfb.id() as i32;
+            unsafe { libc::kill(-xpid, libc::SIGKILL) };
+            let _ = xvfb.kill();
+            let _ = xvfb.wait();
+        }
         reap_zombies();
         for attempt in 1..=5 {
             match std::fs::remove_dir_all(&self.profile) {
@@ -178,14 +218,43 @@ impl Drop for Chromium {
     }
 }
 
-async fn launch_chrome(cfg: &Config) -> Result<Chromium> {
+async fn launch_chrome(cfg: &Config, mode: Mode) -> Result<Chromium> {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let profile = format!("{}/ru41-browserd-profile-{stamp}", cfg.profile_root);
+    let port = mode.port(cfg);
+    let mut xvfb = None;
+    if mode.is_headed() {
+        // headed 模式需要 X 显示（容器里没有图形会话）：起一个 Xvfb。
+        // 已有同显示号的 Xvfb（宿主/别的容器共享）时忽略启动失败。
+        let display = cfg.display.clone();
+        match Command::new(&cfg.xvfb_bin)
+            .process_group(0)
+            .args([
+                display.clone(),
+                "-screen".into(),
+                "0".into(),
+                format!(
+                    "{}x{}x24",
+                    cfg.viewport_w.max(1600),
+                    cfg.viewport_h.max(900)
+                ),
+                "-nolisten".into(),
+                "tcp".into(),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => xvfb = Some(child),
+            Err(err) => eprintln!("[browserd] 启动 Xvfb 失败（若已有显示可忽略）: {err}"),
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+
     let mut args: Vec<String> = vec![
-        "--headless=new".into(),
         "--no-sandbox".into(),
         "--disable-dev-shm-usage".into(),
         "--disable-gpu".into(),
@@ -196,11 +265,24 @@ async fn launch_chrome(cfg: &Config) -> Result<Chromium> {
         "--disable-component-update".into(),
         "--disable-sync".into(),
         "--metrics-recording-only".into(),
-        format!("--remote-debugging-port={}", cfg.cdp_port),
+        format!("--remote-debugging-port={port}"),
         "--remote-debugging-address=127.0.0.1".into(),
         format!("--user-data-dir={profile}"),
-        format!("--window-size={},{}", cfg.viewport_w, cfg.viewport_h),
     ];
+    if mode.is_headed() {
+        args.push(format!(
+            "--window-size={},{}",
+            cfg.viewport_w.max(1600),
+            cfg.viewport_h.max(900)
+        ));
+        args.push("--window-position=100,100".into());
+    } else {
+        args.push("--headless=new".into());
+        args.push(format!(
+            "--window-size={},{}",
+            cfg.viewport_w, cfg.viewport_h
+        ));
+    }
     if let Some(proxy) = &cfg.proxy {
         args.push(format!("--proxy-server={proxy}"));
         if let Some(no_proxy) = &cfg.no_proxy {
@@ -215,33 +297,47 @@ async fn launch_chrome(cfg: &Config) -> Result<Chromium> {
             }
         }
     }
+    if let Some(rules) = &cfg.host_resolver {
+        args.push(format!("--host-resolver-rules={rules}"));
+    }
     args.push("about:blank".into());
-    let child = Command::new(&cfg.chrome)
+
+    let mut command = Command::new(&cfg.chrome);
+    command
         .process_group(0)
         .args(&args)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    if mode.is_headed() {
+        command.env("DISPLAY", &cfg.display);
+    }
+    let mut child = command
         .spawn()
         .with_context(|| format!("拉起 Chromium 失败: {}", cfg.chrome))?;
-    let mut child = child;
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         if let Ok(Some(status)) = child.try_wait() {
+            if let Some(x) = xvfb.as_mut() {
+                let _ = x.kill();
+                let _ = x.wait();
+            }
             let _ = std::fs::remove_dir_all(&profile);
-            bail!("Chromium 启动即退出: {status:?}");
+            bail!("Chromium({}) 启动即退出: {status:?}", mode.label());
         }
-        if let Ok(v) = http_json(cfg.cdp_port, "/json/version").await {
+        if let Ok(v) = http_json(port, "/json/version").await {
             if let Some(ws) = v.get("webSocketDebuggerUrl").and_then(|x| x.as_str()) {
                 if !ws.is_empty() {
                     eprintln!(
-                        "[browserd] Chromium 就绪 pid={} cdp_port={}",
+                        "[browserd] Chromium({}) 就绪 pid={} cdp_port={}",
+                        mode.label(),
                         child.id(),
-                        cfg.cdp_port
+                        port
                     );
                     return Ok(Chromium {
                         child,
+                        xvfb,
                         profile,
-                        port: cfg.cdp_port,
+                        port,
                         browser_ws: ws.to_owned(),
                     });
                 }
@@ -252,8 +348,14 @@ async fn launch_chrome(cfg: &Config) -> Result<Chromium> {
             unsafe { libc::kill(-pid, libc::SIGKILL) };
             let _ = child.kill();
             let _ = child.wait();
+            if let Some(x) = xvfb.as_mut() {
+                let xpid = x.id() as i32;
+                unsafe { libc::kill(-xpid, libc::SIGKILL) };
+                let _ = x.kill();
+                let _ = x.wait();
+            }
             let _ = std::fs::remove_dir_all(&profile);
-            bail!("Chromium CDP 端口 {} 20s 内未就绪", cfg.cdp_port);
+            bail!("Chromium({}) CDP 端口 {} 20s 内未就绪", mode.label(), port);
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -266,7 +368,9 @@ struct AppState {
     sem: Arc<Semaphore>,
     active: AtomicUsize,
     last_activity: AtomicU64,
+    /// 每套 Mode 一个 Chromium 实例（headless / headed）
     chrome: Mutex<Option<Chromium>>,
+    headed: Mutex<Option<Chromium>>,
 }
 
 impl AppState {
@@ -278,6 +382,7 @@ impl AppState {
             active: AtomicUsize::new(0),
             last_activity: AtomicU64::new(epoch_secs()),
             chrome: Mutex::new(None),
+            headed: Mutex::new(None),
         }
     }
 
@@ -285,8 +390,15 @@ impl AppState {
         self.last_activity.store(epoch_secs(), Ordering::Relaxed);
     }
 
-    async fn ensure_chrome(&self) -> Result<(u16, String)> {
-        let mut guard = self.chrome.lock().await;
+    fn slot(&self, mode: Mode) -> &Mutex<Option<Chromium>> {
+        match mode {
+            Mode::Headless => &self.chrome,
+            Mode::Headed => &self.headed,
+        }
+    }
+
+    async fn ensure_chrome(&self, mode: Mode) -> Result<(u16, String)> {
+        let mut guard = self.slot(mode).lock().await;
         if let Some(c) = guard.as_mut() {
             if c.alive() {
                 self.touch();
@@ -294,7 +406,7 @@ impl AppState {
             }
         }
         *guard = None;
-        let c = launch_chrome(&self.cfg).await?;
+        let c = launch_chrome(&self.cfg, mode).await?;
         let out = (c.port, c.browser_ws.clone());
         *guard = Some(c);
         self.touch();
@@ -338,13 +450,18 @@ async fn reaper(state: Arc<AppState>) {
         if epoch_secs().saturating_sub(last) < idle_secs {
             continue;
         }
-        let mut guard = state.chrome.lock().await;
-        if state.active.load(Ordering::SeqCst) > 0 {
-            continue;
-        }
-        if let Some(c) = guard.take() {
-            eprintln!("[browserd] 空闲 {idle_secs}s，回收 Chromium");
-            drop(c);
+        for mode in [Mode::Headless, Mode::Headed] {
+            let mut guard = state.slot(mode).lock().await;
+            if state.active.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            if let Some(c) = guard.take() {
+                eprintln!(
+                    "[browserd] 空闲 {idle_secs}s，回收 Chromium({})",
+                    mode.label()
+                );
+                drop(c);
+            }
         }
     }
 }
@@ -857,7 +974,7 @@ async fn render(
         .map_err(|_| anyhow::anyhow!("并发信号量已关闭"))?;
     let _act = ActivityGuard::new(state);
 
-    let (port, browser_ws) = state.ensure_chrome().await?;
+    let (port, browser_ws) = state.ensure_chrome(Mode::Headless).await?;
 
     // 隔离上下文（默认 cookie 互不污染）；失败则退回默认上下文
     // ⚠️ 不要 disposeOnDetach：browser 级命令是「每条命令一个短连接」，
@@ -1094,18 +1211,55 @@ async fn get_screenshot(
 }
 
 async fn health(State(st): State<Arc<AppState>>) -> Json<Value> {
-    let running = {
+    let mut headless = false;
+    let mut headed = false;
+    {
         let mut guard = st.chrome.lock().await;
-        match guard.as_mut() {
-            Some(c) => c.alive(),
-            None => false,
+        if let Some(c) = guard.as_mut() {
+            headless = c.alive();
         }
-    };
+    }
+    {
+        let mut guard = st.headed.lock().await;
+        if let Some(c) = guard.as_mut() {
+            headed = c.alive();
+        }
+    }
     Json(json!({
         "ok": true,
-        "chrome": running,
+        "chrome": headless || headed,
+        "headless": headless,
+        "headed": headed,
         "active": st.active.load(Ordering::SeqCst),
     }))
+}
+
+fn mode_from_query(q: &HashMap<String, String>) -> Mode {
+    match q.get("headed").map(String::as_str) {
+        Some("1") | Some("true") | Some("yes") => Mode::Headed,
+        _ => Mode::Headless,
+    }
+}
+
+/// Playwright/CDP 客户端做 target 发现用的 DevTools HTTP 接口透传。
+async fn json_version(
+    State(st): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    let mode = mode_from_query(&q);
+    let (port, _) = st.ensure_chrome(mode).await?;
+    let v = http_json(port, "/json/version").await?;
+    Ok(Json(v).into_response())
+}
+
+async fn json_list(
+    State(st): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    let mode = mode_from_query(&q);
+    let (port, _) = st.ensure_chrome(mode).await?;
+    let v = http_json(port, "/json/list").await?;
+    Ok(Json(v).into_response())
 }
 
 // ─────────────────────────── CDP WebSocket 代理 ───────────────────────────
@@ -1143,17 +1297,22 @@ fn tungstenite_to_axum(m: TMessage) -> Result<Message> {
     })
 }
 
-async fn chromium_ws(ws: WebSocketUpgrade, State(st): State<Arc<AppState>>) -> Response {
+async fn chromium_ws(
+    ws: WebSocketUpgrade,
+    State(st): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let mode = mode_from_query(&q);
     ws.on_upgrade(move |socket| async move {
         let _act = ActivityGuard::new(&st);
-        if let Err(e) = proxy_cdp(st.clone(), socket).await {
-            eprintln!("[browserd] CDP 代理结束: {e:#}");
+        if let Err(e) = proxy_cdp(st.clone(), socket, mode).await {
+            eprintln!("[browserd] CDP 代理结束({}): {e:#}", mode.label());
         }
     })
 }
 
-async fn proxy_cdp(st: Arc<AppState>, client: WebSocket) -> Result<()> {
-    let (_, browser_ws) = st.ensure_chrome().await?;
+async fn proxy_cdp(st: Arc<AppState>, client: WebSocket, mode: Mode) -> Result<()> {
+    let (_, browser_ws) = st.ensure_chrome(mode).await?;
     let (upstream, _) = tokio_tungstenite::connect_async(&browser_ws)
         .await
         .with_context(|| format!("连接浏览器级 CDP 失败: {browser_ws}"))?;
@@ -1228,6 +1387,8 @@ async fn main() -> Result<()> {
         .route("/content", get(get_content).post(post_content))
         .route("/screenshot", get(get_screenshot).post(post_screenshot))
         .route("/chromium", get(chromium_ws))
+        .route("/json/version", get(json_version))
+        .route("/json/list", get(json_list))
         .route("/health", get(health))
         .route("/pressure", get(health))
         .with_state(state.clone());
@@ -1255,9 +1416,17 @@ async fn main() -> Result<()> {
                 _ = sigterm.recv() => {},
             }
             eprintln!("[browserd] 收到退出信号，清理 Chromium");
-            let mut guard = shutdown_state.chrome.lock().await;
-            if let Some(c) = guard.take() {
-                drop(c);
+            {
+                let mut guard = shutdown_state.chrome.lock().await;
+                if let Some(c) = guard.take() {
+                    drop(c);
+                }
+            }
+            {
+                let mut guard = shutdown_state.headed.lock().await;
+                if let Some(c) = guard.take() {
+                    drop(c);
+                }
             }
         })
         .await?;

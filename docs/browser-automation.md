@@ -11,6 +11,13 @@ Ru41 的 agent（pi）默认**没有**浏览器：它能跑 bash（curl/wget）�
 
 共享无头浏览器 `ru41-browser`（**ru41-browserd**: 纯 Rust + CDP，按需拉起 sidecar 镜像里的 chromium、空闲自动回收）提供 HTTP 接口：
 
+> **2026-12-26 浏览器合并已完成**：`ru41-sidecar`（Playwright/Python 的刷课、采集、
+> 签到值守）不再自己 launch Chromium/Xvfb，而是通过
+> `RU41_BROWSER_CDP_URL=ws://ru41-browser:3000/chromium?headed=1` 连 browserd 的
+> headed 实例。sidecar 容器里只剩 python 进程（`pgrep chrome` = 0）；
+> 浏览器进程、profile、Xvfb、回收全部由 Rust `ru41-browserd` 管理。
+> 每次脚本仍然拿到独立 browser context，关闭时只关 context，不会带走共享浏览器。
+
 ```bash
 curl -s http://ru41-browser:3000/content?url=<URL> | \
   python3 /usr/share/ru41/modules/shared-tools/skills/web-browser/snapshot.py --url <URL>
