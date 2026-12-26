@@ -1,13 +1,14 @@
 //! `/api/v1/affairs`：ehall 办事大厅页签、卡片与 launch 入口。
 
 use super::{ApiError, ApiState};
-use crate::app::affairs::AffairsService;
+use crate::app::affairs::{AffairsService, FormError};
 use axum::{
     Json,
     extract::{Path, Query, State},
     http::StatusCode,
 };
 use serde::Deserialize;
+use serde_json::Map;
 use serde_json::Value;
 
 #[derive(Default, Deserialize)]
@@ -69,5 +70,39 @@ pub(super) async fn launch(
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "affair_not_found"))?;
     Ok(Json(
         serde_json::to_value(launch).expect("launch serialize"),
+    ))
+}
+
+#[derive(Default, Deserialize)]
+pub(super) struct SubmitBody {
+    #[serde(default)]
+    values: Map<String, Value>,
+}
+
+pub(super) async fn form(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let service = service(&s)?;
+    match service.form(&id).await {
+        Ok(schema) => Ok(Json(serde_json::to_value(schema).expect("form serialize"))),
+        Err(FormError::NotFound) => Err(ApiError::new(StatusCode::NOT_FOUND, "affair_not_found")),
+        Err(FormError::NotForm) => Err(ApiError::new(StatusCode::BAD_REQUEST, "affair_not_form")),
+        Err(FormError::Upstream(error)) => {
+            eprintln!("[affairs] form {id} failed: {error:#}");
+            Err(ApiError::new(StatusCode::BAD_GATEWAY, error.to_string()))
+        }
+    }
+}
+
+pub(super) async fn submit(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+    Json(body): Json<SubmitBody>,
+) -> Result<Json<Value>, ApiError> {
+    let service = service(&s)?;
+    let result = service.submit(&id, &body.values).await;
+    Ok(Json(
+        serde_json::to_value(result).expect("submit serialize"),
     ))
 }

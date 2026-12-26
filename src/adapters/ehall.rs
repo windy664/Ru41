@@ -5,7 +5,7 @@
 //! 不把 Cookie/JWT 交给前端；launch 只返回一次性 ST 的启动 URL。
 
 use crate::{
-    adapters::cas_login::{CasClient, CasConfig, Session, host_of},
+    adapters::cas_login::{CasClient, CasConfig, Session, host_of, truncate},
     bootstrap::config::Config,
 };
 use anyhow::{Context, Result, bail};
@@ -125,6 +125,42 @@ impl EhallClient {
         if self.probe().await.is_ok() {
             return Ok(());
         }
+        self.refresh_session().await
+    }
+
+    /// BPM 页面/接口还要求 `/shiro-cas` 种下的 `BPM_SID`；只有 myPage 探活成功
+    /// 但缺这个 cookie 时要补一次验票。
+    pub async fn ensure_bpm(&self) -> Result<()> {
+        self.ensure().await?;
+        if self.cas.has_cookie("BPM_SID") {
+            return Ok(());
+        }
+        if let Some(tgt) = self.cas.load_session().cas_tgt
+            && self.establish(&tgt).await.is_ok()
+            && self.cas.has_cookie("BPM_SID")
+        {
+            return Ok(());
+        }
+        if let Some(tgt) = read_session(&self.jwxt_session_path).and_then(|s| s.cas_tgt) {
+            let _ = self.cas.persist_tgt(&tgt);
+            if self.establish(&tgt).await.is_ok() && self.cas.has_cookie("BPM_SID") {
+                return Ok(());
+            }
+        }
+        let tgt = self
+            .cas
+            .auto_login(3)
+            .await
+            .context("ehall 登录失败：需要有效 TGT 或 [sources.jwxt]/RU41_JWXT_* 账密")?;
+        self.establish(&tgt).await?;
+        anyhow::ensure!(
+            self.cas.has_cookie("BPM_SID"),
+            "ehall 验票后仍未拿到 BPM_SID"
+        );
+        Ok(())
+    }
+
+    async fn refresh_session(&self) -> Result<()> {
         let mut had_tgt = false;
         if let Some(tgt) = self.cas.load_session().cas_tgt {
             had_tgt = true;
@@ -153,6 +189,108 @@ impl EhallClient {
         self.establish(&tgt).await?;
         self.probe().await?;
         Ok(())
+    }
+
+    async fn refresh_bpm_session(&self) -> Result<()> {
+        let mut had_tgt = false;
+        if let Some(tgt) = self.cas.load_session().cas_tgt {
+            had_tgt = true;
+            if self.establish(&tgt).await.is_ok() && self.cas.has_cookie("BPM_SID") {
+                return Ok(());
+            }
+        }
+        if let Some(tgt) = read_session(&self.jwxt_session_path).and_then(|s| s.cas_tgt) {
+            had_tgt = true;
+            let _ = self.cas.persist_tgt(&tgt);
+            if self.establish(&tgt).await.is_ok() && self.cas.has_cookie("BPM_SID") {
+                return Ok(());
+            }
+        }
+        if had_tgt {
+            let _ = self.cas.clear_tgt();
+        }
+        let tgt = self
+            .cas
+            .auto_login(3)
+            .await
+            .context("ehall 登录失败：需要有效 TGT 或 [sources.jwxt]/RU41_JWXT_* 账密")?;
+        self.establish(&tgt).await?;
+        Ok(())
+    }
+
+    fn absolute_url(&self, url_or_path: &str) -> String {
+        if url_or_path.starts_with("http://") || url_or_path.starts_with("https://") {
+            url_or_path.to_owned()
+        } else if url_or_path.starts_with('/') {
+            format!("{}{}", self.base, url_or_path)
+        } else {
+            format!("{}/{}", self.base, url_or_path)
+        }
+    }
+
+    fn looks_like_login(final_url: &str, body: &str) -> bool {
+        final_url.contains("/lyuapServer/login")
+            || body.contains("lyuapServer/login")
+            || body.contains("id=\"fm1\"")
+            || body.contains("id='fm1'")
+    }
+
+    /// 带会话 GET 文本；BPM_SID 缺失或上游落回 CAS 登录页时自动重登一次。
+    pub async fn get_authed_text(&self, url_or_path: &str) -> Result<String> {
+        self.ensure_bpm().await?;
+        let url = self.absolute_url(url_or_path);
+        let (final_url, body) = self.cas.get_text(&url).await?;
+        if !Self::looks_like_login(&final_url, &body) && !body.contains("lyuapServer/login") {
+            return Ok(body);
+        }
+        self.refresh_bpm_session().await?;
+        let (final_url, body) = self.cas.get_text(&url).await?;
+        anyhow::ensure!(
+            !Self::looks_like_login(&final_url, &body),
+            "ehall 会话已失效（落点 {}）",
+            truncate(&final_url, 100)
+        );
+        Ok(body)
+    }
+
+    pub async fn get_path_json(&self, path: &str) -> Result<Value> {
+        let body = self.get_authed_text(path).await?;
+        serde_json::from_str(&body).context("ehall 响应不是合法 JSON")
+    }
+
+    /// 取 BPM 表单 HTML（`/bpm/r?wf_num=...&wf_processid=...`）。
+    pub async fn bpm_form_html(&self, card_url: &str) -> Result<String> {
+        let body = self.get_authed_text(card_url).await?;
+        anyhow::ensure!(
+            body.contains("linkeyform"),
+            "ehall 表单页面缺少 linkeyform（可能已关闭/无权限或页面异常）"
+        );
+        Ok(body)
+    }
+
+    /// 提交 BPM 表单。返回上游 JSON 文本。
+    pub async fn bpm_submit(&self, pairs: &[(String, String)]) -> Result<String> {
+        self.ensure_bpm().await?;
+        let url = format!("{}/bpm/r?wf_num=R_S003_B035", self.base);
+        let (final_url, body) = self.cas.post_form(&url, pairs).await?;
+        if !Self::looks_like_login(&final_url, &body) {
+            return Ok(body);
+        }
+        self.refresh_bpm_session().await?;
+        let (final_url, body) = self.cas.post_form(&url, pairs).await?;
+        anyhow::ensure!(
+            !Self::looks_like_login(&final_url, &body),
+            "ehall 会话已失效（落点 {}）",
+            truncate(&final_url, 100)
+        );
+        Ok(body)
+    }
+
+    /// GET `/xglckz/{path}` 并解析 JSON（学工动态表单接口）。
+    pub async fn xglckz_json(&self, path_and_query: &str) -> Result<Value> {
+        let path = format!("/xglckz/{}", path_and_query.trim_start_matches('/'));
+        let body = self.get_authed_text(&path).await?;
+        serde_json::from_str(&body).context("学工流程接口响应不是合法 JSON")
     }
 
     async fn establish(&self, tgt: &str) -> Result<()> {

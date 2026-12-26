@@ -135,6 +135,35 @@ impl CasClient {
     pub fn seed(&self, entries: &[(String, String, String)]) {
         self.jar.restore(entries);
     }
+    pub fn has_cookie(&self, name: &str) -> bool {
+        self.jar.snapshot().iter().any(|(_, key, _)| key == name)
+    }
+
+    /// 用同一个 cookie jar POST `application/x-www-form-urlencoded`。
+    pub async fn post_form(
+        &self,
+        url: &str,
+        pairs: &[(String, String)],
+    ) -> Result<(String, String)> {
+        let response = self
+            .http
+            .post(url)
+            .form(pairs)
+            .send()
+            .await
+            .with_context(|| format!("POST {} 失败", truncate(url, 120)))?;
+        let status = response.status();
+        let final_url = response.url().as_str().to_owned();
+        let body = response.text().await.context("读取响应体失败")?;
+        anyhow::ensure!(
+            status.is_success(),
+            "POST {} 返回 {status}（落点 {}）：{}",
+            truncate(url, 120),
+            truncate(&final_url, 120),
+            truncate(body.trim(), 200)
+        );
+        Ok((final_url, body))
+    }
 
     /// 读会话文件（**纯读**，不动 jar）。
     ///

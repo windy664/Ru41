@@ -693,12 +693,18 @@ async fn task_access_mode_is_validated_and_persisted() {
 #[tokio::test]
 async fn affairs_without_config_is_503() {
     let (router, _store) = setup();
-    for path in ["/api/v1/affairs", "/api/v1/affairs/tabs"] {
+    for path in [
+        "/api/v1/affairs",
+        "/api/v1/affairs/tabs",
+        "/api/v1/affairs/x/form",
+    ] {
         let (status, body) = get(&router, path).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}: {body}");
         assert!(body.contains("affairs_unavailable"), "{body}");
     }
-    let (status, body) = post_json(&router, "/api/v1/affairs/x/launch", "{}").await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(body.contains("affairs_unavailable"), "{body}");
+    for path in ["/api/v1/affairs/x/launch", "/api/v1/affairs/x/submit"] {
+        let (status, body) = post_json(&router, path, "{}").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}: {body}");
+        assert!(body.contains("affairs_unavailable"), "{body}");
+    }
 }

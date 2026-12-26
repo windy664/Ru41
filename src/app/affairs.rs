@@ -4,15 +4,22 @@
 //! 平台原始 JSON 直接透出。
 
 use crate::{
-    adapters::ehall::{EhallClient, EhallConfig},
+    adapters::{
+        bpm_form::{BpmForm, BpmFormSchema, BpmSchemaField, BpmSchemaOption},
+        ehall::{EhallClient, EhallConfig},
+    },
     bootstrap::config::Config,
 };
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::Value;
-use std::sync::Mutex;
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Mutex,
+};
 
 const CACHE_TTL_SECS: i64 = 600;
+const FORM_TTL_SECS: i64 = 1800;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct AffairsCategory {
@@ -60,9 +67,53 @@ struct Cache {
     cards: Vec<AffairsCard>,
 }
 
+enum PendingForm {
+    Bpm { form: BpmForm, at: i64 },
+    Xglckz { at: i64 },
+}
+
+#[derive(Debug)]
+pub enum FormError {
+    NotFound,
+    NotForm,
+    Upstream(anyhow::Error),
+}
+
+#[derive(Debug, Serialize)]
+pub struct AffairsSubmitResult {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub errors: Option<BTreeMap<String, String>>,
+}
+
+impl AffairsSubmitResult {
+    fn ok(message: impl Into<String>, instance_id: Option<String>) -> Self {
+        Self {
+            ok: true,
+            instance_id,
+            message: Some(message.into()),
+            errors: None,
+        }
+    }
+
+    fn fail(message: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            instance_id: None,
+            message: Some(message.into()),
+            errors: None,
+        }
+    }
+}
+
 pub struct AffairsService {
     client: EhallClient,
     cache: Mutex<Option<Cache>>,
+    pending: Mutex<HashMap<String, PendingForm>>,
 }
 
 impl AffairsService {
@@ -70,6 +121,7 @@ impl AffairsService {
         Ok(Self {
             client: EhallClient::new(EhallConfig::from_config(config)?),
             cache: Mutex::new(None),
+            pending: Mutex::new(HashMap::new()),
         })
     }
 
@@ -127,6 +179,110 @@ impl AffairsService {
             target,
             expires_at: crate::util::now() + 300,
         }))
+    }
+
+    /// 按需取表单 schema；同时缓存打开表单时的 `WF_DocUnid` 供提交使用。
+    pub async fn form(&self, id: &str) -> std::result::Result<BpmFormSchema, FormError> {
+        let cache = self.load().await.map_err(FormError::Upstream)?;
+        let Some(card) = cache.cards.into_iter().find(|card| card.id == id) else {
+            return Err(FormError::NotFound);
+        };
+        if card.kind != "form" {
+            return Err(FormError::NotForm);
+        }
+        let url = card.url.clone().unwrap_or_default();
+        let now = crate::util::now();
+        self.prune_pending(now);
+        if url.contains("/xglckz/") {
+            let schema = xglckz_schema(&self.client, &url)
+                .await
+                .map_err(FormError::Upstream)?;
+            self.pending
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(id.to_owned(), PendingForm::Xglckz { at: now });
+            return Ok(schema);
+        }
+        if url.contains("/bpm/r") || url.contains("wf_num=") {
+            let html = self
+                .client
+                .bpm_form_html(&url)
+                .await
+                .map_err(FormError::Upstream)?;
+            let form = BpmForm::parse(&html).map_err(FormError::Upstream)?;
+            let schema = form.schema.clone();
+            self.pending
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(id.to_owned(), PendingForm::Bpm { form, at: now });
+            return Ok(schema);
+        }
+        Err(FormError::Upstream(anyhow::anyhow!(
+            "不支持的办事项地址：{url}"
+        )))
+    }
+
+    pub async fn submit(
+        &self,
+        id: &str,
+        values: &serde_json::Map<String, Value>,
+    ) -> AffairsSubmitResult {
+        let now = crate::util::now();
+        self.prune_pending(now);
+        let pending = {
+            let guard = self
+                .pending
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.get(id).map(|item| match item {
+                PendingForm::Bpm { form, at } => PendingForm::Bpm {
+                    form: form.clone(),
+                    at: *at,
+                },
+                PendingForm::Xglckz { at } => PendingForm::Xglckz { at: *at },
+            })
+        };
+        let Some(pending) = pending else {
+            return AffairsSubmitResult::fail("表单已过期，请重新打开再提交");
+        };
+        match pending {
+            PendingForm::Xglckz { .. } => {
+                AffairsSubmitResult::fail("学工流程表单暂不支持原生提交，请在网页版办理")
+            }
+            PendingForm::Bpm { form, at } => {
+                if now - at >= FORM_TTL_SECS {
+                    return AffairsSubmitResult::fail("表单已过期，请重新打开再提交");
+                }
+                if form.schema.has_unsupported() {
+                    return AffairsSubmitResult::fail("该表单含暂不支持的控件，请在网页版办理");
+                }
+                let pairs = form.submit_pairs(values);
+                let doc_unid = pairs
+                    .iter()
+                    .find(|(key, _)| key == "WF_DocUnid")
+                    .map(|(_, value)| value.clone());
+                match self.client.bpm_submit(&pairs).await {
+                    Ok(body) => parse_bpm_submit_response(&body, doc_unid),
+                    Err(error) => {
+                        eprintln!("[affairs] BPM submit failed: {error:#}");
+                        AffairsSubmitResult::fail(format!(
+                            "提交失败：{}",
+                            crate::adapters::cas_login::truncate(&error.to_string(), 160)
+                        ))
+                    }
+                }
+            }
+        }
+    }
+
+    fn prune_pending(&self, now: i64) {
+        let mut guard = self
+            .pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.retain(|_, item| match item {
+            PendingForm::Bpm { at, .. } | PendingForm::Xglckz { at } => now - *at < FORM_TTL_SECS,
+        });
     }
 
     async fn load(&self) -> Result<CacheView> {
@@ -308,10 +464,450 @@ fn parse_cards(value: &Value, tabs: &[AffairsTab]) -> Vec<AffairsCard> {
         .collect()
 }
 
+fn parse_bpm_submit_response(body: &str, doc_unid: Option<String>) -> AffairsSubmitResult {
+    let trimmed = body.trim();
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+        let message = value
+            .get("msg")
+            .or_else(|| value.get("message"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .unwrap_or("申请已提交");
+        let ok = value
+            .get("Status")
+            .or_else(|| value.get("status"))
+            .and_then(Value::as_str)
+            .is_some_and(|status| status.eq_ignore_ascii_case("ok"))
+            || value.get("success").and_then(Value::as_bool) == Some(true)
+            || value.get("code").and_then(Value::as_i64) == Some(200);
+        if ok {
+            return AffairsSubmitResult::ok(message, doc_unid);
+        }
+        return AffairsSubmitResult::fail(message);
+    }
+    AffairsSubmitResult::fail(format!(
+        "提交失败：{}",
+        crate::adapters::cas_login::truncate(trimmed, 160)
+    ))
+}
+
+fn form_query(pairs: &[(&str, &str)]) -> String {
+    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    for (key, value) in pairs {
+        serializer.append_pair(key, value);
+    }
+    serializer.finish()
+}
+
+fn random_uuid() -> String {
+    use rand::Rng;
+    let mut rng = rand::rng();
+    let a = rng.random::<u32>();
+    let b = rng.random::<u16>();
+    let c = (rng.random::<u16>() & 0x0fff) | 0x4000;
+    let d = (rng.random::<u16>() & 0x3fff) | 0x8000;
+    let e = rng.random::<u64>() & 0xffff_ffff_ffff;
+    format!("{a:08x}-{b:04x}-{c:04x}-{d:04x}-{e:012x}")
+}
+
+fn json_str(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+fn json_bool(value: &Value, key: &str) -> bool {
+    value.get(key).and_then(Value::as_bool) == Some(true)
+        || value.get(key).and_then(Value::as_str) == Some("true")
+}
+
+fn json_tooltip(value: &Value) -> Option<String> {
+    let parts: Vec<&str> = ["zdsm", "zdts"]
+        .into_iter()
+        .filter_map(|key| value.get(key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("；"))
+}
+
+async fn xglckz_options(
+    client: &EhallClient,
+    cache: &mut HashMap<String, Vec<BpmSchemaOption>>,
+    data_tag: &str,
+    fallback: Option<&Value>,
+) -> Result<Vec<BpmSchemaOption>> {
+    if let Some(options) = parse_inline_options(fallback)
+        && !options.is_empty()
+    {
+        return Ok(options);
+    }
+    if data_tag.is_empty() {
+        return Ok(Vec::new());
+    }
+    if let Some(cached) = cache.get(data_tag) {
+        return Ok(cached.clone());
+    }
+    let query = form_query(&[("sign", data_tag)]);
+    let value = client
+        .xglckz_json(&format!(
+            "api/sm-dynamic-form/proData/selectDataList?{query}"
+        ))
+        .await?;
+    let mut options = Vec::new();
+    if let Some(items) = value.get("data").and_then(Value::as_array) {
+        for item in items {
+            let label = item
+                .get("LABEL")
+                .or_else(|| item.get("label"))
+                .or_else(|| item.get("MC"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            let value = item
+                .get("VALUE")
+                .or_else(|| item.get("value"))
+                .or_else(|| item.get("DM"))
+                .map(|v| match v {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                })
+                .unwrap_or_default();
+            if !label.is_empty() {
+                options.push(BpmSchemaOption { value, label });
+            }
+        }
+    }
+    cache.insert(data_tag.to_owned(), options.clone());
+    Ok(options)
+}
+
+fn parse_inline_options(value: Option<&Value>) -> Option<Vec<BpmSchemaOption>> {
+    let cs = value?;
+    let items = cs.get("dataSource").and_then(Value::as_array)?;
+    let mut options = Vec::new();
+    for item in items {
+        let label = item
+            .get("LABEL")
+            .or_else(|| item.get("label"))
+            .or_else(|| item.get("MC"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let value = item
+            .get("VALUE")
+            .or_else(|| item.get("value"))
+            .or_else(|| item.get("DM"))
+            .map(|v| match v {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            })
+            .unwrap_or_default();
+        if !label.is_empty() {
+            options.push(BpmSchemaOption { value, label });
+        }
+    }
+    Some(options)
+}
+
+async fn xglckz_schema(client: &EhallClient, card_url: &str) -> Result<BpmFormSchema> {
+    let query_part = card_url
+        .split_once('?')
+        .map(|(_, query)| query)
+        .unwrap_or("");
+    let process_id = url::form_urlencoded::parse(query_part.as_bytes())
+        .into_owned()
+        .find(|(key, _)| key == "processId")
+        .map(|(_, value)| value)
+        .context("学工流程卡片缺少 processId")?;
+    let lcsqid = random_uuid();
+    let params_query = form_query(&[
+        ("lcid", &process_id),
+        ("lcsqid", &lcsqid),
+        ("bpmjdid", ""),
+        ("isNewDocFlag", "true"),
+    ]);
+    let params = client
+        .xglckz_json(&format!(
+            "api/sm-bpm-expansion/processdefine/getProcessFormParams?{params_query}"
+        ))
+        .await
+        .context("获取学工流程表单参数失败")?;
+    let data = params.get("data").context("学工流程参数响应缺少 data")?;
+    if let Some(code) = data.get("code").and_then(Value::as_str)
+        && code != "1"
+    {
+        let message = data
+            .get("message")
+            .and_then(Value::as_str)
+            .or_else(|| params.get("message").and_then(Value::as_str))
+            .unwrap_or("不明原因");
+        bail!("学工流程不可用：{message}");
+    }
+    let process = data
+        .get("processInfo")
+        .context("学工流程参数缺少 processInfo")?;
+    let apply = data
+        .get("processApplyInfo")
+        .context("学工流程参数缺少 processApplyInfo")?;
+    let bdid = json_str(process, "bdid");
+    if bdid.is_empty() {
+        bail!("该学工流程未配置申请表单");
+    }
+    let title = {
+        let name = json_str(process, "lcmc");
+        if name.is_empty() {
+            "填写表单".to_owned()
+        } else {
+            name
+        }
+    };
+    let sqdxid = json_str(apply, "sqdxid");
+    let lcsqid_server = json_str(apply, "lcsqid");
+    let lcid = {
+        let value = json_str(apply, "lcid");
+        if value.is_empty() {
+            process_id.clone()
+        } else {
+            value
+        }
+    };
+    let pkid = json_str(apply, "stsqzjid");
+    let rwid = json_str(data, "rwid");
+
+    let zd_query = form_query(&[
+        ("id", &sqdxid),
+        ("bdid", &bdid),
+        ("isExistMuitLayout", "0"),
+        ("lcid", &lcid),
+        ("lcslid", &lcsqid_server),
+    ]);
+    let zd = client
+        .xglckz_json(&format!(
+            "api/sm-dynamic-form/dynamicShow/queryZdflInfo?{zd_query}"
+        ))
+        .await
+        .context("获取学工表单分类失败")?;
+    let categories = zd
+        .get("data")
+        .and_then(|data| data.get("categoryList"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut fields: Vec<BpmSchemaField> = Vec::new();
+    let mut used_keys: HashSet<String> = HashSet::new();
+    let mut option_cache: HashMap<String, Vec<BpmSchemaOption>> = HashMap::new();
+    for category in &categories {
+        let flid = json_str(category, "flid");
+        if flid.is_empty() {
+            continue;
+        }
+        let field_query = form_query(&[
+            ("id", &sqdxid),
+            ("bdid", &bdid),
+            ("type", "2"),
+            ("zdflid", &flid),
+            ("lcId", &lcid),
+            ("lcsqid", &lcsqid_server),
+            ("pkid", &pkid),
+            ("rwid", &rwid),
+        ]);
+        let value = client
+            .xglckz_json(&format!(
+                "api/sm-dynamic-form/dynamicShow/queryBdzdInfo?{field_query}"
+            ))
+            .await
+            .context("获取学工表单字段失败")?;
+        let Some(items) = value.get("data").and_then(Value::as_array) else {
+            continue;
+        };
+        for item in items {
+            let visible = json_str(item, "sfxs");
+            let editable = json_str(item, "sfbj");
+            if visible == "0" || editable != "1" {
+                continue;
+            }
+            let title = json_str(item, "title");
+            let stlm = json_str(item, "stlm");
+            if stlm.is_empty() {
+                continue;
+            }
+            let raw_type = json_str(item, "bdkjlx").to_ascii_lowercase();
+            let cs: Option<Value> = item
+                .get("bdkjcs")
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+                .and_then(|text| serde_json::from_str(text).ok());
+            let required = json_str(item, "sfbt") == "1"
+                || cs.as_ref().is_some_and(|c| json_bool(c, "required"));
+            let mut kind = match raw_type.as_str() {
+                "input" => "text".to_owned(),
+                "inputnumber" => "number".to_owned(),
+                "textarea" => "textarea".to_owned(),
+                "select" => "select".to_owned(),
+                "radio" => "radio".to_owned(),
+                "checkbox" => "checkbox".to_owned(),
+                "upload" => "upload".to_owned(),
+                "date" => "date".to_owned(),
+                "datetime" => "datetime".to_owned(),
+                "" => {
+                    if stlm.to_ascii_uppercase().contains("FJ")
+                        || title.contains("附件")
+                        || title.contains("上传")
+                    {
+                        "upload".to_owned()
+                    } else {
+                        "text".to_owned()
+                    }
+                }
+                other => other.to_owned(),
+            };
+            let mut options = Vec::new();
+            if matches!(kind.as_str(), "select" | "radio") {
+                let data_tag = cs
+                    .as_ref()
+                    .and_then(|c| c.get("dataTag"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                options = xglckz_options(client, &mut option_cache, &data_tag, cs.as_ref())
+                    .await
+                    .unwrap_or_default();
+                if options.is_empty() && kind == "select" {
+                    kind = "dynamic_select".to_owned();
+                }
+            }
+            if kind == "checkbox" {
+                let multiple = cs
+                    .as_ref()
+                    .and_then(|c| c.get("defaultValue"))
+                    .is_some_and(Value::is_array);
+                if multiple {
+                    kind = "checkbox_group".to_owned();
+                }
+            }
+            let mut placeholder = cs
+                .as_ref()
+                .and_then(|c| c.get("placeholder"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned);
+            let max_length = cs
+                .as_ref()
+                .and_then(|c| c.get("maxLength"))
+                .and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                })
+                .map(|v| v as usize);
+            let current = item
+                .get("value")
+                .and_then(|v| match v {
+                    Value::String(s) => Some(s.clone()),
+                    Value::Number(n) => Some(n.to_string()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let mut help = json_tooltip(item);
+            if matches!(kind.as_str(), "text" | "textarea" | "number")
+                && !current.is_empty()
+                && placeholder.is_none()
+            {
+                placeholder = Some(current.clone());
+                if help.is_none() {
+                    help = Some("已预填当前值，可修改".to_owned());
+                }
+            }
+            if matches!(kind.as_str(), "select" | "radio")
+                && !current.is_empty()
+                && let Some(pos) = options.iter().position(|o| o.value == current)
+                && pos > 0
+            {
+                let item = options.remove(pos);
+                options.insert(0, item);
+            }
+            let key = if used_keys.insert(stlm.clone()) {
+                stlm
+            } else {
+                let mut n = 2usize;
+                loop {
+                    let candidate = format!("{stlm}__{n}");
+                    if used_keys.insert(candidate.clone()) {
+                        break candidate;
+                    }
+                    n += 1;
+                }
+            };
+            fields.push(BpmSchemaField {
+                key,
+                label: if title.is_empty() {
+                    json_str(item, "stlm")
+                } else {
+                    title
+                },
+                kind,
+                required,
+                placeholder,
+                help,
+                options,
+                max_length,
+            });
+        }
+    }
+    if fields.is_empty() {
+        fields.push(BpmSchemaField {
+            key: "__confirm_submit".to_owned(),
+            label: "确认提交申请".to_owned(),
+            kind: "checkbox".to_owned(),
+            required: true,
+            placeholder: None,
+            help: Some("该事项无需填写字段，勾选后提交".to_owned()),
+            options: Vec::new(),
+            max_length: None,
+        });
+    }
+    Ok(BpmFormSchema {
+        title,
+        description: None,
+        submit_label: "提交".to_owned(),
+        fields,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn parses_bpm_submit_response() {
+        let ok = parse_bpm_submit_response(
+            r#"{"msg":"文档成功给环节用户处理!","Status":"ok"}"#,
+            Some("doc1".to_owned()),
+        );
+        assert!(ok.ok);
+        assert_eq!(ok.instance_id.as_deref(), Some("doc1"));
+        assert_eq!(ok.message.as_deref(), Some("文档成功给环节用户处理!"));
+
+        let fail = parse_bpm_submit_response(
+            r#"{"msg":"流程状态不允许提交","Status":"error"}"#,
+            Some("doc1".to_owned()),
+        );
+        assert!(!fail.ok);
+        assert_eq!(fail.message.as_deref(), Some("流程状态不允许提交"));
+
+        let raw = parse_bpm_submit_response("<html>login</html>", None);
+        assert!(!raw.ok);
+        assert!(raw.message.unwrap_or_default().contains("提交失败"));
+    }
 
     #[test]
     fn normalizes_tabs_and_cards() {

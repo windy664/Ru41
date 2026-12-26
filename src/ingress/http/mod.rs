@@ -303,6 +303,8 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/v1/timetable", get(timetable::show))
         .route("/api/v1/affairs/tabs", get(affairs::tabs))
         .route("/api/v1/affairs", get(affairs::list))
+        .route("/api/v1/affairs/{id}/form", get(affairs::form))
+        .route("/api/v1/affairs/{id}/submit", post(affairs::submit))
         .route("/api/v1/affairs/{id}/launch", post(affairs::launch))
         .route("/api/v1/consumers/{name}", get(consumers::get_consumer))
         .route(

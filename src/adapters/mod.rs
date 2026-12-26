@@ -1,5 +1,6 @@
 /// Agent 底座适配器：AgentBackend 的各类运行时实现。
 pub mod agent;
+pub mod bpm_form;
 /// 跨模块通用的外部信息来源协议（当前为 RSS/Atom feed）。
 pub mod cas;
 pub mod cas_login;
