@@ -88,8 +88,11 @@ bridge 纪律、技能包）见[动态插件开发指南](plugin-development.md)
 - 一个宿主镜像 `ru41:local`，多容器 = 同镜像不同入口：
   `ru41-<插件>`（各 tracker 轮询）、`ru41-qq`（网关）、`ru41-mimo-worker`
   （agent 执行）、`ru41-browser`（无头浏览器）、`ru41-todo-remind` /
-  `ru41-class-remind`（到点提醒）等；外部还有 mihomo（代理）与
+  `ru41-class-remind`（到点提醒）等；外部还有
   paraformer-asr（课堂录音转写，whisper.cpp 兼容接口）。
+  **出网（2026-12-26 起）**：由路由器规则路由，mihomo 容器已移除，容器不再注入
+  `HTTP_PROXY/HTTPS_PROXY/NO_PROXY`；直连 `example.com` / `huggingface.co` / `github.com`
+  实测 200。
 - 部署目录 bind mount：`~/ru41-mimo-smoke → /etc/ru41`（配置 + 插件 .so +
   技能包），`~/ru41-mimo-smoke/data → /data`（state.db、登录态、模型缓存）。
 - 日志分散在各容器：`docker logs ru41-<名> --since 5m`；没有总日志，排障

@@ -11,6 +11,10 @@ tags: [Ru41, Telegram, channel, notify, gateway]
 > **阶段 1（单向下发）与阶段 2（双向网关）均已实现**（提交 `f5ab03e`）。
 > 核心代码在 `src/channels/telegram/`；QQ 全功能参考 `src/channels/qq/`，单向通知参考 `src/channels/feishu.rs`。
 > 结论：Telegram 接入在 Ru41 现有架构下可行，**自研轻量适配器**（零新依赖），**接收侧长轮询**，**生产部署必须走 mihomo 代理**（实测直连不通）。
+>
+> **2026-12-26 更新**：生产机已移除 mihomo，出网改由路由器规则路由；但当前
+> `api.telegram.org` 直连仍不通（host 解析到 fake-ip `198.18.1.16` 后连接失败），
+> 需要路由器侧放通或另配代理。本文其余 mihomo 段落是 2026-11 的历史记录。
 
 ## 实现状态（2026-11-15）
 

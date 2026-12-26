@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # 重建指定容器并补上环境变量（值从参考容器里抄，不必把密钥写进命令行）。
 #
-# 用途：obsidian 容器要跑 AI 语义合并，需要底座供应商的密钥与出网代理，
+# 用途：obsidian 容器要跑 AI 语义合并，需要底座供应商的密钥，
 # 而这些变量原本只在 worker 容器里——roll.sh 从 inspect 恢复 env，
-# 不会凭空多给，所以得按 inspect 重���一次。
+# 不会凭空多给，所以得按 inspect 重建一次。
 #
 # 用法：./deploy/roll-set-env.sh <容器名> <参考容器名> [变量名...]
-#   例：./deploy/roll-set-env.sh ru41-obsidian ru41-mimo-worker MINIMAX_API_KEY HTTP_PROXY HTTPS_PROXY NO_PROXY
+#   例：./deploy/roll-set-env.sh ru41-obsidian ru41-mimo-worker MINIMAX_API_KEY
 set -euo pipefail
 
 TARGET_IMAGE="${RU41_IMAGE:-ru41:local}"

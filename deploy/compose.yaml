@@ -389,10 +389,7 @@ services:
         aliases: [ru41-browser]
     environment:
       HOME: /tmp
-      # 国际站点经 mihomo 代理（docker0 网关）；国内站点 GEOIP 直连。
-      HTTP_PROXY: http://172.17.0.1:7890
-      HTTPS_PROXY: http://172.17.0.1:7890
-      NO_PROXY: localhost,127.0.0.1
+      # 出网由路由器规则路由（2026-12-26 起不再有 mihomo，容器不注入代理环境变量）
       RU41_BROWSER_LISTEN: 0.0.0.0:3000
       RU41_BROWSER_CDP_PORT: "9222"
       RU41_BROWSER_IDLE_SECS: "120"
