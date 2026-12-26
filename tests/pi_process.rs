@@ -240,6 +240,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
 
 #[tokio::test]
 async fn accepts_json_wrapped_in_code_fence_or_prose() {
+    let _guard = SERIAL.lock().await;
     // Pi 没有输出 schema 强制：模型常把 JSON 包在 ```json 里或前后带说明。
     for body in [
         r#"printf '%s\n' '{"id":"ru41-prompt","type":"response","success":true,"data":{"disposition":"started"}}' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"```json\n{\"summary\":\"完成\"}\n```"}]}}' '{"type":"agent_settled","aborted":false}'"#,
@@ -295,6 +296,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
 
 #[tokio::test]
 async fn fatal_config_error_does_not_switch_model() {
+    let _guard = SERIAL.lock().await;
     // 密钥变量缺失属于配置错误：换模型也救不了，不该白跑一遍备用链。
     let dir = tempfile::tempdir().unwrap();
     let agent = PiAgent {
