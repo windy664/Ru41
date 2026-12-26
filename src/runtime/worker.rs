@@ -82,6 +82,15 @@ pub struct WorkReport {
 /// session_id 覆盖成后台那一轮——2026-11-12 定位上下文丢失时发现的坑。
 /// 聊天任务的 request_key 形如 `qq:msg:{msg_id}`，后台任务不是这个形状。
 fn conversation_key(task: &crate::domain::Task) -> Option<String> {
+    // 前端（GZSpace）聊天：`ui:conv:<会话 id>:msg:<消息 id>`。
+    // 会话 id 由前端生成并持久化，这里只负责把它映射成底座原生会话键，
+    // 让 pi 用 --fork 续接同一个会话；不需要通知路由。
+    if let Some(rest) = task.request_key.strip_prefix("ui:conv:")
+        && let Some((conversation, _)) = rest.split_once(":msg:")
+        && !conversation.is_empty()
+    {
+        return Some(format!("ui:{conversation}"));
+    }
     let route = task.notify.as_ref()?;
     let is_chat = task
         .request_key
@@ -648,6 +657,18 @@ mod tests {
     fn chat_messages_share_one_conversation_key() {
         let key = conversation_key(&task_with("qq:msg:abc", true));
         assert_eq!(key.as_deref(), Some("qq:user:U1"));
+    }
+
+    /// 前端聊天不依赖通知路由：会话 id 直接在 request_key 里，
+    /// 同一条会话的多轮消息映射到同一个底座原生会话。
+    #[test]
+    fn ui_chat_messages_share_the_frontend_conversation() {
+        let first = conversation_key(&task_with("ui:conv:c42:msg:1001", false));
+        let second = conversation_key(&task_with("ui:conv:c42:msg:1002", false));
+        assert_eq!(first.as_deref(), Some("ui:c42"));
+        assert_eq!(first, second);
+        assert!(conversation_key(&task_with("ui:conv::msg:1", false)).is_none());
+        assert!(conversation_key(&task_with("ui:1700000000", false)).is_none());
     }
 
     /// 后台推送任务（论文日报、RSS 日报…）不能占用用户的聊天会话：

@@ -267,23 +267,31 @@ impl PiAgent {
         } else {
             None
         };
-        // 与 codex 同一套技能落盘：有工具时只给索引，模型按需 Read SKILL.md；
-        // 无工具的纯文本任务读不了文件，仍内联全文。
+        // 技能落盘到 `.agents/skills/`。有工具时**交给 Pi 原生发现与索引**
+        // （2026-12-26 起不再由 Ru41 拼一份重复的技能索引——那份索引占了
+        //  prompt 的 90% 以上，把用户请求挤到末尾，弱模型直接看丢）。
+        // 无工具的纯文本任务读不了文件，才内联全文。
         crate::skills::materialize(&request.run_dir, skills)?;
+        let has_tools = self
+            .tools
+            .as_deref()
+            .is_some_and(|tools| !tools.trim().is_empty());
         let mut command = tokio::process::Command::new(&self.executable);
+        command.current_dir(&request.run_dir).args([
+            "--mode",
+            "rpc",
+            "--no-extensions",
+            "--no-mcp",
+            "--no-prompt-templates",
+            "--no-themes",
+            "--no-context-files",
+            "--no-approve",
+        ]);
+        if !has_tools {
+            // 纯文本任务没有工具，技能正文只能内联；别让 Pi 再列一份读不到的索引。
+            command.arg("--no-skills");
+        }
         command
-            .current_dir(&request.run_dir)
-            .args([
-                "--mode",
-                "rpc",
-                "--no-extensions",
-                "--no-mcp",
-                "--no-skills",
-                "--no-prompt-templates",
-                "--no-themes",
-                "--no-context-files",
-                "--no-approve",
-            ])
             .env("PI_TELEMETRY", "0")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -420,12 +428,9 @@ impl PiAgent {
         let mut stdin = child.stdin.take().context("Pi stdin missing")?;
         let stdout = child.stdout.take().context("Pi stdout missing")?;
         let mut stderr = child.stderr.take().context("Pi stderr missing")?;
-        let prompt = if self
-            .tools
-            .as_deref()
-            .is_some_and(|tools| !tools.trim().is_empty())
-        {
-            crate::skills::skills_index_prefix(skills) + &request.prompt
+        let prompt = if has_tools {
+            // Pi 自己会从工作目录的 `.agents/skills/` 发现技能并生成索引。
+            request.prompt.clone()
         } else {
             crate::skills::render_for_prompt(&request.prompt, skills)
         };

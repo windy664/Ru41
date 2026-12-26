@@ -167,6 +167,11 @@ async fn main() -> Result<()> {
                     token,
                     config.agent.default_backend().to_owned(),
                 )?
+                .with_chat_session_backend({
+                    let session =
+                        ru41::bootstrap::agents::chat_backend(&config.agent, Some("pi".into()));
+                    (session != "pi").then_some(session)
+                })
                 .with_todo_options(config.todo.options()?)
                 .with_knowledge(knowledge_service(&config).ok().flatten())
                 .with_calendar_cloud(calendar_cloud)
