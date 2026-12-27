@@ -368,9 +368,54 @@ impl TaskStore for PostgresTaskStore {
             let task = tx
                 .query_opt(
                     &format!(
-                        "SELECT {TASK_COLUMNS} FROM tasks WHERE backend_id=$2 AND contract=$3 AND status IN ('queued','retry_scheduled') AND available_at<=$1 AND (attempt_count<max_attempts OR (status='retry_scheduled' AND deferred_attempts<$4)) ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED"
+                        "SELECT {TASK_COLUMNS} FROM tasks WHERE backend_id=$2 AND contract=$3 AND request_key NOT LIKE 'ui:conv:%' AND status IN ('queued','retry_scheduled') AND available_at<=$1 AND (attempt_count<max_attempts OR (status='retry_scheduled' AND deferred_attempts<$4)) ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED"
                     ),
                     &[&now, &backend, &contract.as_str(), &MAX_DEFERRED_ATTEMPTS],
+                )?
+                .map(|row| task_from_row(&row))
+                .transpose()?;
+            let Some(task) = task else {
+                tx.commit()?;
+                return Ok(None);
+            };
+            let attempt_id: i64 = tx
+                .query_one(
+                    "INSERT INTO attempts(task_id,worker_id,status,started_at,backend_id,model,contract) VALUES($1,$2,'running',$3,$4,$5,$6) RETURNING id",
+                    &[&task.id, &worker, &now, &backend, &model, &contract.as_str()],
+                )?
+                .get(0);
+            tx.execute("UPDATE tasks SET status='running', attempt_count=attempt_count+1, active_attempt_id=$2, lease_until=$3, updated_at=now() WHERE id=$1", &[&task.id,&attempt_id,&(now+lease_secs)])?;
+            let task = get_task(&mut tx, task.id)?.context("claimed task missing")?;
+            tx.commit()?;
+            Ok(Some(Claim { task, attempt_id }))
+        })
+    }
+
+    fn claim_ui_by_id(
+        &self,
+        id: i64,
+        worker: &str,
+        backend: &str,
+        model: Option<&str>,
+        contract: RunContract,
+        now: i64,
+        lease_secs: i64,
+    ) -> Result<Option<Claim>> {
+        outside_runtime(|| {
+            anyhow::ensure!(
+                !worker.is_empty() && (1..=86400).contains(&lease_secs),
+                "invalid worker or lease"
+            );
+            let mut client = self.client()?;
+            let mut tx = client.transaction()?;
+            tx.execute("UPDATE attempts SET status='interrupted', finished_at=$1, error='worker lease expired' WHERE id IN (SELECT active_attempt_id FROM tasks WHERE status='running' AND lease_until<=$1)", &[&now])?;
+            tx.execute("UPDATE tasks SET status=CASE WHEN (attempt_count<max_attempts OR deferred_attempts<$2) THEN 'retry_scheduled' ELSE 'failed' END, available_at=$1, active_attempt_id=NULL, lease_until=NULL, last_error='worker lease expired', updated_at=now() WHERE status='running' AND lease_until<=$1", &[&now, &MAX_DEFERRED_ATTEMPTS])?;
+            let task = tx
+                .query_opt(
+                    &format!(
+                        "SELECT {TASK_COLUMNS} FROM tasks WHERE id=$2 AND request_key LIKE 'ui:conv:%' AND backend_id=$3 AND contract=$4 AND status IN ('queued','retry_scheduled') AND available_at<=$1 AND (attempt_count<max_attempts OR (status='retry_scheduled' AND deferred_attempts<$5)) FOR UPDATE"
+                    ),
+                    &[&now, &id, &backend, &contract.as_str(), &MAX_DEFERRED_ATTEMPTS],
                 )?
                 .map(|row| task_from_row(&row))
                 .transpose()?;

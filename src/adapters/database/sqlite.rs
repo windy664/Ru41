@@ -356,7 +356,42 @@ impl TaskStore for SqliteTaskStore {
         tx.execute("UPDATE tasks SET status=CASE WHEN (attempt_count<max_attempts OR deferred_attempts<?2) THEN 'retry_scheduled' ELSE 'failed' END, available_at=?1, active_attempt_id=NULL, lease_until=NULL, last_error='worker lease expired', updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE status='running' AND lease_until<=?1", params![now, MAX_DEFERRED_ATTEMPTS])?;
         // 认领：瞬态预算没烧完的照常认领；延后类（配额耗尽、跑太慢）
         // 走自己的预算——它的 attempt_count 已退回，不能被瞬态预算挡住。
-        let task = tx.query_row("SELECT * FROM tasks WHERE backend_id=?2 AND contract=?3 AND status IN ('queued','retry_scheduled') AND available_at<=?1 AND (attempt_count<max_attempts OR (status='retry_scheduled' AND deferred_attempts<?4)) ORDER BY id LIMIT 1", params![now,backend,contract.as_str(),MAX_DEFERRED_ATTEMPTS], task_from_row).optional()?;
+        // 前端交互任务由 `ru41 serve` 就地执行，不进后台 worker 池。
+        let task = tx.query_row("SELECT * FROM tasks WHERE backend_id=?2 AND contract=?3 AND request_key NOT LIKE 'ui:conv:%' AND status IN ('queued','retry_scheduled') AND available_at<=?1 AND (attempt_count<max_attempts OR (status='retry_scheduled' AND deferred_attempts<?4)) ORDER BY id LIMIT 1", params![now,backend,contract.as_str(),MAX_DEFERRED_ATTEMPTS], task_from_row).optional()?;
+        let Some(task) = task else {
+            tx.commit()?;
+            return Ok(None);
+        };
+        tx.execute(
+            "INSERT INTO attempts(task_id,worker_id,status,started_at,backend_id,model,contract) VALUES(?1,?2,'running',?3,?4,?5,?6)",
+            params![task.id, worker, now, backend, model, contract.as_str()],
+        )?;
+        let attempt_id = tx.last_insert_rowid();
+        tx.execute("UPDATE tasks SET status='running', attempt_count=attempt_count+1, active_attempt_id=?2, lease_until=?3, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1", params![task.id,attempt_id,now+lease_secs])?;
+        let task = get_task(&tx, task.id)?.context("claimed task missing")?;
+        tx.commit()?;
+        Ok(Some(Claim { task, attempt_id }))
+    }
+
+    fn claim_ui_by_id(
+        &self,
+        id: i64,
+        worker: &str,
+        backend: &str,
+        model: Option<&str>,
+        contract: RunContract,
+        now: i64,
+        lease_secs: i64,
+    ) -> Result<Option<Claim>> {
+        anyhow::ensure!(
+            !worker.is_empty() && (1..=86400).contains(&lease_secs),
+            "invalid worker or lease"
+        );
+        let mut connection = self.connection()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("UPDATE attempts SET status='interrupted', finished_at=?1, error='worker lease expired' WHERE id IN (SELECT active_attempt_id FROM tasks WHERE status='running' AND lease_until<=?1)", [now])?;
+        tx.execute("UPDATE tasks SET status=CASE WHEN (attempt_count<max_attempts OR deferred_attempts<?2) THEN 'retry_scheduled' ELSE 'failed' END, available_at=?1, active_attempt_id=NULL, lease_until=NULL, last_error='worker lease expired', updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE status='running' AND lease_until<=?1", params![now, MAX_DEFERRED_ATTEMPTS])?;
+        let task = tx.query_row("SELECT * FROM tasks WHERE id=?2 AND request_key LIKE 'ui:conv:%' AND backend_id=?3 AND contract=?4 AND status IN ('queued','retry_scheduled') AND available_at<=?1 AND (attempt_count<max_attempts OR (status='retry_scheduled' AND deferred_attempts<?5))", params![now,id,backend,contract.as_str(),MAX_DEFERRED_ATTEMPTS], task_from_row).optional()?;
         let Some(task) = task else {
             tx.commit()?;
             return Ok(None);

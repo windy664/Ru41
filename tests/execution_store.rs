@@ -1,6 +1,6 @@
 use ru41::{
     adapters::database::sqlite::SqliteTaskStore,
-    domain::{AgentResult, TaskStatus},
+    domain::{AgentResult, RunContract, TaskStatus},
     ports::storage::TaskStore,
 };
 use std::sync::{Arc, Barrier};
@@ -27,6 +27,41 @@ fn upgrade_preserves_v1_ids_and_cancelled_requests() {
     assert!(added.task.id > 42);
     let claim = store.claim("worker", 100, 30).unwrap().unwrap();
     assert_eq!(claim.task.id, added.task.id);
+}
+
+#[test]
+fn background_worker_skips_ui_tasks_and_api_claims_them_by_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let store = SqliteTaskStore::open(&path).unwrap();
+    let ui = store
+        .enqueue_for("ui:conv:c1:msg:1", "hi", "pi", RunContract::AnalysisV1)
+        .unwrap();
+    let bg = store
+        .enqueue_for("rss:digest:1", "bg", "pi", RunContract::AnalysisV1)
+        .unwrap();
+
+    // 后台 worker 只能拿到非 UI 任务。
+    let claim = store
+        .claim_for("worker", "pi", None, RunContract::AnalysisV1, 100, 30)
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.task.id, bg.task.id);
+
+    // API 可以按 id 直接认领 UI 任务。
+    let claim = store
+        .claim_ui_by_id(
+            ui.task.id,
+            "api",
+            "pi",
+            None,
+            RunContract::AnalysisV1,
+            100,
+            30,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.task.id, ui.task.id);
 }
 
 #[test]

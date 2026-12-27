@@ -66,6 +66,8 @@ pub struct ApiState {
     pub run_events: Option<Arc<dyn crate::ports::run_events::RunEventStore>>,
     /// ehall 办事卡片；None 时 `/affairs` 返回 503。
     pub affairs: Option<Arc<crate::app::affairs::AffairsService>>,
+    /// 前端交互聊天直连执行器；None 时退回任务队列（兼容旧部署）。
+    pub direct_chat: Option<Arc<crate::runtime::worker::DirectChat>>,
     token: Arc<str>,
 }
 impl ApiState {
@@ -104,6 +106,7 @@ impl ApiState {
             db_path: None,
             run_events: None,
             affairs: None,
+            direct_chat: None,
             token: token.into(),
         })
     }
@@ -176,6 +179,15 @@ impl ApiState {
         affairs: Option<Arc<crate::app::affairs::AffairsService>>,
     ) -> Self {
         self.affairs = affairs;
+        self
+    }
+
+    /// 挂载前端交互聊天直连执行器（`ru41 serve` 注入）。
+    pub fn with_direct_chat(
+        mut self,
+        direct_chat: Option<Arc<crate::runtime::worker::DirectChat>>,
+    ) -> Self {
+        self.direct_chat = direct_chat;
         self
     }
 }
@@ -513,7 +525,9 @@ async fn create_task(
     let store = s.store.clone();
     let mode = input.access_mode.clone();
     let model = input.model.clone();
+    let direct_chat = s.direct_chat.clone();
     let (key, prompt) = (input.key, input.prompt);
+    let interactive = key.starts_with("ui:conv:");
     let result = blocking(move || {
         let result = TaskService::new(store.clone()).enqueue_for(&key, &prompt, &backend)?;
         if let Some(mode) = mode {
@@ -535,6 +549,16 @@ async fn create_task(
         Ok(result)
     })
     .await?;
+    // 前端交互不走后台 worker：在 API 进程内就地认领并执行，流式事件仍写
+    // 同一份 run_events，前端照旧轮询 /tasks/{id} 或 /stream。
+    if interactive && let Some(chat) = direct_chat {
+        let task_id = result.task.id;
+        tokio::spawn(async move {
+            if let Err(error) = chat.run_task(task_id).await {
+                eprintln!("[api] direct chat task {task_id} failed: {error:#}");
+            }
+        });
+    }
     Ok((
         if result.created {
             StatusCode::CREATED

@@ -18,6 +18,7 @@ use std::{
 use tokio::sync::watch;
 
 /// Worker 执行配置：标识、运行目录、超时与租约/重试参数。
+#[derive(Clone)]
 pub struct WorkerConfig {
     pub worker_id: String,
     pub runs_dir: PathBuf,
@@ -99,6 +100,107 @@ fn conversation_key(task: &crate::domain::Task) -> Option<String> {
     is_chat.then(|| format!("{}:{}", route.channel, route.target))
 }
 
+/// API 进程内的交互任务执行器：只跑 `ui:conv:*`，不进后台 worker 池。
+///
+/// 与 Worker 共用同一套 attempt/租约/重试/活动流逻辑；差别只是“认领哪一条”
+/// 由 HTTP 请求直接指定，且后台 worker 的认领 SQL 明确排除 `ui:conv:*`。
+#[derive(Clone)]
+pub struct DirectChat {
+    pub store: Arc<dyn TaskStore>,
+    pub backends: Arc<BackendRegistry>,
+    pub sanitizer: Arc<dyn Sanitizer>,
+    pub knowledge: Option<Arc<crate::app::knowledge::KnowledgeService>>,
+    pub silent_sources: Vec<String>,
+    pub run_events: Option<Arc<dyn crate::ports::run_events::RunEventStore>>,
+    pub config: WorkerConfig,
+}
+
+impl DirectChat {
+    /// API 启动时把遗留的交互任务（含上次进程中断时租约过期的）重新拉起。
+    pub async fn resume_pending(&self) {
+        let Ok(tasks) = self.store.list(100) else {
+            return;
+        };
+        let now = now();
+        for task in tasks {
+            if !task.request_key.starts_with("ui:conv:") {
+                continue;
+            }
+            let pending = match task.status {
+                TaskStatus::Queued | TaskStatus::RetryScheduled => true,
+                TaskStatus::Running => task.lease_until.is_some_and(|lease| lease <= now),
+                _ => false,
+            };
+            if pending {
+                let chat = self.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = chat.run_task(task.id).await {
+                        eprintln!(
+                            "[api] resume direct chat task {} failed: {error:#}",
+                            task.id
+                        );
+                    }
+                });
+            }
+        }
+    }
+
+    /// 执行一条交互任务；失败进入 retry_scheduled 时按 available_at 自行重试。
+    pub async fn run_task(&self, task_id: i64) -> Result<()> {
+        loop {
+            let task = self
+                .store
+                .get(task_id)?
+                .with_context(|| format!("direct chat task {task_id} disappeared"))?;
+            if matches!(
+                task.status,
+                TaskStatus::Succeeded
+                    | TaskStatus::Failed
+                    | TaskStatus::Cancelled
+                    | TaskStatus::Running
+            ) {
+                return Ok(());
+            }
+            let now = now();
+            if task.available_at > now {
+                let wait = (task.available_at - now).clamp(1, 5) as u64;
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                continue;
+            }
+            let agent = self.backends.get(&task.backend_id)?;
+            let descriptor = agent.descriptor();
+            let worker_id = format!("api-{}-{}", std::process::id(), task_id);
+            let Some(claim) = self.store.claim_ui_by_id(
+                task_id,
+                &worker_id,
+                &task.backend_id,
+                descriptor.model.as_deref(),
+                task.contract,
+                now,
+                self.config.lease_secs,
+            )?
+            else {
+                // 另一个 DirectChat 已认领，或任务刚进入终态。
+                return Ok(());
+            };
+            let mut worker = Worker {
+                store: self.store.clone(),
+                backends: self.backends.clone(),
+                sanitizer: self.sanitizer.clone(),
+                knowledge: self.knowledge.clone(),
+                silent_sources: self.silent_sources.clone(),
+                run_events: self.run_events.clone(),
+                config: self.config.clone(),
+            };
+            let (_stop, mut shutdown) = watch::channel(false);
+            let report = worker.run_claimed_task(claim, &mut shutdown).await?;
+            if report.status != TaskStatus::RetryScheduled {
+                return Ok(());
+            }
+        }
+    }
+}
+
 /// Worker 持有底座注册表，按任务绑定的 backend_id 路由执行。
 pub struct Worker {
     pub store: Arc<dyn TaskStore>,
@@ -143,6 +245,15 @@ impl Worker {
         let Some(claim) = claim else {
             return Ok(None);
         };
+        Ok(Some(self.run_claimed_task(claim, &mut shutdown).await?))
+    }
+
+    /// 执行一个已认领的任务（后台 worker 与 API 直连聊天共用）。
+    pub async fn run_claimed_task(
+        &mut self,
+        claim: Claim,
+        shutdown: &mut watch::Receiver<bool>,
+    ) -> Result<WorkReport> {
         let agent = match self.backends.get(&claim.task.backend_id) {
             Ok(agent) => agent,
             // 认领按注册底座过滤，正常不会走到这里；防御性记为失败。
@@ -161,11 +272,11 @@ impl Worker {
                     .get(claim.task.id)?
                     .context("task disappeared")?
                     .status;
-                return Ok(Some(WorkReport {
+                return Ok(WorkReport {
                     task_id: claim.task.id,
                     attempt_id: claim.attempt_id,
                     status,
-                }));
+                });
             }
         };
         let run_id = format!("run-{}-{}", claim.task.id, claim.attempt_id);
@@ -180,7 +291,7 @@ impl Worker {
         self.store
             .put_document("run", &run_id, None, &serde_json::to_value(&run)?)?;
         // 进度通知不再写 started（用户直接看活动流原生消息）；失败路径仍会写 retry。
-        let result = self.run_claim(&claim, agent, &mut shutdown).await;
+        let result = self.run_claim(&claim, agent, shutdown).await;
         if let Ok(session_id) = &result {
             run.session_id = session_id.clone();
         }
@@ -278,11 +389,11 @@ impl Worker {
             .get(claim.task.id)?
             .context("task disappeared")?
             .status;
-        Ok(Some(WorkReport {
+        Ok(WorkReport {
             task_id: claim.task.id,
             attempt_id: claim.attempt_id,
             status,
-        }))
+        })
     }
 
     async fn run_claim(

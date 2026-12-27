@@ -166,14 +166,50 @@ async fn main() -> Result<()> {
                         None
                     }
                 };
+                let store = open_store(&store_config)?;
+                let backends = Arc::new(registry_with_gateway(
+                    &config.agent,
+                    gateway.as_ref().map(|_| &config.gateway),
+                    &gateway_models,
+                    AgentOverrides::default(),
+                )?);
+                let knowledge = knowledge_service(&config).ok().flatten();
+                let sanitizer: Arc<dyn Sanitizer> = if config.worker.sanitize.unwrap_or(true) {
+                    Arc::new(RandomSanitizer::default())
+                } else {
+                    Arc::new(NoopSanitizer)
+                };
+                let direct_chat = Arc::new(ru41::runtime::worker::DirectChat {
+                    store: store.clone(),
+                    backends: backends.clone(),
+                    sanitizer,
+                    knowledge: knowledge.clone(),
+                    silent_sources: config.notify.silent_sources.clone().unwrap_or_default(),
+                    run_events: run_events.clone(),
+                    config: WorkerConfig {
+                        worker_id: format!("api-{}", std::process::id()),
+                        runs_dir: config
+                            .worker
+                            .runs_dir
+                            .clone()
+                            .unwrap_or_else(|| Config::default_data_dir().join("runs")),
+                        timeout: Duration::from_secs(config.worker.timeout_secs.unwrap_or(300)),
+                        lease_secs: 30,
+                        retry_delay_secs: config.worker.retry_delay_secs.unwrap_or(10) as i64,
+                        deferred_retry_delay_secs: config
+                            .worker
+                            .deferred_retry_delay_secs
+                            .unwrap_or(600)
+                            as i64,
+                    },
+                });
+                {
+                    let direct_chat = direct_chat.clone();
+                    tokio::spawn(async move { direct_chat.resume_pending().await });
+                }
                 let state = ru41::ingress::http::ApiState::with_default_backend(
-                    open_store(&store_config)?,
-                    Arc::new(registry_with_gateway(
-                        &config.agent,
-                        gateway.as_ref().map(|_| &config.gateway),
-                        &gateway_models,
-                        AgentOverrides::default(),
-                    )?),
+                    store,
+                    backends,
                     token,
                     config.agent.default_backend().to_owned(),
                 )?
@@ -183,14 +219,15 @@ async fn main() -> Result<()> {
                     (session != "pi").then_some(session)
                 })
                 .with_todo_options(config.todo.options()?)
-                .with_knowledge(knowledge_service(&config).ok().flatten())
+                .with_knowledge(knowledge)
                 .with_calendar_cloud(calendar_cloud)
                 .with_chaoxing_groups(chaoxing_groups)
                 .with_messages(messages)
                 .with_gateway(gateway)
                 .with_db_path(store_config.1.clone())
                 .with_run_events(run_events)
-                .with_affairs(affairs);
+                .with_affairs(affairs)
+                .with_direct_chat(Some(direct_chat));
                 let listener = tokio::net::TcpListener::bind(listen).await?;
                 let mut shutdown = shutdown_channel()?;
                 axum::serve(listener, ru41::ingress::http::router(state))

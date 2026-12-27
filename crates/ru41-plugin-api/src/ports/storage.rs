@@ -94,6 +94,20 @@ pub trait TaskStore: super::consumers::ConsumerStore {
         now: i64,
         lease_secs: i64,
     ) -> Result<Option<Claim>>;
+    /// 按 id 认领一条**前端交互**任务（`request_key = ui:conv:*`）。
+    ///
+    /// 交互任务不进后台 worker 的认领池，由 `ru41 serve` 就地执行；
+    /// 该方法仍走同一套 attempt/租约/fencing，崩溃后可由 API 重启续跑。
+    fn claim_ui_by_id(
+        &self,
+        id: i64,
+        worker: &str,
+        backend: &str,
+        model: Option<&str>,
+        contract: RunContract,
+        now: i64,
+        lease_secs: i64,
+    ) -> Result<Option<Claim>>;
     fn heartbeat(&self, claim: &Claim, now: i64, lease_secs: i64) -> Result<bool>;
     fn attach_run(&self, claim: &Claim, dir: &str, now: i64) -> Result<()>;
     /// 附带终态通知路由的入队，幂等规则与 enqueue_for 相同。
@@ -233,6 +247,18 @@ impl<T: TaskStore + ?Sized> TaskStore for Arc<T> {
         lease_secs: i64,
     ) -> Result<Option<Claim>> {
         (**self).claim_for(worker, backend, model, contract, now, lease_secs)
+    }
+    fn claim_ui_by_id(
+        &self,
+        id: i64,
+        worker: &str,
+        backend: &str,
+        model: Option<&str>,
+        contract: RunContract,
+        now: i64,
+        lease_secs: i64,
+    ) -> Result<Option<Claim>> {
+        (**self).claim_ui_by_id(id, worker, backend, model, contract, now, lease_secs)
     }
     fn heartbeat(&self, claim: &Claim, now: i64, lease_secs: i64) -> Result<bool> {
         (**self).heartbeat(claim, now, lease_secs)
