@@ -26,7 +26,7 @@ cargo build --manifest-path crates/ru41-client/Cargo.toml --release
 | 用途 | 顺序 |
 |---|---|
 | 主配置 | `--config` → `$RU41_CONFIG` → `$RU41_HOME/ru41.toml` → `<config_dir>/ru41/ru41.toml` → `<config_dir>/ru41/config.toml` → `./ru41.toml` |
-| 插件配置 | `$RU41_HOME/plugins.d` → `<config_dir>/ru41/plugins.d` |
+| 插件配置 | `$RU41_HOME/plugins.d` → `<主配置所在目录>/plugins.d` → `<config_dir>/ru41/plugins.d` |
 | 数据/数据库 | `$RU41_HOME/data` → `<data_dir>/ru41`（`state.db`） |
 
 `<config_dir>` / `<data_dir>` 来自 `dirs`：Linux 是 `$XDG_CONFIG_HOME` /
@@ -59,7 +59,7 @@ ru41-client --jobs obsidian,jobs,papers            # 常驻，Ctrl-C 优雅退�
 ru41-client --status                               # 账本：上次/下次/成败
 ```
 
-已静态编入：`obsidian`、`jobs`、`events`、`papers`。
+已静态编入：`obsidian`、`jobs`、`events`、`papers`、`rss`。
 加插件 = `Cargo.toml` 加一条 rlib 依赖 + `src/main.rs` 的 `PLUGINS` 加一行；
 **不需要**插件目录、ABI 握手、`.so` 热更。
 
@@ -75,14 +75,14 @@ crates/ru41-client/smoke.sh
 2. 把凭据只写进 OS 凭据库，环境变量全程 unset，`credentials check` 断言
    `source = keyring`；
 3. 用 `--credential` 注入后跑 `obsidian` / `jobs` / `papers` 三个真实 job；
-4. 断言：注册表里 4 个插件、没有 `.so`、数据库落在平台数据目录、
+4. 断言：注册表里 5 个插件、没有 `.so`、数据库落在平台数据目录、
    vault 出现 `岗位总览.md` 并自提交 `[ru41] 岗位总览`。
 
 `RU41_CLIENT_SMOKE_JOBS=obsidian` 可跳过需要联网的 job。
 
 ## 已知边界（下一步）
 
-- 只编入 4 个「纯 HTTP / 本地 git」插件；依赖 Node/Python/ffmpeg 的插件
+- 只编入 5 个「纯 HTTP / 本地 git」插件；依赖 Node/Python/ffmpeg 的插件
   （lecture / youtube / course-brush 等）还没静态化，属于 M3。
 - 移动端目标（iOS/Android）还没接：本 crate 已证明「无 dlopen + 单进程 +
   平台路径 + 凭据库」可行，差平台打包与后台调度（S0 剩余 / S3）。

@@ -13,6 +13,7 @@ static PLUGINS: &[&ru41::modules::ModuleDef] = &[
     &ru41_plugin_jobs::DEF,
     &ru41_plugin_events::DEF,
     &ru41_plugin_papers::DEF,
+    &ru41_plugin_rss::DEF,
 ];
 
 fn config_with_vault(dir: &std::path::Path) -> Config {
@@ -32,7 +33,7 @@ fn config_with_vault(dir: &std::path::Path) -> Config {
 #[test]
 fn static_plugins_are_in_the_schedule_registry() {
     let count = ru41::plugins::register_static(PLUGINS);
-    assert!(count >= 4, "四个插件都要注册上，实际={count}");
+    assert!(count >= 5, "五个插件都要注册上，实际={count}");
 
     let dir = tempfile::tempdir().unwrap();
     let config = config_with_vault(dir.path());

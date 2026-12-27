@@ -81,12 +81,6 @@ pub fn resolve(
     explicit_config: Option<&Path>,
     explicit_db: Option<&Path>,
 ) -> Result<ClientPaths> {
-    let plugin_root = roots
-        .ru41_home
-        .as_ref()
-        .map(|home| home.join("plugins.d"))
-        .unwrap_or_else(|| roots.config_dir.join("ru41").join("plugins.d"));
-
     let config = if let Some(path) = explicit_config {
         anyhow::ensure!(
             path.is_file(),
@@ -108,6 +102,20 @@ pub fn resolve(
         candidates.push(roots.cwd.join("ru41.toml"));
         candidates.into_iter().find(|path| path.is_file())
     };
+
+    // 插件配置根与宿主同一套规则：优先主配置旁边的 plugins.d（部署时配置、
+    // 插件配置、数据库通常在一个目录树里），其次 RU41_HOME，最后平台目录。
+    let plugin_root = roots
+        .ru41_home
+        .as_ref()
+        .map(|home| home.join("plugins.d"))
+        .or_else(|| {
+            config
+                .as_deref()
+                .and_then(Path::parent)
+                .map(|parent| parent.join("plugins.d"))
+        })
+        .unwrap_or_else(|| roots.config_dir.join("ru41").join("plugins.d"));
 
     let data_dir = roots
         .ru41_home
@@ -194,6 +202,21 @@ mod tests {
         assert_eq!(paths.config, Some(dir.path().join("home/ru41.toml")));
         assert_eq!(paths.data_dir, dir.path().join("home/data"));
         assert_eq!(paths.plugin_root, dir.path().join("home/plugins.d"));
+    }
+
+    #[test]
+    fn plugin_root_sits_beside_the_config_file() {
+        // 部署时配置、plugins.d、数据库通常在一个目录树里；插件配置必须跟着
+        // 主配置走，而不是跳到平台目录（否则 --config 指到别处就读不到插件配置）。
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots(dir.path());
+        let deployment = dir.path().join("deploy");
+        std::fs::create_dir_all(deployment.join("plugins.d/papers")).unwrap();
+        let config = deployment.join("ru41.toml");
+        std::fs::write(&config, "").unwrap();
+
+        let paths = resolve(&roots, Some(&config), None).unwrap();
+        assert_eq!(paths.plugin_root, deployment.join("plugins.d"));
     }
 
     #[test]

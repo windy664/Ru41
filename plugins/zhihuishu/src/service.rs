@@ -987,8 +987,21 @@ impl ZhihuishuTracker {
             .map(|o| o.status.success() && out_md.exists())
             .unwrap_or(false);
         if !ok {
-            eprintln!("[zhihuishu] pandoc 转换失败（跳过，保留原件）：{stem}");
-            return 0;
+            // 没有 pandoc（客户端/无工具环境）：退回纯 Rust 文本提取。
+            // 只出文字副本，不抽嵌图——可读性优先，格式权威仍是原件。
+            match ooxml_text::docx_to_markdown(source) {
+                Ok(md) if !md.trim().is_empty() => {
+                    eprintln!("[zhihuishu] pandoc 不可用，改用内置 docx 文本提取：{stem}");
+                    return vault
+                        .write_file(&format!("{dest_base}/{stem}.md"), &md)
+                        .map(|_| 1)
+                        .unwrap_or(0);
+                }
+                _ => {
+                    eprintln!("[zhihuishu] pandoc 转换失败（跳过，保留原件）：{stem}");
+                    return 0;
+                }
+            }
         }
         let mut written = 0usize;
         if let Ok(md) = std::fs::read_to_string(&out_md) {
@@ -1468,8 +1481,20 @@ fn soffice_to_pdf(
         .map(|o| o.status.success())
         .unwrap_or(false);
     if !ok {
-        eprintln!("[zhihuishu] soffice 转换失败（跳过，保留原件）：{name}");
-        return 0;
+        // 没有 LibreOffice：退回纯 Rust 文本副本（pptx → markdown）。
+        match ooxml_text::pptx_to_markdown(source) {
+            Ok(md) if !md.trim().is_empty() => {
+                eprintln!("[zhihuishu] soffice 不可用，改用内置 pptx 文本提取：{name}");
+                return vault
+                    .write_file(&format!("{dest_base}/{stem}.md"), &md)
+                    .map(|_| 1)
+                    .unwrap_or(0);
+            }
+            _ => {
+                eprintln!("[zhihuishu] soffice 转换失败（跳过，保留原件）：{name}");
+                return 0;
+            }
+        }
     }
     // soffice 输出名跟随源文件名（可能含原始命名，不是清洗后的 stem）。
     let Some(src_stem) = source.file_stem().and_then(|s| s.to_str()) else {
@@ -1523,29 +1548,13 @@ for ws in wb.worksheets:
     out.append("")
 print("\n".join(out))
 "###;
-    let script = temp.join("xlsx2md.py");
-    if std::fs::write(&script, SCRIPT).is_err() {
-        return 0;
-    }
-    let output = std::process::Command::new("python3")
-        .arg(&script)
-        .arg(source)
-        .output();
-    let Ok(output) = output else {
-        eprintln!("[zhihuishu] python3/openpyxl 不可用（跳过 xlsx 转换）：{stem}");
-        return 0;
-    };
-    if !output.status.success() {
-        eprintln!(
-            "[zhihuishu] xlsx 转换失败（跳过，保留原件）：{stem}: {}",
-            String::from_utf8_lossy(&output.stderr)
-                .lines()
-                .next()
-                .unwrap_or_default()
-        );
-        return 0;
-    }
-    let Ok(md) = String::from_utf8(output.stdout) else {
+    let md = xlsx_to_md_python(source, temp, SCRIPT).or_else(|| {
+        // 没有 python3/openpyxl（客户端/移动端）：退回纯 Rust 表格提取。
+        eprintln!("[zhihuishu] python3/openpyxl 不可用，改用内置 xlsx 文本提取：{stem}");
+        ooxml_text::xlsx_to_markdown(source).ok()
+    });
+    let Some(md) = md else {
+        eprintln!("[zhihuishu] xlsx 转换失败（跳过，保留原件）：{stem}");
         return 0;
     };
     if md.trim().is_empty() {
@@ -1555,6 +1564,26 @@ print("\n".join(out))
         .write_file(&format!("{dest_base}/{stem}.md"), &md)
         .map(|_| 1)
         .unwrap_or(0)
+}
+
+/// python3 + openpyxl 路径（镜像内置时才可用）；失败返回 None 交给内置实现。
+fn xlsx_to_md_python(
+    source: &std::path::Path,
+    temp: &std::path::Path,
+    script_body: &str,
+) -> Option<String> {
+    let script = temp.join("xlsx2md.py");
+    std::fs::write(&script, script_body).ok()?;
+    let output = std::process::Command::new("python3")
+        .arg(&script)
+        .arg(source)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let md = String::from_utf8(output.stdout).ok()?;
+    (!md.trim().is_empty()).then_some(md)
 }
 
 /// 单条未完成任务行：📅 日期 + 考试式/过期标注。

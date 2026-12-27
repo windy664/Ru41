@@ -1,0 +1,18 @@
+[package]
+name = "ooxml-text"
+version = "0.1.0"
+edition = "2024"
+description = "纯 Rust 提取 docx/pptx/xlsx 文本（替代 pandoc / LibreOffice / python-openpyxl 的可读副本路径）"
+publish = false
+
+# 独立包：宿主与插件都能按 path 依赖，不经过 ru41-plugin-api 的 ABI 边界。
+[workspace]
+
+[dependencies]
+anyhow = "1"
+quick-xml = "0.42"
+# 只读需要 deflate；不引入加密/写入特性，减少依赖面。
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3"

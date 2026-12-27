@@ -107,6 +107,20 @@ crates/ru41-client/smoke.sh     # 端到端：空 HOME + 凭据库 + 真实插�
 `engine run` 是**普通前台进程**：没有 daemon 化、没有端口、没有 PID 文件、
 没有特权。谁看护它是监督层的事（见 §5）。
 
+### 3.1.1 M3 起步：Office 附件纯 Rust 提取
+
+`crates/ooxml-text`（独立包）把 docx / pptx / xlsx 直接解析成 markdown，
+替代 `pandoc`（docx）、`soffice`（pptx）、`python3 + openpyxl`（xlsx）在
+「可读副本」这条路径上的必要性：
+
+- `plugins/zhihuishu` 的附件转换在三者不可用时**自动回退**到它；
+- 6 条单元测试（标题/段落/列表/表格、幻灯片顺序、sharedStrings、列号换算、
+  非 zip 输入、缺失部件）；
+- 已知取舍：不还原公式/版式/嵌图，也不支持旧 `.doc`/`.xls` —— 可读性优先，
+  格式权威仍是原件。
+
+这是 M3「外部依赖归零」的第一项；ffmpeg / yt-dlp / git 仍是下一步。
+
 ### 3.2 调度语义（`runtime::engine::schedule`）
 
 - **相位按「上轮结束」推进**：上轮跑久了，下一轮从结束时刻算，不会背靠背补跑。
@@ -217,8 +231,10 @@ crates/ru41-client/smoke.sh
 
 ## 9. 未做（明确边界）
 
-- 只编入 4 个「纯 HTTP / 本地 git」插件；依赖 Node/Python/ffmpeg 的
+- 只编入 5 个「纯 HTTP / 本地 git」插件；依赖 Node/Python/ffmpeg 的
   （lecture / youtube / course-brush 等）还没静态化，属于 M3。
+  M3 已起步：Office 附件改纯 Rust 提取（`crates/ooxml-text`，见 §3.1.1）；
+  ffmpeg（lecture 音频）与 yt-dlp（youtube）仍未替换。
 - 服务安装命令 `ru41 service install`（现在只给示例 unit）。
 - 原生 agent 替换 pi/codex（M3）。
 - 移动端目标：已证明「单进程 + 无 dlopen + 平台目录 + 凭据库」可行，差

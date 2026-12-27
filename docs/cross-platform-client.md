@@ -132,7 +132,7 @@ A 类可以直接进客户端；B/C/D 是本节要解决的技术改造；E 不�
 | `ffmpeg`（lecture 切片/转码） | `symphonia` 解码 + `mp3lame-encoder`/`opus` 编码；或只做分段上传 | 中 |
 | 本地 ASR 兜底 | 已有云端路径：OpenAI 兼容 `/audio/transcriptions`（`plugins/lecture/src/config.rs`），BYOK 直接用 | 低 |
 | `yt-dlp`（youtube 列表/字幕） | Rust HTTP 实现（频道 RSS + timedtext）；必要时桌面随包 yt-dlp | 中 |
-| `pandoc`/`soffice`/`python-openpyxl`（zhihuishu 附件转 md） | `zip` + `quick-xml` 直接解析 OOXML（docx/pptx/xlsx）为文本/表格；渲染交 UI | 中 |
+| `pandoc`/`soffice`/`python-openpyxl`（zhihuishu 附件转 md） | ✅ `crates/ooxml-text`（`zip` + `quick-xml`）已实现并可回退；渲染交 UI | 中 |
 | `tingwu` 子进程（插件间通道） | 插件改为同进程 trait 调用（静态链接后不再有 cdylib 隔离） | 低 |
 
 ### 4.5 调度与后台（P0/P1）

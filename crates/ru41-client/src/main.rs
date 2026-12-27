@@ -35,6 +35,7 @@ static PLUGINS: &[&ru41::modules::ModuleDef] = &[
     &ru41_plugin_jobs::DEF,
     &ru41_plugin_events::DEF,
     &ru41_plugin_papers::DEF,
+    &ru41_plugin_rss::DEF,
 ];
 
 /// 客户端内建（非插件）任务：与宿主 `ru41 engine` 一致。

@@ -11,7 +11,9 @@ plugin-entry = []
 
 [dependencies]
 # 必须与宿主同一版本（ABI 握手校验 git commit + pkg 版本）。
-ru41 = { path = "../.." }
+ru41 = { path = "../..", default-features = false }
+# Office 附件转文本：纯 Rust 替代 pandoc / python-openpyxl（客户端与无工具环境）。
+ooxml-text = { path = "../../crates/ooxml-text" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
