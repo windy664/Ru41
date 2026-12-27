@@ -24,6 +24,9 @@ cas-captcha = { path = "crates/cas-captcha" }
 # 跟 refactor2/rs 走；`cargo update -p polymas` 即可吃到上游最新修复（含 src/envelope/），
 # 不在本仓库复制代码。`--features gateway` 仍然兼容，但不再控制是否编译 polymas。
 polymas = { git = "https://github.com/windy664/polymas-openai", branch = "refactor2/rs" }
+# 学习通笔记同步引擎：源码依赖独立项目（lib + 独立二进制），不在本仓库复制实现。
+# 跨平台：文件锁走 fs4（Windows 用 LockFileEx），路径按平台取 LOCALAPPDATA/APPDATA。
+chaoxing-notes = { git = "https://github.com/windy664/chaoxing-notes", branch = "main" }
 libloading = "0.8"
 linkme = "0.3"
 anyhow = "1"
@@ -83,10 +86,6 @@ gateway = []
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-# 学习通笔记同步引擎：源码依赖独立项目（lib + 独立二进制），不在本仓库复制实现。
-# ⚠️ 只在 unix 上编译：引擎里用了 `flock` / 进程组 / `std::os::unix`，Windows 上编不过；
-# 非 unix 平台 `ru41 notes sync` 走适配层的桩，明确报「当前平台不支持」。
-chaoxing-notes = { git = "https://github.com/windy664/chaoxing-notes", branch = "main" }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
