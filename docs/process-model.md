@@ -1,0 +1,176 @@
+---
+type: design
+status: draft
+updated: 2026-12-28
+tags: [Ru41, process-model, docker, scheduling, cross-platform, engine]
+---
+
+# 进程模型：从「一功能一容器」到一个引擎 + 一层极薄监督
+
+> 目标：**去 Docker 化**，但不是把 30 个容器改成 30 个 systemd service——
+> 那只是把同一套失败模式换个守护方式，还让跨平台从「零」变成「四套 × 30 份」。
+>
+> 正确切法是两层：**一个引擎进程承载 N 个 job**，**一层极薄的平台监督**负责
+> 自启/单实例/崩溃重启。本文只描述已经落地的部分与边界，不含产品取舍。
+
+## 1. Docker 现在承担的三件事
+
+| Docker 在干 | 真实替代 | 何时撤 |
+|---|---|---|
+| 进程守护、崩了重启 | 平台监督层（systemd user / launchd / 服务 / 托盘） | 有「引擎进程」之后立刻可撤 |
+| 依赖打包（Node/Python/ffmpeg） | 随包附带 / 进程内替换 / 按平台裁功能 | 最后一公里（M3） |
+| 挂载与配置布局（`/data`、`/vault`、`plugins.d`） | 平台配置目录 + keyring | 随引擎一起改 |
+
+所以去 Docker 化的第一个动作**不是**换守护，而是把「一个功能一个进程」
+改成「一个引擎进程里多个 job」。依赖归零与 Docker 退役是后面的事。
+
+## 2. 目标形态
+
+```
+            ┌──────────────────────────────────────────┐
+ 监督层      │ Linux: user systemd / 托盘                │  每设备 1 个，平台相关，极薄
+（不碰业务） │ macOS: launchd / 菜单栏                   │  只管：开机启动、单实例、
+            │ Windows: 服务或托盘                       │  崩溃重启、退出、更新替换
+            │ Android: 前台服务 + WorkManager           │
+            │ iOS: 无（BGTask + 预排本地通知）           │
+            └──────────────────┬───────────────────────┘
+                               │
+            ┌──────────────────▼───────────────────────┐
+ 引擎进程    │ ru41 engine                                │  1 个进程，跨平台同一份 Rust
+            │  调度器（last_run/next_due 落库）          │
+            │  N 个 job 作为 tokio task（并发上限+超时）  │
+            │  任务队列 / DirectChat / 可选 HTTP          │
+            │  SQLite 单写者                              │
+            └──────────────────┬───────────────────────┘
+                     ┌─────────┴─────────┐
+              永久留在进程外：
+              · chromium（浏览器自动化：崩溃/沙箱/内存隔离）
+              · 外部 CLI（git/ffmpeg/yt-dlp —— 工具，不是服务）
+              · 可选网络网关（QQ/TG，天生是服务端）
+```
+
+**「功能」合并进进程，「依赖」留在进程外。** 去 Docker ≠ 去依赖：
+桌面端第一个可用版本可以是「一个引擎进程 + 偶尔 spawn 一个 pi/git」，
+那时已经不需要 Docker 了。
+
+## 3. 已经落地的部分（2026-12-28，分支 `exp/dedocker-engine`）
+
+### 3.1 `ru41 engine`
+
+```bash
+# 常驻：一个进程跑多个定时任务（缺省 = 注册表里全部 enabled 的 job）
+ru41 engine run
+ru41 engine run --jobs papers,rss,ecard,todo-remind
+ru41 engine run --jobs lecture --timeout-secs 3600 --concurrency 2
+
+# 每个任务只跑一轮就退出（cron / CI / 自检；退出码反映这一轮是否全绿）
+ru41 engine run --once --jobs todo-remind
+
+# 账本：上次跑没跑、成功没有、下次什么时候跑
+ru41 engine status
+ru41 engine list
+```
+
+与旧部署一一对应：
+
+| 旧 | 新 |
+|---|---|
+| `ru41 schedule run papers`（一个容器） | 同一个 `ru41 engine run` 进程里的一个 job |
+| `ru41 todo remind`（planner 容器） | 同一个引擎里的 `todo-remind` job（内建，不需要插件） |
+| `docker restart ru41-papers` | 引擎里的 job 失败不会带走别人；进程崩了由监督层重启 |
+
+`engine run` 是**普通前台进程**：没有 daemon 化、没有端口、没有 PID 文件、
+没有特权。谁看护它是监督层的事（见 §5）。
+
+### 3.2 调度语义（`runtime::engine::schedule`）
+
+- **相位按「上轮结束」推进**：上轮跑久了，下一轮从结束时刻算，不会背靠背补跑。
+- **停机期间错过的轮次只记录、不补跑**：`missed` 进账本与日志；任务本身
+  幂等/全量拉取是既有约定（插件向来这么写）。
+- **首次运行加确定性抖动**（按名字哈希，0..=interval/10，最多 5 分钟）：
+  30 个任务同时重启不会同时打上游。
+- **间隔下限 30 秒**（与 `run_periodic` 一致）；`--max-runs` / `--once`
+  自检模式放宽到 1 秒。
+
+### 3.3 账本（`runtime::engine::ledger`）
+
+落在通用 `records` 表：`kind = job_schedule`，`id = job 名`。**没有新增表、
+没有新增迁移**——账本是派生状态，损坏或丢失最多相位重置一次，不阻断任务执行。
+
+字段：`last_started / last_finished / next_due / last_status / last_error /
+last_duration_ms / runs / failures / missed`。
+
+状态取值：`idle`（本次进程还没轮到）、`running`（被中断时会停在这里，
+`engine status` 标 `interrupted`）、`ok`、`error`、`timeout`、`panic`。
+
+写入用 revision CAS（`put_document(Some(rev))`）：`put_document(None)` 是
+insert-or-ignore，用它写账本会让时间永远停在第一次（既有踩坑）。
+
+### 3.4 失败隔离（合并进程后的新契约）
+
+| 场景 | 行为 | 判据 |
+|---|---|---|
+| 任务返回 Err | 记 `error`，其他任务照跑 | `one_failing_job_does_not_stop_the_others` |
+| 任务 panic | `catch_unwind` 转成 `panic` 账，task 边界隔离 | 同上 |
+| 单轮卡死 | `timeout`（默认 1800s）中断本轮，记 `timeout` | `hung_job_times_out_without_blocking_others` |
+| 并发过大 | 信号量限制同时执行数（默认 4） | `concurrency_cap_is_enforced` |
+| 停机错过 | 记录 `missed`，本轮立即执行，不排队 | `downtime_is_reported_as_missed_but_not_bursted` |
+| SIGTERM | 中断在跑的一轮（账本保留 `running`），退出 | `shutdown_stops_the_engine_promptly` |
+
+## 4. 哪些合并、哪些不合并
+
+| 类别 | 判断 | 例子 |
+|---|---|---|
+| **必合并** | 只读写 state.db + 走 HTTP 的 tracker | papers/rss/ecard/jwxt/chaoxing/homework/events/todo-remind/class-remind… |
+| **可合并，但要单独超时** | 单轮可能很久 | lecture（转写）、youtube、notes |
+| **不合并** | 需要独立失败域或独立依赖 | `ru41-browserd`（chromium）、QQ/TG 网关（要暴露网络）、`worker`（agent 长任务，见下） |
+
+`worker` 暂时仍是独立进程：agent 单轮可达 30 分钟、会 spawn 子进程、
+需要按任务隔离 run_dir。桌面客户端形态里它会变成「引擎内的任务执行器」，
+但那要等原生 agent（M3/S5），现在合并没有收益。
+
+## 5. 平台监督层
+
+仓库只提供**示例**，不自动安装（生产部署链未改动）：
+
+- Linux：`deploy/units/ru41-engine.service`（user unit，`systemctl --user enable --now`）
+- macOS：`deploy/units/com.ru41.engine.plist`（launchd，`launchctl bootstrap`）
+- Windows：计划任务 / 服务，命令见 `deploy/units/README.md`
+- Android/iOS：不常驻，用 WorkManager / BGTask + 预排本地通知（见
+  `docs/cross-platform-client.md` §4.5）
+
+监督层只做四件事：开机启动、单实例、崩溃重启、退出。它**不**知道有哪些 job，
+也不知道调度间隔——这些全在引擎和账本里，所以同一份引擎代码在五个平台是同构的。
+
+## 6. 迁移顺序（与 Docker 的关系）
+
+1. **（本分支）引擎可用，但不动部署**：`compose.yaml` / `roll.sh` 原样保留，
+   30 个容器照跑。引擎与旧容器共用同一个 `state.db` 也不冲突（账本是新增 kind）。
+2. **灰度合并**：在 compose 里把若干 `schedule run <job>` 容器换成一个
+   `ru41 engine run --jobs a,b,c` 容器；一个容器内多 job。逐步把容器数压下来。
+3. **换守护**：最后几个容器换成宿主进程 + 监督层；
+   `deploy/compose.yaml` 退役。
+
+每一步都能单独回滚：把 `engine run` 换回 `schedule run <job>` 即可。
+
+## 7. 跨平台注意点（这些不改就是空话）
+
+1. **`.so` + dlopen** 在 iOS 不允许、Android 要 16KB 页对齐。引擎本身
+   与插件加载解耦（插件没加载时内建 job 仍可跑），但「移动端跑插件」
+   必须走 `register_static` + rlib（S0 spike，未做实）。
+2. **后台唤醒**：iOS `BGTask` 不保证次数 ⇒ 所有时效性必须转成预排本地通知；
+   Android 是 WorkManager（≥15min）+ AlarmManager。`JobClock::due` 是纯函数，
+   可以直接导给平台调度器，这是它的存在理由。
+3. **休眠**：笔记本合盖/手机 doze 期间进程不跑，`last_finished` 落库才能补上
+   相位（本分支已做）。
+4. **路径与凭据**：`/etc/ru41`、`/data` 这些默认值仍是容器习惯；
+   桌面/移动要换 `dirs` + `keyring`（未做，属于 M1）。
+
+## 8. 未做（明确边界）
+
+- `crates/ru41-client` 静态客户端骨架（`plugins::register_static` 已落地并有回归，
+  但还没有把插件 crate 作为 rlib 编进一个示例客户端）。
+- 服务安装命令 `ru41 service install`（现在只给示例 unit）。
+- 原生 agent 替换 pi/codex（M3）。
+- 每平台后台调度器对接（S3）。
+- 配置文件默认路径按平台取（M1）。

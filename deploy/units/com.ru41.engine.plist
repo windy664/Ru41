@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 装到 ~/Library/LaunchAgents/com.ru41.engine.plist，把 CHANGE_ME 换成本机用户名。 -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.ru41.engine</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/ru41</string>
+    <string>engine</string>
+    <string>run</string>
+    <string>--config</string>
+    <string>/Users/CHANGE_ME/.config/ru41/ru41.toml</string>
+    <string>--db</string>
+    <string>/Users/CHANGE_ME/Library/Application Support/ru41/state.db</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key><false/>
+  </dict>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>/tmp/ru41-engine.log</string>
+  <key>StandardErrorPath</key><string>/tmp/ru41-engine.err.log</string>
+</dict>
+</plist>

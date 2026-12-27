@@ -39,7 +39,7 @@ Flutter UI（五端同一套）
 |---|---|---|
 | `serve`（HTTP API） | 不需要；Flutter 走 FFI | 桌面保留可选 debug HTTP |
 | `worker`（任务执行） | App 内任务执行器 | 同进程 tokio runtime + SQLite 队列 |
-| `schedule run <job>`（每容器一个循环） | App 内调度器 | `next_due()` + 平台后台唤醒 |
+| `schedule run <job>`（每容器一个循环） | App 内调度器 | `next_due()` + 平台后台唤醒（引擎已落地，见 `docs/process-model.md`） |
 | pi / codex（Node CLI agent） | **原生 Rust agent** 或单轮 AI 总结 | `AgentBackend` 新实现，LLM HTTP + 工具循环 |
 | ru41-browser（browserless Node） | 平台 WebView（移动）/ 可选内嵌 chromium（桌面） | `BrowserPort` 抽象 |
 | sidecar 刷课（Python+Playwright） | App 内 WebView 自动化引擎 | 需重写（见 §4-D） |
@@ -75,8 +75,12 @@ A 类可以直接进客户端；B/C/D 是本节要解决的技术改造；E 不�
     打开 SQLite → 静态注册插件 → 启动调度循环 → 启动通知桥。
   - 插件静态注册：新增 `plugins::register_static(&[&'static ModuleDef])`，
     各插件 crate 已是 `cdylib + rlib`，`DEF` 是普通静态。
+    ✅ 已落地（2026-12-28）：`register_static` + `external_defs()` 合并静态/动态，
+    回归在 `tests/plugins_static.rs`（不 dlopen 也能进调度注册表、重复注册幂等）。
     ✅ 已验证：`plugins/jobs` 把依赖改成 `default-features = false` 后
     `cargo check --offline` 通过（22s，无业务改动）。
+  - 调度循环：引擎已落地（`ru41 engine run` + `JobLedger`，见 `docs/process-model.md`），
+    `ru41-client` 直接复用 `runtime::engine::run` 即可。
   - 插件依赖统一改为 `default-features = false`（grep 确认插件不引用
     `ru41::ingress::http` / `ru41::api`，只用到 `ingress::schedule`）。
 - 估：3–5 天（含把一个插件静态编进示例客户端）。
@@ -129,6 +133,9 @@ A 类可以直接进客户端；B/C/D 是本节要解决的技术改造；E 不�
 
 ### 4.5 调度与后台（P0/P1）
 
+- 已落地（2026-12-28，分支 `exp/dedocker-engine`）：单进程引擎
+  `ru41 engine run` 与落库相位 `JobClock::due` / `JobLedger`，
+  详见 `docs/process-model.md`。下面是要接着做的平台侧部分。
 - 把 `run_periodic`（`src/ingress/schedule.rs`）抽象为：
   - `JobSchedule { next_due(last_run, now) }`
   - 引擎循环：桌面常驻；移动端导出 `next_due` 给平台调度器。
@@ -186,7 +193,7 @@ A 类可以直接进客户端；B/C/D 是本节要解决的技术改造；E 不�
 
 | 阶段 | 技术内容 | 验收（可自动/可复现） | 估 |
 |---|---|---|---|
-| **S0 静态客户端骨架** | `crates/ru41-client` + `register_static` + 2 个插件（jobs/events）+ 本地 SQLite；Windows 起进程跑一轮 | `cargo build --target x86_64-pc-windows-msvc`；空载 RSS < 80MB；job 执行写库 | 1 周 |
+| **S0 静态客户端骨架** | `crates/ru41-client` + 2 个插件（jobs/events）+ 本地 SQLite；Windows 起进程跑一轮（`register_static` 与单进程引擎已落地，剩客户端 crate 装配） | `cargo build --target x86_64-pc-windows-msvc`；空载 RSS < 80MB；job 执行写库 | 1 周 |
 | **S1 单机核心闭环** | FFI 扩展（engine start/stop、todo/calendar）；Flutter 最小页；本地通知 | 飞行模式：待办/课表可见；到点本地通知弹出 | 2–3 周 |
 | **S2 校园适配器落地** | 1 所学校端到端（CAS→课表→作业→提醒）；纯 HTTP 适配器编入 | 断网重连后自动补跑；错峰刷新 | 3–4 周 |
 | **S3 平台后台** | Win 托盘自启；Android WorkManager/Alarm；iOS BGTask + 预排通知 | 关 App 后截止提醒仍准点；Android 重启后任务仍在 | 2–3 周 |

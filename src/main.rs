@@ -20,12 +20,14 @@ use ru41::{
     domain::schedule::{EventInput, EventSource, parse_event_when},
     domain::todo::{TodoInput, parse_due},
     ingress::cli::{
-        Cli, Command, EventCommand, KnowledgeCommand, QqCommand, ScheduleCommand, SecretCommand,
-        TaskCommand, TelegramCommand, TodoCommand, TrackerCommand,
+        Cli, Command, EngineCommand, EventCommand, KnowledgeCommand, QqCommand, ScheduleCommand,
+        SecretCommand, TaskCommand, TelegramCommand, TodoCommand, TrackerCommand,
     },
     ingress::cli_ops,
     privacy::{NoopSanitizer, RandomSanitizer, Sanitizer},
     runtime::dispatcher::NotifyDispatcher,
+    runtime::engine::{self, EngineConfig, JobSpec},
+    runtime::remind::TodoRemindJob,
     runtime::worker::{Worker, WorkerConfig},
 };
 use std::collections::HashMap;
@@ -859,6 +861,115 @@ async fn main() -> Result<()> {
                 }
             }
         }
+        Command::Engine { command } => match command {
+            EngineCommand::Run {
+                jobs,
+                once,
+                concurrency,
+                timeout_secs,
+                interval_secs,
+                no_jitter,
+                max_runs,
+                channel,
+                target,
+            } => {
+                let store = open_store(&store_config)?;
+                let specs = build_engine_jobs(
+                    &config,
+                    store.clone(),
+                    &jobs,
+                    &channel,
+                    target.as_deref(),
+                    interval_secs,
+                )?;
+                anyhow::ensure!(
+                    !specs.is_empty(),
+                    "没有可运行的任务（`ru41 engine list` 查看注册表；无插件时只有 notes）"
+                );
+                if !once {
+                    eprintln!(
+                        "[engine] 启动 {} 个任务，并发上限 {}，单轮超时 {}s（Ctrl-C 退出）",
+                        specs.len(),
+                        concurrency,
+                        timeout_secs.unwrap_or(1_800)
+                    );
+                }
+                let engine_config = EngineConfig {
+                    concurrency,
+                    timeout: Duration::from_secs(timeout_secs.unwrap_or(1_800)),
+                    min_interval_secs: if max_runs.is_some() || once {
+                        // 自检/单轮模式允许把间隔压到 1 秒，生产下限仍是 30 秒。
+                        1
+                    } else {
+                        engine::MIN_INTERVAL_SECS
+                    },
+                    jitter: !no_jitter && !once,
+                    once,
+                    max_runs_per_job: max_runs,
+                };
+                let report = engine::run(specs, store, engine_config, shutdown_channel()?).await?;
+                let healthy = report.all_ok();
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if once && !healthy {
+                    std::process::exit(1);
+                }
+                return Ok(());
+            }
+            EngineCommand::Status => {
+                let store = open_store(&store_config)?;
+                let jobs = scheduled_jobs(&config);
+                let mut registered: Vec<(String, u64)> = jobs
+                    .iter()
+                    .map(|job| (job.name.clone(), job.interval_secs.unwrap_or(300)))
+                    .collect();
+                for (name, interval_secs) in ENGINE_BUILTIN_JOBS {
+                    if !registered.iter().any(|(known, _)| known == name) {
+                        registered.push(((*name).to_owned(), *interval_secs));
+                    }
+                }
+                serde_json::to_value(engine::status(
+                    store.as_ref(),
+                    &registered,
+                    engine::unix_now(),
+                )?)?
+            }
+            EngineCommand::List => {
+                let registered = scheduled_jobs(&config);
+                let mut rows: Vec<serde_json::Value> = registered
+                    .iter()
+                    .map(|job| {
+                        serde_json::json!({
+                            "name": job.name,
+                            "interval_secs": job.interval_secs,
+                            "enabled": job.enabled,
+                            "source": "registry",
+                            "notes": job.notes,
+                            "poll_command": job.poll_command,
+                            "run_command": job.run_command,
+                        })
+                    })
+                    .collect();
+                // 宿主内建 job 不依赖插件注册表；插件没加载时也要看得见。
+                for (name, interval_secs) in ENGINE_BUILTIN_JOBS {
+                    if registered.iter().any(|job| job.name == *name) {
+                        continue;
+                    }
+                    rows.push(serde_json::json!({
+                        "name": name,
+                        "interval_secs": interval_secs,
+                        "enabled": true,
+                        "source": "builtin",
+                        "notes": "宿主内建；不需要插件",
+                        "poll_command": null,
+                        "run_command": format!("engine run --jobs {name}"),
+                    }));
+                }
+                serde_json::json!({
+                    "jobs": rows,
+                    "hint": "`ru41 engine run --jobs a,b` 在同一个进程里跑这些任务；缺省跑全部 enabled",
+                })
+            }
+        },
         Command::Schedule { command } => match command {
             ScheduleCommand::List => serde_json::to_value(scheduled_jobs(&config))?,
             ScheduleCommand::Run {
@@ -940,6 +1051,123 @@ async fn run_tracker_periodic(
         shutdown_channel()?,
     )
     .await
+}
+
+/// 引擎里不由插件注册表提供的任务：名字 + 缺省间隔。
+/// 插件加载失败/未安装时，这些任务仍然可用（这也是「宿主原生能力」的一部分）。
+const ENGINE_BUILTIN_JOBS: &[(&str, u64)] = &[("todo-remind", 60)];
+
+/// 引擎的任务清单：从注册表挑出要跑的任务，逐个实例化成可执行 runner。
+///
+/// runner 解析顺序：注册表 tracker（插件的 poll_json）→ 内建 `todo-remind`。
+/// 都解析不到就跳过并告警——注册表里可能有只提供 CLI、没有轮询入口的条目。
+fn build_engine_jobs(
+    config: &Config,
+    store: Arc<dyn ru41::ports::storage::TaskStore>,
+    selected: &[String],
+    channel: &str,
+    target: Option<&str>,
+    interval_override: Option<u64>,
+) -> Result<Vec<JobSpec>> {
+    let registered = scheduled_jobs(config);
+    let mut specs = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+
+    if selected.is_empty() {
+        for job in &registered {
+            if job.interval_secs.is_none() {
+                // 没有轮询间隔 = 由外部 cron 驱动（如 notes 之外的 CLI 型任务），
+                // 引擎只跑「自己会循环」的任务。
+                eprintln!("[engine] 跳过 {}（注册表未声明轮询间隔）", job.name);
+                continue;
+            }
+            if !job.enabled {
+                eprintln!(
+                    "[engine] 跳过 {}（未启用：{}）",
+                    job.name,
+                    job.notes.as_deref().unwrap_or("配置未就绪")
+                );
+                continue;
+            }
+            names.push(job.name.clone());
+        }
+    } else {
+        for name in selected {
+            match registered.iter().find(|job| &job.name == name) {
+                Some(job) => {
+                    if !job.enabled {
+                        eprintln!(
+                            "[engine] {name} 未标记为启用（{}），按显式指定强行尝试",
+                            job.notes.as_deref().unwrap_or("配置未就绪")
+                        );
+                    }
+                }
+                // 插件没加载时注册表里没有它，但仍可能是宿主内建 job
+                // （`todo-remind` 就属于这种）；能否实例化在下面判断。
+                None => eprintln!("[engine] {name} 不在注册表里，尝试按内建 job 解析"),
+            }
+            names.push(name.clone());
+        }
+    }
+
+    for name in names {
+        let entry = registered.iter().find(|job| job.name == name);
+        let interval_secs = interval_override
+            .or_else(|| entry.and_then(|job| job.interval_secs))
+            .or_else(|| {
+                ENGINE_BUILTIN_JOBS
+                    .iter()
+                    .find(|(builtin, _)| *builtin == name)
+                    .map(|(_, interval)| *interval)
+            })
+            .unwrap_or(300);
+        let Some(runner) =
+            engine_runner(config, store.clone(), &name, channel, target, interval_secs)?
+        else {
+            if entry.is_none() {
+                anyhow::bail!("未知任务 {name}（`ru41 engine list` 查看注册表）");
+            }
+            eprintln!("[engine] 跳过 {name}（注册表里有条目，但没有可执行的轮询入口）");
+            continue;
+        };
+        specs.push(JobSpec::new(name, interval_secs, runner));
+    }
+    Ok(specs)
+}
+
+/// 单个任务的 runner：插件 tracker 优先，其次宿主内建 job。
+fn engine_runner(
+    config: &Config,
+    store: Arc<dyn ru41::ports::storage::TaskStore>,
+    name: &str,
+    channel: &str,
+    target: Option<&str>,
+    interval_secs: u64,
+) -> Result<Option<Arc<dyn engine::JobRunner>>> {
+    if let Some(tracker) = tracker_job(config, store.clone(), name)? {
+        return Ok(Some(Arc::new(ru41::ingress::schedule::PollJobRunner(
+            tracker,
+        ))));
+    }
+    if name == "todo-remind" {
+        let options = config.todo.options()?;
+        let route = todo_notify_route(config, channel.to_owned(), target.map(str::to_owned))?;
+        let deliverer = Arc::new(ru41::bootstrap::assembly::proactive_dispatcher(
+            config,
+            store.clone(),
+        )?);
+        let service = TodoService::new(store, options);
+        return Ok(Some(Arc::new(ru41::ingress::schedule::PollJobRunner(
+            Box::new(TodoRemindJob::new(
+                service,
+                deliverer,
+                route,
+                options,
+                interval_secs,
+            )),
+        ))));
+    }
+    Ok(None)
 }
 
 /// 附属追踪器的统一 CLI 执行：Poll 跑一轮并返回报告，Run 常驻至收到退出信号。

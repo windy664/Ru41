@@ -106,6 +106,14 @@ pub enum Command {
         #[command(subcommand)]
         command: ScheduleCommand,
     },
+    /// 单进程引擎：一个进程里按调度跑多个定时任务（去容器化的运行形态）。
+    ///
+    /// 替代「一个功能一个 compose 容器」：进程只在后台跑，谁看护它
+    /// （systemd / launchd / 托盘 / 移动端后台）是平台监督层的事。
+    Engine {
+        #[command(subcommand)]
+        command: EngineCommand,
+    },
     /// 笔记同步：本地 Vault ↔ 配置的笔记后端（默认学习通；加密、分片、附件）。
     Notes {
         /// 已登录学习通的 Chromium CDP 端点
@@ -200,6 +208,44 @@ pub enum ScheduleCommand {
         #[arg(long)]
         target: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+pub enum EngineCommand {
+    /// 常驻运行任务；`--once` 时每个任务只跑一轮就退出（cron / CI / 自检用）。
+    Run {
+        /// 任务名，逗号分隔（见 `engine list`）；缺省 = 全部已启用任务。
+        #[arg(long, value_delimiter = ',')]
+        jobs: Vec<String>,
+        /// 每个任务只跑一轮后退出；退出码反映这一轮是否有任务失败。
+        #[arg(long)]
+        once: bool,
+        /// 同时执行的任务上限（不是任务总数）。
+        #[arg(long, default_value_t = 4)]
+        concurrency: usize,
+        /// 单轮执行超时（秒）；超时只中断这一轮，不拖垮进程。
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=86400))]
+        timeout_secs: Option<u64>,
+        /// 覆盖所有任务的轮询间隔（秒，调试用）。
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=86400))]
+        interval_secs: Option<u64>,
+        /// 关闭首次运行的确定性抖动（自检 / 对时用）。
+        #[arg(long)]
+        no_jitter: bool,
+        /// 每个任务最多跑多少轮后退出（自检 / 冒烟用）。
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+        max_runs: Option<u64>,
+        /// 通知渠道，仅 todo-remind 使用；缺省取 [notify] 默认出口。
+        #[arg(long, default_value = "qq")]
+        channel: String,
+        /// 通知目标，仅 todo-remind 使用；缺省取 [notify] 默认出口。
+        #[arg(long)]
+        target: Option<String>,
+    },
+    /// 查看账本：上次跑没跑、成功没有、下次什么时候跑。
+    Status,
+    /// 列出可被引擎调度的任务（名字、间隔、能否实例化）。
+    List,
 }
 
 #[derive(Subcommand)]
