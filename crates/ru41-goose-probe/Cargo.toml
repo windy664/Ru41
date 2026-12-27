@@ -3,11 +3,15 @@ name = "ru41-goose-probe"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "编译探针：验证 goose/oi-kit 能否编到桌面与移动目标（不含任何业务代码）"
+description = "编译 + 运行探针：验证 goose/oi-kit 在桌面与移动目标上可编译、可跑一轮脚本化 agent（固定模型回复 + 工具执行）"
 
 [lib]
 name = "ru41_goose_probe"
 path = "src/lib.rs"
+
+[[bin]]
+name = "goose-turn"
+path = "src/bin/turn.rs"
 
 # 独立 Cargo 包（不在根 workspace 里），与 crates/ru41-ffi 同一模式：
 # 探针的依赖图、锁文件与主工程隔离，不触发根 Cargo.lock / 插件 ABI stamp 变化。
@@ -15,3 +19,13 @@ path = "src/lib.rs"
 oi-kit-agent = { git = "https://github.com/aaif-goose/goose", rev = "250d77def390b48065d22aa8841e1404361b69d8", package = "oi-kit-agent", default-features = false, features = ["rustls-tls"] }
 oi-kit-providers = { git = "https://github.com/aaif-goose/goose", rev = "250d77def390b48065d22aa8841e1404361b69d8", package = "oi-kit-providers", default-features = false, features = ["rustls-tls"] }
 oi-kit-provider-types = { git = "https://github.com/aaif-goose/goose", rev = "250d77def390b48065d22aa8841e1404361b69d8", package = "oi-kit-provider-types", default-features = false }
+
+anyhow = "1"
+async-trait = "0.1"
+futures = "0.3"
+rmcp = { version = "3", features = ["server"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
+tokio-util = "0.7"
