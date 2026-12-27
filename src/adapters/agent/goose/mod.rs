@@ -53,6 +53,8 @@ const SYSTEM_PROMPT: &str =
 
 #[derive(Clone, Debug, Default)]
 pub struct GooseOptions {
+    /// 供应方 id（pi 的 provider 名），用于剥掉模型 id 的供应方前缀。
+    pub provider: Option<String>,
     /// 模型 id；没有它就不能运行。
     pub model: Option<String>,
     /// 端点协议：anthropic-messages（默认）/ openai-completions / openai-responses。
@@ -80,6 +82,7 @@ impl GooseAgent {
     pub fn from_pi(pi: &crate::bootstrap::config::PiSection) -> Self {
         Self {
             options: GooseOptions {
+                provider: pi.provider.clone(),
                 model: pi.model.clone(),
                 api: pi.api.clone(),
                 base_url: pi.base_url.clone(),
@@ -192,6 +195,7 @@ impl GooseAgent {
             .clone()
             .context("goose 未配置模型（[agent.pi] model）")?;
         let provider = self.build_provider()?;
+        let wire_model = wire_model(&model, self.options.provider.as_deref()).to_string();
         let session_id = session_id_for(
             &self.options,
             request
@@ -255,10 +259,12 @@ impl GooseAgent {
         if cancel.is_cancelled() {
             bail!("goose 运行已取消");
         }
-        ensure!(
-            oi_kit_agent::operation::trailing_error(&session.conversation).is_none(),
-            "goose provider 返回错误"
-        );
+        if oi_kit_agent::operation::trailing_error(&session.conversation).is_some() {
+            let detail = conversation_error(&session.conversation)
+                .unwrap_or_else(|| "unknown provider error".into());
+            eprintln!("[goose] provider error: {detail}");
+            bail!("goose provider 返回错误: {detail}");
+        }
         let summary = final_text(&session.conversation)
             .context("goose 没有返回任何文本（模型可能只调用了工具或返回空消息）")?;
 
@@ -266,7 +272,7 @@ impl GooseAgent {
         let model_used = provider_usage
             .as_ref()
             .map(|usage| usage.model.clone())
-            .unwrap_or(model);
+            .unwrap_or_else(|| wire_model.clone());
         let usage = provider_usage.as_ref().map(to_token_usage);
         if let (Some(dir), Some(id)) = (&self.options.session_dir, &session_id) {
             save_session(dir, id, &session.conversation).await?;
@@ -424,6 +430,22 @@ async fn save_session(dir: &Path, id: &str, conversation: &Conversation) -> Resu
     Ok(())
 }
 
+fn wire_model<'a>(model: &'a str, provider: Option<&str>) -> &'a str {
+    match provider {
+        Some(provider) => model.strip_prefix(&format!("{provider}/")).unwrap_or(model),
+        None => model,
+    }
+}
+
+fn conversation_error(conversation: &Conversation) -> Option<String> {
+    conversation.messages().iter().rev().find_map(|message| {
+        message.content.iter().find_map(|content| match content {
+            MessageContent::Error(error) => Some(error.message.clone()),
+            _ => None,
+        })
+    })
+}
+
 fn final_text(conversation: &Conversation) -> Option<String> {
     let message = conversation.messages().iter().rev().find(|message| {
         message.role == Role::Assistant
@@ -478,6 +500,10 @@ async fn write_events(mut rx: mpsc::UnboundedReceiver<AgentEvent>, mut file: tok
                                 "item": {"type": "agent_message", "text": text.text}
                             }));
                         }
+                        MessageContent::Error(error) => lines.push(json!({
+                            "type": "error",
+                            "message": error.message
+                        })),
                         MessageContent::ToolRequest(request) => {
                             if let Ok(call) = &request.tool_call {
                                 lines.push(json!({
@@ -635,6 +661,19 @@ pub mod tests {
         assert!(events.contains("\"agent_message\""), "events: {events}");
         assert!(events.contains("\"function_call\""), "events: {events}");
         assert!(events.contains("\"type\":\"usage\""), "events: {events}");
+    }
+
+    #[test]
+    fn strips_the_provider_prefix_from_the_wire_model() {
+        assert_eq!(
+            wire_model("intern/Sage-S2.1-Flash", Some("intern")),
+            "Sage-S2.1-Flash"
+        );
+        assert_eq!(
+            wire_model("anthropic/claude", Some("openrouter")),
+            "anthropic/claude"
+        );
+        assert_eq!(wire_model("gpt-5", None), "gpt-5");
     }
 
     #[tokio::test]
