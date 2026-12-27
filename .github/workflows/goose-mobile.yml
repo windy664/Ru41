@@ -37,7 +37,11 @@ jobs:
             crates/ru41-goose-probe/target
           key: goose-${{ runner.os }}-${{ env.GOOSE_REV }}-${{ hashFiles('crates/ru41-goose-probe/Cargo.toml') }}
       - name: resolve
-        run: cargo tree --manifest-path crates/ru41-goose-probe/Cargo.toml --prefix none | sed 's/ (.*//' | sort -u > /tmp/deps.txt && echo "unique crates: $(wc -l < /tmp/deps.txt)" && grep -E '^(rustls|reqwest|tokio|rmcp) v' /tmp/deps.txt | sort -u
+        run: |
+          cargo tree --manifest-path crates/ru41-goose-probe/Cargo.toml --prefix none \
+            | sed 's/ (.*//' | sort -u > /tmp/deps.txt
+          echo "unique crates: $(wc -l < /tmp/deps.txt)"
+          grep -E '^(rustls|reqwest|tokio|rmcp) v' /tmp/deps.txt | sort -u
       - name: build
         run: cargo build --release --manifest-path crates/ru41-goose-probe/Cargo.toml
       - name: artifact size
