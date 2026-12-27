@@ -1,57 +1,150 @@
-//! goose / oi-kit 底座（可选 feature `goose`）。
+//! goose / oi-kit 底座（feature `goose`，默认启用）。
 //!
-//! 现状：**依赖已落地、编译与「脚本模型 + 工具执行」已在桌面/Android 验证**，
-//! 但 `AgentBackend::run` 还没接线——这里先给出一个可注册、可出现在
-//! `/api/v1/backends`、但明确拒绝执行的骨架，避免被误当成可用底座。
+//! 一轮运行的装配：
+//! `SystemPrompt` + 可选工具 Operation + `InferenceRunner`
+//! → `StateMachine` → 会话/效果 → `AgentOutput`。
 //!
-//! 接线顺序（见 docs/cross-platform-client.md）：
-//!   1. 用 `oi-kit-providers` 按配置构造 provider；
-//!   2. 用 `oi-kit-agent` 的 `StateMachine`（`InferenceRunner` + 工具 Operation）跑一轮；
-//!   3. 把 `AgentEvent` 写成 `run_dir/events.jsonl`（`ActivityStreamer` 的格式）；
-//!   4. 回填 `AgentOutput`：summary / usage / model / session_id；
-//!   5. `AgentRequest::cancel` 映射到 `CancellationToken`。
+//! 供应方复用 `[agent.pi]` 的端点配置（base_url / api / api_key_env / model），
+//! 换底座不需要再配一套凭证。
 //!
-//! 配置暂走环境变量（`RU41_GOOSE_MODEL` / `RU41_GOOSE_PROVIDER`），
-//! `[agent.goose]` 配置段要和插件 ABI（layout stamp）一起在完整链发版时再加。
+//! 事件写 `run_dir/events.jsonl`，格式对齐 `runtime::activity`：
+//! - assistant 文本 → `item.completed` / `agent_message`
+//! - 工具请求 → `item.completed` / `function_call`
+//! - 用量 → `usage`
 
-pub use oi_kit_agent as oi_kit_agent_crate;
-pub use oi_kit_provider_types as oi_kit_provider_types_crate;
-pub use oi_kit_providers as oi_kit_providers_crate;
-
-use crate::domain::RunContract;
+use crate::domain::{AgentResult, RunContract, TokenUsage};
 use crate::ports::agent::{AgentBackend, AgentOutput, AgentRequest, BackendDescriptor};
-use anyhow::{Result, bail};
-use std::{future::Future, pin::Pin};
+use anyhow::{Context, Result, bail, ensure};
+use async_trait::async_trait;
+use oi_kit_agent::{
+    events::AgentEvent,
+    inference::{InferenceEffect, InferenceRunner},
+    machine::{EffectHandler, MachineSession, SessionLoader, StateMachine, Step},
+    operation::{Emitter, MachineEffect, Operation},
+    tool::ToolOperation,
+};
+use oi_kit_provider_types::{
+    base::Provider,
+    conversation::{
+        Conversation,
+        message::{Message, MessageContent},
+        token_usage::{ProviderUsage, Usage},
+    },
+    model::ModelConfig,
+};
+use oi_kit_providers::{
+    anthropic::{ANTHROPIC_API_VERSION, AnthropicProviderBuilder},
+    api_client::{ApiClient, AuthMethod},
+    openai_compatible::OpenAiCompatibleProvider,
+};
+use rmcp::model::Role;
+use serde_json::json;
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{io::AsyncWriteExt, sync::mpsc};
+use tokio_util::sync::CancellationToken;
+
+const SYSTEM_PROMPT: &str =
+    "你是 Ru41 的助手。直接完成用户请求；最后一条助手消息就是交付给用户的完整答案。";
 
 #[derive(Clone, Debug, Default)]
 pub struct GooseOptions {
-    /// 供应方 id（Anthropic / OpenAI / openai-compatible …），缺省由实现决定。
-    pub provider: Option<String>,
-    /// 模型 id；没有它就视为未启用。
+    /// 模型 id；没有它就不能运行。
     pub model: Option<String>,
+    /// 端点协议：anthropic-messages（默认）/ openai-completions / openai-responses。
+    pub api: Option<String>,
+    /// 自定义端点；缺省按协议取官方地址。
+    pub base_url: Option<String>,
+    /// 密钥所在环境变量名；值只在运行时读取。
+    pub api_key_env: Option<String>,
 }
 
 pub struct GooseAgent {
-    pub options: GooseOptions,
+    options: GooseOptions,
+    /// 测试注入；生产为 None，运行时按 options 构造。
+    provider: Option<Arc<dyn Provider>>,
+    /// 工具 Operation；生产默认为空（暂无宿主工具接线）。
+    tools: Option<Arc<dyn Operation<GooseSession, GooseEffect>>>,
 }
 
 impl GooseAgent {
-    /// 只有显式给了模型才注册：避免空壳后端出现在生产 `/backends` 里被误选。
-    pub fn from_env() -> Option<Self> {
-        let model = std::env::var("RU41_GOOSE_MODEL").ok()?.trim().to_owned();
-        if model.is_empty() {
-            return None;
-        }
-        let provider = std::env::var("RU41_GOOSE_PROVIDER")
-            .ok()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty());
-        Some(Self {
+    /// 复用 `[agent.pi]` 的供应方配置；换底座不需要新凭证。
+    pub fn from_pi(pi: &crate::bootstrap::config::PiSection) -> Self {
+        Self {
             options: GooseOptions {
-                provider,
-                model: Some(model),
+                model: pi.model.clone(),
+                api: pi.api.clone(),
+                base_url: pi.base_url.clone(),
+                api_key_env: pi.api_key_env.clone(),
             },
-        })
+            provider: None,
+            tools: None,
+        }
+    }
+
+    /// 测试/嵌入：直接注入 provider。
+    pub fn with_provider(options: GooseOptions, provider: Arc<dyn Provider>) -> Self {
+        Self {
+            options,
+            provider: Some(provider),
+            tools: None,
+        }
+    }
+
+    pub fn with_tools(mut self, tools: Arc<dyn Operation<GooseSession, GooseEffect>>) -> Self {
+        self.tools = Some(tools);
+        self
+    }
+
+    fn build_provider(&self) -> Result<Arc<dyn Provider>> {
+        if let Some(provider) = &self.provider {
+            return Ok(provider.clone());
+        }
+        let key_env = self
+            .options
+            .api_key_env
+            .as_deref()
+            .context("goose 需要 api_key_env（沿用 [agent.pi] 的配置）")?;
+        let key = std::env::var(key_env)
+            .with_context(|| format!("goose 需要环境变量 {key_env}（沿用 [agent.pi] 的密钥）"))?;
+        let api = self.options.api.as_deref().unwrap_or("anthropic-messages");
+        match api {
+            "openai-completions" | "openai-responses" => {
+                let base = self
+                    .options
+                    .base_url
+                    .clone()
+                    .unwrap_or_else(|| "https://api.openai.com/v1".into());
+                let client = ApiClient::new_with_tls(base, AuthMethod::BearerToken(key), None)?;
+                Ok(Arc::new(OpenAiCompatibleProvider::new(
+                    "openai-compatible".into(),
+                    client,
+                    String::new(),
+                )))
+            }
+            _ => {
+                let host = self
+                    .options
+                    .base_url
+                    .clone()
+                    .unwrap_or_else(|| "https://api.anthropic.com".into());
+                let client = ApiClient::with_timeout_and_tls(
+                    host,
+                    AuthMethod::ApiKey {
+                        header_name: "x-api-key".into(),
+                        key,
+                    },
+                    Duration::from_secs(600),
+                    None,
+                )?
+                .with_header("anthropic-version", ANTHROPIC_API_VERSION)?;
+                Ok(Arc::new(AnthropicProviderBuilder::new(client).build()))
+            }
+        }
     }
 }
 
@@ -61,7 +154,7 @@ impl AgentBackend for GooseAgent {
             id: "goose".into(),
             model: self.options.model.clone(),
             contracts: vec![RunContract::AnalysisV1],
-            // 引擎具备持久化会话能力，但接线完成前不对外承诺。
+            // 会话持久化尚未接线到宿主存储。
             supports_resume: false,
             supports_access_modes: false,
             access_modes: Vec::new(),
@@ -72,12 +165,407 @@ impl AgentBackend for GooseAgent {
 
     fn run(
         &self,
-        _request: AgentRequest,
+        request: AgentRequest,
     ) -> Pin<Box<dyn Future<Output = Result<AgentOutput>> + Send + '_>> {
-        Box::pin(async move {
-            bail!(
-                "goose 底座已编入但尚未接线（feature = goose）：AgentBackend::run 待实现，当前请继续使用 pi"
-            )
+        Box::pin(async move { self.run_inner(request).await })
+    }
+}
+
+impl GooseAgent {
+    async fn run_inner(&self, request: AgentRequest) -> Result<AgentOutput> {
+        ensure!(
+            request.contract == RunContract::AnalysisV1,
+            "goose 只支持 analysis_v1"
+        );
+        let model = self
+            .options
+            .model
+            .clone()
+            .context("goose 未配置模型（[agent.pi] model）")?;
+        let provider = self.build_provider()?;
+
+        tokio::fs::create_dir_all(&request.run_dir).await?;
+        let events_file = tokio::fs::File::create(request.run_dir.join("events.jsonl")).await?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        let writer = tokio::spawn(write_events(rx, events_file));
+
+        let cancel = CancellationToken::new();
+        if let Some(mut host_cancel) = request.cancel.clone() {
+            if *host_cancel.borrow() {
+                cancel.cancel();
+            } else {
+                let token = cancel.clone();
+                tokio::spawn(async move {
+                    let _ = host_cancel.changed().await;
+                    token.cancel();
+                });
+            }
+        }
+
+        let runtime = GooseRuntime {
+            conversation: Mutex::new(Conversation::new_unvalidated([
+                Message::user().with_text(request.prompt)
+            ])),
+            usage: Mutex::new(None),
+        };
+
+        let mut steps: Vec<Step<GooseSession, GooseEffect>> =
+            vec![Step::Operation(Arc::new(SystemPrompt))];
+        if let Some(tools) = &self.tools {
+            steps.push(Step::Operation(tools.clone()));
+        }
+        steps.push(Step::Inference(Arc::new(InferenceRunner::<
+            GooseSession,
+            GooseEffect,
+        >::new(
+            provider,
+            ModelConfig::new(model.clone()),
+        ))));
+        let machine = StateMachine::new(steps, cancel.clone());
+        let emit = Emitter::new(tx.clone(), cancel.clone());
+        let outcome = machine.run(&runtime, "goose-run", &emit).await;
+        drop(emit);
+        drop(tx);
+        let _ = writer.await;
+
+        let session = outcome?;
+        if cancel.is_cancelled() {
+            bail!("goose 运行已取消");
+        }
+        ensure!(
+            oi_kit_agent::operation::trailing_error(&session.conversation).is_none(),
+            "goose provider 返回错误"
+        );
+        let summary = final_text(&session.conversation)
+            .context("goose 没有返回任何文本（模型可能只调用了工具或返回空消息）")?;
+
+        let provider_usage = runtime.usage.lock().unwrap().clone();
+        let model_used = provider_usage
+            .as_ref()
+            .map(|usage| usage.model.clone())
+            .unwrap_or(model);
+        let usage = provider_usage.as_ref().map(to_token_usage);
+
+        Ok(AgentOutput {
+            result: AgentResult {
+                summary,
+                media: Vec::new(),
+            },
+            session_id: None,
+            usage,
+            model: Some(model_used),
         })
+    }
+}
+
+pub struct GooseSession {
+    conversation: Conversation,
+}
+
+impl MachineSession for GooseSession {
+    fn id(&self) -> &str {
+        "goose-run"
+    }
+
+    fn conversation(&self) -> Option<&Conversation> {
+        Some(&self.conversation)
+    }
+}
+
+pub enum GooseEffect {
+    Message(Message),
+    Usage(ProviderUsage),
+}
+
+impl From<Message> for GooseEffect {
+    fn from(message: Message) -> Self {
+        GooseEffect::Message(message)
+    }
+}
+
+impl InferenceEffect for GooseEffect {
+    fn record_usage(usage: ProviderUsage) -> Self {
+        GooseEffect::Usage(usage)
+    }
+}
+
+impl MachineEffect for GooseEffect {
+    fn ensure_message_ids(&mut self) {}
+}
+
+struct GooseRuntime {
+    conversation: Mutex<Conversation>,
+    usage: Mutex<Option<ProviderUsage>>,
+}
+
+#[async_trait]
+impl SessionLoader<GooseSession> for GooseRuntime {
+    async fn load(&self, _session_id: &str) -> Result<GooseSession> {
+        Ok(GooseSession {
+            conversation: self.conversation.lock().unwrap().clone(),
+        })
+    }
+}
+
+#[async_trait]
+impl EffectHandler<GooseSession, GooseEffect> for GooseRuntime {
+    async fn apply_effects(
+        &self,
+        _session: &GooseSession,
+        effects: &mut [GooseEffect],
+        emit: &Emitter,
+    ) -> Result<()> {
+        let mut conversation = self.conversation.lock().unwrap();
+        for effect in effects {
+            match effect {
+                GooseEffect::Message(message) => conversation.push(message.clone()),
+                GooseEffect::Usage(usage) => {
+                    *self.usage.lock().unwrap() = Some(usage.clone());
+                    emit.emit(AgentEvent::Usage(usage.clone()));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+struct SystemPrompt;
+
+#[async_trait]
+impl Operation<GooseSession, GooseEffect> for SystemPrompt {
+    fn name(&self) -> &'static str {
+        "system_prompt"
+    }
+
+    async fn prompt_parts(
+        &self,
+        _session: &GooseSession,
+        _conversation: &Conversation,
+    ) -> Result<Vec<(String, String)>> {
+        Ok(vec![("system".into(), SYSTEM_PROMPT.into())])
+    }
+}
+
+fn final_text(conversation: &Conversation) -> Option<String> {
+    let message = conversation.messages().iter().rev().find(|message| {
+        message.role == Role::Assistant
+            && message
+                .content
+                .iter()
+                .any(|content| matches!(content, MessageContent::Text(_)))
+            && !message
+                .content
+                .iter()
+                .any(|content| matches!(content, MessageContent::ToolRequest(_)))
+    })?;
+    let text = message
+        .content
+        .iter()
+        .filter_map(|content| match content {
+            MessageContent::Text(text) => Some(text.text.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("");
+    (!text.trim().is_empty()).then_some(text)
+}
+
+fn to_token_usage(usage: &ProviderUsage) -> TokenUsage {
+    let input = usage.usage.input_tokens.unwrap_or(0).max(0) as u64;
+    let cached = usage.usage.cache_read_input_tokens.unwrap_or(0).max(0) as u64;
+    let output = usage.usage.output_tokens.unwrap_or(0).max(0) as u64;
+    let total = usage
+        .usage
+        .total_tokens
+        .map(|value| value.max(0) as u64)
+        .unwrap_or(input.saturating_add(output));
+    TokenUsage {
+        input_tokens: input.saturating_sub(cached),
+        cached_input_tokens: cached,
+        output_tokens: output,
+        total_tokens: total,
+    }
+}
+
+async fn write_events(mut rx: mpsc::UnboundedReceiver<AgentEvent>, mut file: tokio::fs::File) {
+    while let Some(event) = rx.recv().await {
+        let mut lines = Vec::new();
+        match event {
+            AgentEvent::Message(message) => {
+                for content in &message.content {
+                    match content {
+                        MessageContent::Text(text) if !text.text.trim().is_empty() => {
+                            lines.push(json!({
+                                "type": "item.completed",
+                                "item": {"type": "agent_message", "text": text.text}
+                            }));
+                        }
+                        MessageContent::ToolRequest(request) => {
+                            if let Ok(call) = &request.tool_call {
+                                lines.push(json!({
+                                    "type": "item.completed",
+                                    "item": {
+                                        "type": "function_call",
+                                        "name": call.name,
+                                        "arguments": serde_json::to_string(&call.arguments)
+                                            .unwrap_or_default()
+                                    }
+                                }));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            AgentEvent::Usage(usage) => lines.push(json!({
+                "type": "usage",
+                "model": usage.model,
+                "usage": {
+                    "input_tokens": usage.usage.input_tokens,
+                    "output_tokens": usage.usage.output_tokens,
+                    "total_tokens": usage.usage.total_tokens
+                }
+            })),
+            _ => {}
+        }
+        for line in lines {
+            let _ = file.write_all(format!("{line}\n").as_bytes()).await;
+        }
+    }
+    let _ = file.flush().await;
+}
+
+/// 测试注入用：不联网的脚本 provider 与工具。
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use oi_kit_agent::tool::ToolProvider;
+    use rmcp::model::{CallToolRequestParams, CallToolResult, ErrorData, Tool};
+
+    pub struct ScriptedProvider;
+
+    #[async_trait]
+    impl Provider for ScriptedProvider {
+        fn get_name(&self) -> &str {
+            "scripted"
+        }
+
+        async fn stream(
+            &self,
+            _model_config: &ModelConfig,
+            _system: &str,
+            messages: &[Message],
+            _tools: &[Tool],
+        ) -> Result<
+            oi_kit_provider_types::base::MessageStream,
+            oi_kit_provider_types::errors::ProviderError,
+        > {
+            let reply = if messages.last().is_some_and(Message::is_tool_response) {
+                Message::assistant().with_text("done")
+            } else {
+                Message::assistant().with_tool_request(
+                    "call-add",
+                    Ok(CallToolRequestParams::new("add").with_arguments(
+                        serde_json::from_value(json!({"left": 2, "right": 3})).unwrap(),
+                    )),
+                )
+            };
+            let usage = ProviderUsage::new(
+                "scripted-model".into(),
+                Usage::new(Some(10), Some(5), Some(15)),
+            );
+            Ok(Box::pin(futures_util::stream::once(async move {
+                Ok((Some(reply), Some(usage)))
+            })))
+        }
+    }
+
+    pub struct AddTool;
+
+    #[async_trait]
+    impl ToolProvider<GooseSession> for AddTool {
+        async fn tools(&self, _session: &GooseSession) -> Result<Vec<Tool>> {
+            Ok(vec![Tool::new(
+                "add",
+                "Add two integers",
+                Arc::new(
+                    serde_json::from_value(json!({
+                        "type": "object",
+                        "properties": {
+                            "left": {"type": "integer"},
+                            "right": {"type": "integer"}
+                        },
+                        "required": ["left", "right"]
+                    }))
+                    .unwrap(),
+                ),
+            )])
+        }
+
+        async fn call(
+            &self,
+            _session: &GooseSession,
+            _request_id: &str,
+            call: CallToolRequestParams,
+            _emit: &Emitter,
+        ) -> Result<CallToolResult, ErrorData> {
+            let args = call.arguments.unwrap_or_default();
+            let sum = args.get("left").and_then(|v| v.as_u64()).unwrap_or(0)
+                + args.get("right").and_then(|v| v.as_u64()).unwrap_or(0);
+            Ok(CallToolResult::structured(json!({"sum": sum})))
+        }
+    }
+
+    fn request(run_dir: std::path::PathBuf) -> AgentRequest {
+        AgentRequest {
+            context: None,
+            prompt: "use the tool".into(),
+            run_dir,
+            contract: RunContract::AnalysisV1,
+            access_mode: None,
+            model: None,
+            cancel: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn runs_one_turn_with_a_tool_and_writes_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = ToolOperation::new().with_provider(Arc::new(AddTool));
+        let agent = GooseAgent::with_provider(
+            GooseOptions {
+                model: Some("scripted-model".into()),
+                ..Default::default()
+            },
+            Arc::new(ScriptedProvider),
+        )
+        .with_tools(Arc::new(tools));
+
+        let output = agent.run(request(dir.path().to_path_buf())).await.unwrap();
+
+        assert_eq!(output.result.summary, "done");
+        assert_eq!(output.model.as_deref(), Some("scripted-model"));
+        let usage = output.usage.expect("usage should be reported");
+        assert_eq!(usage.input_tokens, 10);
+        assert_eq!(usage.output_tokens, 5);
+        assert_eq!(usage.total_tokens, 15);
+
+        let events = tokio::fs::read_to_string(dir.path().join("events.jsonl"))
+            .await
+            .unwrap();
+        assert!(events.contains("\"agent_message\""), "events: {events}");
+        assert!(events.contains("\"function_call\""), "events: {events}");
+        assert!(events.contains("\"type\":\"usage\""), "events: {events}");
+    }
+
+    #[tokio::test]
+    async fn returns_error_when_no_model_is_configured() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = GooseAgent::from_pi(&crate::bootstrap::config::PiSection::default());
+        let error = match agent.run(request(dir.path().to_path_buf())).await {
+            Ok(_) => panic!("expected an error when no model is configured"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("未配置模型"), "{error:#}");
     }
 }

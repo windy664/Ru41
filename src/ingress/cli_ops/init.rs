@@ -137,7 +137,7 @@ fn minimal_config(provider: &str, catalog_path: Option<&Path>) -> Result<Value> 
             "store": {"kind": "sqlite", "path": state_db},
             "worker": {"timeout_secs": 300, "runs_dir": runs_dir, "sanitize": true},
             "agent": {
-                "default_backend": "pi",
+                "default_backend": "goose",
                 "pi": {
                     "bin": "pi",
                     "model": "minimax/MiniMax-M3",

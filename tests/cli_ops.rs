@@ -79,7 +79,9 @@ fn init_is_idempotent_and_operation_commands_share_state() {
     assert_eq!(check["ok"], true);
     let status = json(&run(root.path(), &["--config", &config, "status"]));
     assert_eq!(status["tasks"]["queued"], 0);
-    assert_eq!(status["backends"].as_array().unwrap().len(), 2);
+    // codex + pi + goose（goose 为默认底座，feature 默认启用）
+    assert_eq!(status["backends"].as_array().unwrap().len(), 3);
+    assert_eq!(status["default_backend"], "goose");
     let dump = json(&run(root.path(), &["--config", &config, "dump"]));
     assert_eq!(dump["environment"]["os"], std::env::consts::OS);
 }
