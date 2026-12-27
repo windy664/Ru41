@@ -1,4 +1,13 @@
-# 平台监督层示例
+# 平台监督层（示例；正式用法是 `ru41 service install`）
+
+> 2026-12-28 起仓库自带安装命令：
+> ```bash
+> ru41 service install --config … --db …
+> ru41 service status
+> ru41 service uninstall
+> ```
+> 它写的就是下面的文件/命令（Linux systemd user、macOS LaunchAgent、
+> Windows 计划任务），`--dry-run` 可先看计划。下面的示例保留给手工部署参考。
 
 引擎（`ru41 engine run`）是普通前台进程；这里只是**示例**，告诉你各平台怎么
 让它开机自启、崩了重启。仓库不自动安装，生产部署链（compose / roll.sh）未接入。

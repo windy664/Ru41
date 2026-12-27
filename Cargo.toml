@@ -31,6 +31,8 @@ libloading = "0.8"
 # Vault 的 git→gix 迁移（只读/历史子集先行；写/远端仍走 git CLI 兜底）。
 # .gitignore 语义交给 ripgrep 的 ignore（纯 Rust、久经考验），不自己实现。
 ignore = "0.4"
+# 服务安装：平台配置目录（systemd user unit / LaunchAgents）。
+dirs = "6"
 gix = { version = "0.91", default-features = false, features = ["revision", "sha1", "blob-diff", "blocking-network-client"] }
 linkme = "0.3"
 anyhow = "1"

@@ -114,6 +114,12 @@ pub enum Command {
         #[command(subcommand)]
         command: EngineCommand,
     },
+    /// 安装/卸载/查看用户级常驻服务（Linux systemd user / macOS launchd /
+    /// Windows 计划任务），把 `ru41 engine run` 交给系统管理。
+    Service {
+        #[command(subcommand)]
+        command: ServiceCommand,
+    },
     /// 笔记同步：本地 Vault ↔ 配置的笔记后端（默认学习通；加密、分片、附件）。
     Notes {
         /// 已登录学习通的 Chromium CDP 端点
@@ -246,6 +252,46 @@ pub enum EngineCommand {
     Status,
     /// 列出可被引擎调度的任务（名字、间隔、能否实例化）。
     List,
+}
+
+#[derive(Subcommand)]
+pub enum ServiceCommand {
+    /// 安装为当前用户的常驻服务并启动（幂等，可重复执行）。
+    Install {
+        /// 服务名；缺省 ru41-engine。测试可用独立名字，避免碰真实服务。
+        #[arg(long)]
+        name: Option<String>,
+        /// 可执行文件路径；缺省用当前进程。
+        #[arg(long)]
+        exe: Option<std::path::PathBuf>,
+        /// 传给 `engine run` 的 --config。
+        #[arg(long)]
+        config: Option<std::path::PathBuf>,
+        /// 传给 `engine run` 的 --db。
+        #[arg(long)]
+        db: Option<std::path::PathBuf>,
+        /// 传给 `engine run` 的 --jobs（逗号分隔）。
+        #[arg(long)]
+        jobs: Option<String>,
+        /// 只安装不启动。
+        #[arg(long)]
+        no_start: bool,
+        /// 只打印计划，不写文件、不执行命令。
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// 停止并移除服务（幂等：没装也不报错）。
+    Uninstall {
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// 查看是否已安装/在运行。
+    Status {
+        #[arg(long)]
+        name: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]

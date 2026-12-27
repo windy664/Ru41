@@ -21,7 +21,7 @@ use ru41::{
     domain::todo::{TodoInput, parse_due},
     ingress::cli::{
         Cli, Command, EngineCommand, EventCommand, KnowledgeCommand, QqCommand, ScheduleCommand,
-        SecretCommand, TaskCommand, TelegramCommand, TodoCommand, TrackerCommand,
+        SecretCommand, ServiceCommand, TaskCommand, TelegramCommand, TodoCommand, TrackerCommand,
     },
     ingress::cli_ops,
     privacy::{NoopSanitizer, RandomSanitizer, Sanitizer},
@@ -43,6 +43,12 @@ async fn main() -> Result<()> {
         if !outcome.success {
             std::process::exit(1);
         }
+        return Ok(());
+    }
+    // 服务安装不需要读配置/插件：先处理，避免配置坏了就装不了服务。
+    if let Command::Service { command } = &cli.command {
+        let value = handle_service(command)?;
+        println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
     }
     let (config, config_path) = Config::load(cli.config.as_deref())?;
@@ -970,6 +976,8 @@ async fn main() -> Result<()> {
                 })
             }
         },
+        // 已在读配置之前处理（见 handle_service）。
+        Command::Service { .. } => unreachable!("service 命令在读配置前已处理"),
         Command::Schedule { command } => match command {
             ScheduleCommand::List => serde_json::to_value(scheduled_jobs(&config))?,
             ScheduleCommand::Run {
@@ -1196,6 +1204,48 @@ fn engine_runner(
         ))));
     }
     Ok(None)
+}
+
+/// `ru41 service ...`：用户级服务安装/卸载/状态（不读配置、不加载插件）。
+fn handle_service(command: &ServiceCommand) -> Result<serde_json::Value> {
+    use ru41::app::service::{self, Roots, ServiceOptions, SystemRunner};
+    let platform = service::current_platform()
+        .context("当前平台不支持 service 安装（支持 Linux/macOS/Windows）")?;
+    let roots = Roots::from_env()?;
+    let runner = SystemRunner;
+    let value = match command {
+        ServiceCommand::Install {
+            name,
+            exe,
+            config,
+            db,
+            jobs,
+            no_start,
+            dry_run,
+        } => {
+            let mut options = ServiceOptions::with_defaults(name.clone())?;
+            if let Some(exe) = exe {
+                options.exe = exe.clone();
+            }
+            options.config = config.clone();
+            options.db = db.clone();
+            options.jobs = jobs.clone();
+            options.start = !no_start;
+            options.dry_run = *dry_run;
+            serde_json::to_value(service::install(platform, &roots, &options, &runner)?)?
+        }
+        ServiceCommand::Uninstall { name, dry_run } => {
+            let name = name.clone().unwrap_or_else(|| "ru41-engine".into());
+            serde_json::to_value(service::uninstall(
+                platform, &roots, &name, *dry_run, &runner,
+            )?)?
+        }
+        ServiceCommand::Status { name } => {
+            let name = name.clone().unwrap_or_else(|| "ru41-engine".into());
+            serde_json::to_value(service::status(platform, &roots, &name, &runner)?)?
+        }
+    };
+    Ok(value)
 }
 
 /// 附属追踪器的统一 CLI 执行：Poll 跑一轮并返回报告，Run 常驻至收到退出信号。

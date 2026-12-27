@@ -105,7 +105,15 @@ crates/ru41-client/smoke.sh     # 端到端：空 HOME + 凭据库 + 真实插�
 | `/etc/ru41` + `/data` + 环境变量凭据 | `dirs` 平台目录 + OS 凭据库（env 仍可覆盖） |
 
 `engine run` 是**普通前台进程**：没有 daemon 化、没有端口、没有 PID 文件、
-没有特权。谁看护它是监督层的事（见 §5）。
+没有特权。监督层用 `ru41 service install` 安装（Linux systemd user / macOS
+LaunchAgent / Windows 计划任务），`status` / `uninstall` 配套；`--dry-run`
+只打印计划。
+
+```bash
+ru41 service install --config ~/.config/ru41/ru41.toml --db ~/.local/share/ru41/state.db
+ru41 service status
+ru41 service uninstall
+```
 
 ### 3.1.1 M3 起步：Office 附件纯 Rust 提取
 
@@ -270,9 +278,10 @@ crates/ru41-client/smoke.sh
   M3 已起步：Office 附件改纯 Rust 提取（`crates/ooxml-text`）、lecture 音频切片
   改纯 Rust（`crates/audio-slice`，ffmpeg 仅作未知格式兜底）、youtube 列表/元数据/
   字幕改纯 HTTP（yt-dlp 降级为兜底），见 §3.1.1；`git` 仍未替换。
-- 服务安装命令 `ru41 service install`（现在只给示例 unit）。
 - 原生 agent 替换 pi/codex（M3）。
 - 移动端目标：已证明「单进程 + 无 dlopen + 平台目录 + 凭据库」可行，差
   `cargo check --target` 与平台打包、后台调度器对接（S0 剩余 / S3）。
 - 宿主二进制（`ru41 serve/worker`）仍用容器默认路径与 `/data`：容器部署没动，
   只有静态客户端切换到了平台目录。
+- `ru41 service install` 现在覆盖 Linux/macOS/Windows 的用户级常驻；系统级服务
+  与开机前启动（未登录）仍依赖桌面会话/linger。
