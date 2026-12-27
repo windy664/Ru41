@@ -63,7 +63,8 @@ git -C "$WORK/vault" add README.md && git -C "$WORK/vault" commit -qm init
 git -C "$WORK/vault" remote add origin "$WORK/remote.git"
 git -C "$WORK/vault" push -qu origin main
 
-mkdir -p "$WORK/plugins.d/rss" "$WORK/plugins.d/papers" "$WORK/data"
+mkdir -p "$WORK/plugins.d/rss" "$WORK/plugins.d/papers" "$WORK/plugins.d/youtube" \
+  "$WORK/plugins.d/lecture" "$WORK/lecture" "$WORK/data"
 cat > "$WORK/ru41.toml" <<TOML
 [plugins]
 dir = "/etc/ru41/plugins"
@@ -88,6 +89,21 @@ categories = ["cs.AI"]
 max_results = 3
 interval_secs = 86400
 notify = false
+TOML
+cat > "$WORK/plugins.d/youtube/config.toml" <<'TOML'
+[youtube]
+channels = ["https://www.youtube.com/channel/UC_x5XG1OV2P6uZZ5FSM9Ttw"]
+interval_secs = 3600
+notify = false
+TOML
+cat > "$WORK/plugins.d/lecture/config.toml" <<TOML
+[lecture]
+# 验证用假 key：队列为空时不会真的调 ASR；只为让 tracker 可构造。
+api_key = "verify-dummy"
+workspace = "$WORK/lecture"
+vault_dir = "01-Courses-课程"
+vault_root = "$WORK/vault"
+inbox_dir = "00-Inbox-收件箱"
 TOML
 
 # --- compose override：挂本分支二进制/插件/临时部署根 ----------------------

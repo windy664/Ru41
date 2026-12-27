@@ -68,10 +68,10 @@ services:
       - /data/runs
 
 
-  # ── 单进程引擎（替代下面被删掉的 rss / papers / jobs / events 四个服务）──
+  # ── 单进程引擎（承载原先 21 个单 job 容器）──
   # 同一份配置与数据库，一个进程按调度跑多个 job；账本在 records(kind=job_schedule)。
   # 加/减任务只改 --jobs（插件已在镜像的 /etc/ru41/plugins 里）。
-  # 回滚：删掉本服务、把被删的 4 个服务从 compose.yaml 贴回来（无数据迁移）。
+  # 回滚：删掉本服务、把被删的服务从 compose.yaml 贴回来（无数据迁移）。
   engine:
     <<: *ru41-common
     volumes:
@@ -102,7 +102,7 @@ services:
       - engine
       - run
       - --jobs
-      - jobs,papers,events,rss,ecard,compshare,jwxt,jwxt-courses,chaoxing-work,chaoxing-schedule,class-remind,todo-remind,programs,research,competitions,projects,homework,pagewatch
+      - jobs,papers,events,rss,ecard,compshare,jwxt,jwxt-courses,chaoxing-work,chaoxing-schedule,class-remind,todo-remind,programs,research,competitions,projects,homework,pagewatch,youtube,youtube-review,lecture
       - --concurrency
       - "5"
       - --timeout-secs
@@ -140,32 +140,6 @@ services:
           /usr/local/bin/ru41 --config /etc/ru41/ru41.toml --db /data/state.db schedule run notes &
         wait
 
-  youtube:
-    <<: *ru41-common
-    profiles: [youtube]
-    volumes: *ru41-volumes
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "schedule", "run", "youtube"]
-
-  youtube-review:
-    <<: *ru41-common
-    profiles: [youtube]
-    volumes: *ru41-volumes
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "schedule", "run", "youtube-review"]
-
-  # 课程提醒（课前 20 分钟）：独立的 PollJob，启动时补发停机期间错过的课。
-  # 与 todo-remind 分离：todo 只管 todo，课程提醒走自己的调度。
-  lecture:
-    <<: *ru41-common
-    profiles: [lecture]
-    volumes:
-      - ../ru41.toml:/etc/ru41/ru41.toml:ro
-      - ../.ru41:/data
-      - ${RU41_VAULT_PATH:?set RU41_VAULT_PATH to the vault clone dir}:/vault
-      - ../.ru41/plugins:/etc/ru41/plugins:ro
-      - ../plugins.d:/etc/ru41/plugins.d:ro
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "schedule", "run", "lecture"]
-
-  # Obsidian 闭环：qq（/记一下）与 worker（执行整理任务）也需挂载 Vault。
   obsidian:
     <<: *ru41-common
     profiles: [obsidian]

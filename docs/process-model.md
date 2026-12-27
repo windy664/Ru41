@@ -224,10 +224,12 @@ insert-or-ignore，用它写账本会让时间永远停在第一次（既有踩�
 
 1. **（本分支）引擎可用，但不动部署**：`compose.yaml` / `roll.sh` 原样保留，
    30 个容器照跑。引擎与旧容器共用同一个 `state.db` 也不冲突（账本是新增 kind）。
-2. **已成默认**（2026-12-28）：`deploy/compose.yaml` 里 17 个单 job 容器
+2. **已成默认**（2026-12-28）：`deploy/compose.yaml` 里 21 个单 job 容器
    （rss/papers/jobs/events、ecard/compshare/jwxt/jwxt-courses、chaoxing-work/
    chaoxing-schedule、class-remind、todo-remind、programs/research/competitions/
-   projects/homework/pagewatch）已由 1 个 `engine` 服务承载，其余服务原样。
+   projects/homework/pagewatch、youtube/youtube-review/lecture）已由 1 个
+   `engine` 服务承载，其余 12 个服务原样（worker/serve/qq/notify/chaoxing/
+   obsidian/blog/zhihuishu/boss-crawler/browser/network）。
    回滚用 `deploy/rollback-engine.sh`（停 engine + 按 `schedule run <job>` 逐个拉起
    per-job 容器，无数据迁移）。
 3. **换守护**：最后几个容器换成宿主进程 + 监督层；

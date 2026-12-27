@@ -28,7 +28,7 @@ VAULT="${RU41_VAULT_PATH:-}"
 DRY_RUN=0
 [[ "${1:-}" == "--dry-run" ]] && DRY_RUN=1
 
-JOBS="${RU41_ROLLBACK_JOBS:-jobs,papers,events,rss,ecard,compshare,jwxt,jwxt-courses,chaoxing-work,chaoxing-schedule,class-remind,todo-remind,programs,research,competitions,projects,homework,pagewatch}"
+JOBS="${RU41_ROLLBACK_JOBS:-jobs,papers,events,rss,ecard,compshare,jwxt,jwxt-courses,chaoxing-work,chaoxing-schedule,class-remind,todo-remind,programs,research,competitions,projects,homework,pagewatch,youtube,youtube-review,lecture}"
 
 # 这些凭证只经环境变量注入（与 engine 服务一致）；未设置时传空值，
 # 对应 job 会按「未就绪」处理，而不是容器起不来。

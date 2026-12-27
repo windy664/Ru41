@@ -82,15 +82,15 @@ events/jobs/papers/rss enabled=True
 ## 5. 生产灰度步骤（可回滚）
 
 **`deploy/compose.yaml` 已是 engine 版默认部署**（2026-12-28）：
-删掉了 17 个单 job 服务（rss/papers/jobs/events、ecard/compshare/jwxt/jwxt-courses、
-chaoxing-work/chaoxing-schedule、class-remind、todo-remind、programs/research/
-competitions/projects/homework/pagewatch）、换成一个 `engine` 服务，其余原样
-（服务数 32 → 15）。
+删掉了 21 个单 job 服务（rss/papers/jobs/events、ecard/compshare/jwxt/
+jwxt-courses、chaoxing-work/chaoxing-schedule、class-remind、todo-remind、
+programs/research/competitions/projects/homework/pagewatch、youtube/
+youtube-review/lecture）、换成一个 `engine` 服务，其余原样（服务数 32 → 12）。
 本地已用 `docker compose` 跑过（`deploy/verify-engine-compose.sh`）：
 
-- engine 容器一次跑 18 个 job：12 个 `ok`，6 个因缺凭证/配置 `error`
-  （ecard/compshare/chaoxing-schedule/class-remind/homework/pagewatch）；
-- 与「每个 job 一个容器」逐项对比：**18 个 job 的 ok/error 完全一致**
+- engine 容器一次跑 21 个 job：14 个 `ok`，7 个因缺凭证/配置 `error`
+  （ecard/compshare/chaoxing-schedule/class-remind/homework/pagewatch 等）；
+- 与「每个 job 一个容器」逐项对比：**21 个 job 的 ok/error 完全一致**
   （`jobs` 有一次上游 408 抖动，重跑后一致），vault 里 8 个 markdown 文件
   内容哈希完全一致；
 - 任务数一致；差异只有插件内部游标（不是产出）。
