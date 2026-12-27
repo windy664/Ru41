@@ -10,6 +10,10 @@ use std::path::PathBuf;
 use std::pin::Pin;
 
 /// 学习通：调用独立 crate `chaoxing-notes` 的引擎。
+///
+/// ⚠️ 引擎只在 unix 上编译（依赖 `flock` / 进程组 / `std::os::unix`）。
+/// 非 unix 平台保留这个类型以便配置与后端列表一致，`sync` 明确返回不支持。
+#[cfg_attr(not(unix), allow(dead_code))]
 pub struct ChaoxingNotes {
     pub folder: String,
     pub depth: u32,
@@ -21,6 +25,7 @@ pub struct ChaoxingNotes {
     pub cookies: Option<PathBuf>,
 }
 
+#[cfg(unix)]
 impl NotesBackend for ChaoxingNotes {
     fn name(&self) -> &'static str {
         "chaoxing"
@@ -77,6 +82,28 @@ impl NotesBackend for ChaoxingNotes {
                 conflicts,
                 detail: value,
             })
+        })
+    }
+}
+
+/// 非 unix：引擎（`chaoxing-notes`）没有编译进来，同步直接报「不支持」。
+/// 保留这个实现是为了让后端列表（`ru41 notes backends`）与配置校验在各平台一致。
+#[cfg(not(unix))]
+impl NotesBackend for ChaoxingNotes {
+    fn name(&self) -> &'static str {
+        "chaoxing"
+    }
+
+    fn sync<'a>(
+        &'a self,
+        _request: &'a NotesSyncRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<NotesSyncReport>> + Send + 'a>> {
+        Box::pin(async {
+            anyhow::bail!(
+                "学习通笔记同步只在 unix 上可用（当前平台 {}/{} 未编译 chaoxing-notes 引擎）",
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            )
         })
     }
 }
