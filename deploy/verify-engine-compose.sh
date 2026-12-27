@@ -101,9 +101,10 @@ export RU41_COMPSHARE_COOKIE="unused"
 export RU41_TODO_NOTIFY_TARGET="user:unused"
 export COMPOSE_PROJECT_NAME="ru41-engine-verify-$$"
 
+COMPOSE_FILE="${RU41_COMPOSE_FILE:-$ROOT/deploy/compose.yaml}"
 compose() {
   docker compose -p "$COMPOSE_PROJECT_NAME" \
-    -f "$ROOT/deploy/compose.engine.yaml" -f "$WORK/override.yaml" "$@"
+    -f "$COMPOSE_FILE" -f "$WORK/override.yaml" "$@"
 }
 
 # 收尾：停掉 feed 服务与空的 compose 网络（run --rm 不会自动删网络）。
@@ -177,4 +178,4 @@ grep -c '"status": "ok"' "$WORK/engine.json" | xargs -I{} echo "ok job：{}/4"
 
 echo
 echo "=== 保留现场：$WORK"
-echo "回滚：停掉 engine 容器，把原 4 个服务从 compose.yaml 贴回来即可（无数据迁移）。"
+echo "回滚：RU41_VAULT_PATH=... deploy/rollback-engine.sh（停 engine + 拉起 4 个 per-job 容器，无数据迁移）。"

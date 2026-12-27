@@ -81,7 +81,7 @@ events/jobs/papers/rss enabled=True
 
 ## 5. 生产灰度步骤（可回滚）
 
-仓库里已有 **`deploy/compose.engine.yaml`**：它与 `compose.yaml` 的唯一差别是
+**`deploy/compose.yaml` 已是 engine 版默认部署**（2026-12-28）：
 删掉了 `rss / papers / jobs / events` 四个服务、换成一个 `engine` 服务，其余原样。
 本地已用 `docker compose` 跑过（`deploy/verify-engine-compose.sh`）：
 
@@ -90,9 +90,10 @@ events/jobs/papers/rss enabled=True
   内容哈希完全一致，入队任务数一致（差异只有插件内部游标 `.jobs-state.json`，
   它记录「哪些 JD 已补全」，两轮之间本来就会变）。
 
-`deploy/compose.engine.example.yaml` 是更早的极简模板（只含 engine 服务），保留作参考。
+回滚脚本：`deploy/rollback-engine.sh`（按 compose 标签停 engine，再按原挂载/命令
+拉起 4 个 per-job 容器；共用 `state.db` 安全）。
 
-1. 保留 `deploy/compose.yaml` 不动，`docker compose -f deploy/compose.engine.yaml up -d engine`；
+1. `docker compose -f deploy/compose.yaml up -d`（默认就是 engine 版）；
 2. 先并行跑：engine 与逐容器共用同一个 `state.db`（账本是新增 records kind，不冲突），
    比对各 job 的产出与 `engine status`；
 3. 确认后从 compose 里删掉对应的 `schedule run <job>` 容器（一次一批，不要一次删完）；

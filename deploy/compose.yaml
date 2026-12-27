@@ -1,3 +1,19 @@
+# Ru41 默认部署（docker compose）
+#
+# 自 2026-12-28 起，纯 HTTP 的 rss / papers / jobs / events 不再「一 job 一容器」，
+# 而是由 1 个 `engine` 服务在**同一个进程**里按调度执行（各 job 的账本在
+# records(kind=job_schedule)）。其余服务保持原样。
+#
+# 用法（在 ru41-mimo-smoke 目录下）：
+#   RU41_VAULT_PATH=/path/to/vault docker compose -f deploy/compose.yaml up -d
+#   docker logs -f ru41-engine
+#
+# 回滚到「一 job 一容器」：
+#   deploy/rollback-engine.sh            # 停 engine，按同名容器拉起 4 个 per-job 容器
+#   deploy/rollback-engine.sh --dry-run  # 只打印将执行的操作
+#
+# 设计与实测：docs/engine-vs-containers.md、docs/process-model.md
+#
 x-ru41: &ru41-common
   image: ru41:local
   build:
@@ -51,6 +67,33 @@ services:
       - --runs-dir
       - /data/runs
 
+
+  # ── 单进程引擎（替代下面被删掉的 rss / papers / jobs / events 四个服务）──
+  # 同一份配置与数据库，一个进程按调度跑多个 job；账本在 records(kind=job_schedule)。
+  # 加/减任务只改 --jobs（插件已在镜像的 /etc/ru41/plugins 里）。
+  # 回滚：删掉本服务、把被删的 4 个服务从 compose.yaml 贴回来（无数据迁移）。
+  engine:
+    <<: *ru41-common
+    volumes:
+      - ../ru41.toml:/etc/ru41/ru41.toml:ro
+      - ../.ru41:/data
+      - ../.ru41/plugins:/etc/ru41/plugins:ro
+      - ../plugins.d:/etc/ru41/plugins.d:ro
+      # jobs / events 写 Vault 总览；与 obsidian 容器同一路径。
+      - ${RU41_VAULT_PATH:?set RU41_VAULT_PATH to the vault clone dir}:/vault
+    command:
+      - --config
+      - /etc/ru41/ru41.toml
+      - --db
+      - /data/state.db
+      - engine
+      - run
+      - --jobs
+      - jobs,papers,events,rss
+      - --concurrency
+      - "3"
+      - --timeout-secs
+      - "1800"
   notify:
     <<: *ru41-common
     profiles: [notify]
@@ -62,18 +105,6 @@ services:
     profiles: [qq]
     volumes: *ru41-volumes
     command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "qq", "run"]
-
-  papers:
-    <<: *ru41-common
-    profiles: [papers]
-    volumes: *ru41-volumes
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "papers", "run"]
-
-  rss:
-    <<: *ru41-common
-    profiles: [rss]
-    volumes: *ru41-volumes
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "rss", "run"]
 
   ecard:
     <<: *ru41-common
@@ -261,19 +292,6 @@ services:
 
   # 岗位总览：面灵职位表筛选（实习+校招、只留技术岗）→ vault 岗位总览.md，
   # 跨轮合并状态扩窗口（面灵首页只有最新 50 条），[ru41] 自提交，需挂载 Vault。
-  jobs:
-    <<: *ru41-common
-    profiles: [jobs]
-    volumes:
-      - ../ru41.toml:/etc/ru41/ru41.toml:ro
-      - ../.ru41:/data
-      - ${RU41_VAULT_PATH:?set RU41_VAULT_PATH to the vault clone dir}:/vault
-      - ../.ru41/plugins:/etc/ru41/plugins:ro
-      - ../plugins.d:/etc/ru41/plugins.d:ro
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "jobs", "run"]
-
-  # 项目计划总览：GSoC 时间线 / LFX 开放项目 / OSPP 节奏卡 → vault 项目总览.md，
-  # [ru41] 自提交，需挂载 Vault。
   programs:
     <<: *ru41-common
     profiles: [programs]
@@ -300,19 +318,6 @@ services:
 
   # 活动日程总览：茶思屋会议日历 → 科技向筛选 → vault 活动总览.md，
   # [ru41] 自提交，需挂载 Vault；只沉淀 Obsidian，不推送通知。
-  events:
-    <<: *ru41-common
-    profiles: [events]
-    volumes:
-      - ../ru41.toml:/etc/ru41/ru41.toml:ro
-      - ../.ru41:/data
-      - ../.ru41/plugins:/etc/ru41/plugins:ro
-      - ../plugins.d:/etc/ru41/plugins.d:ro
-      - ${RU41_VAULT_PATH:?set RU41_VAULT_PATH to the vault clone dir}:/vault
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "events", "run"]
-
-  # 竞赛日程总览：多源赛事筛选（有奖+大湾区+线上）→ vault 日程总览.md，
-  # [ru41] 自提交，需挂载 Vault。
   competitions:
     <<: *ru41-common
     profiles: [competitions]

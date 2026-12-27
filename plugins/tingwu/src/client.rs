@@ -298,10 +298,18 @@ impl TingwuClient {
         Ok(quota_gate(quota.remaining_secs, audio_secs))
     }
 
-    /// 媒体时长（秒）：用 ffprobe 读容器里的音轨时长。
+    /// 媒体时长（秒）：先用纯 Rust 读容器头（不需要外部二进制），
+    /// 读不到再退回 `ffprobe`（AMR/SILK 这类 symphonia 不认识的格式）。
     ///
-    /// 读不到就返回 `None`（调用方按「不知道」处理，不因缺时长而拒绝转写）。
+    /// 都读不到就返回 `None`（调用方按「不知道」处理，不因缺时长而拒绝转写）。
     pub fn media_duration_secs(path: &Path) -> Option<f64> {
+        if let Some(seconds) = audio_slice::probe_duration_secs(path) {
+            return Some(seconds);
+        }
+        Self::media_duration_secs_ffprobe(path)
+    }
+
+    fn media_duration_secs_ffprobe(path: &Path) -> Option<f64> {
         let output = std::process::Command::new("ffprobe")
             .args([
                 "-v",

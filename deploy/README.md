@@ -2,13 +2,13 @@
 
 Ru41 使用一个镜像运行多个进程。镜像包含 Ru41、Codex CLI、Pi、全部插件、技能包和 sqlite3/git/ffmpeg 等基础工具；**不包含你的配置、密钥、业务数据、vault、博客仓库或 ASR 模型**。这些重依赖按独立边车或专用镜像增加，不影响主镜像。
 
-## 0. 灰度：一进程多 job（`compose.engine.yaml`）
+## 0. 默认部署：一进程多 job（`compose.yaml`）
 
-`deploy/compose.engine.yaml` 把纯 HTTP 的 `rss/papers/jobs/events` 四个容器
+`deploy/compose.yaml` 已把纯 HTTP 的 `rss/papers/jobs/events` 四个容器
 换成一个 `engine` 服务，其余服务原样：
 
 ```bash
-RU41_VAULT_PATH=/path/to/vault docker compose -f deploy/compose.engine.yaml up -d engine
+RU41_VAULT_PATH=/path/to/vault docker compose -f deploy/compose.yaml up -d
 docker logs -f ru41-engine-1
 ```
 
@@ -19,8 +19,8 @@ RU41_BIN=target/release/ru41 RU41_PLUGIN_DIR=plugins/target-plugins/release \
   deploy/verify-engine-compose.sh
 ```
 
-回滚：停 engine、把上面 4 个服务从 `compose.yaml` 贴回来；共用 `state.db` 安全，
-无数据迁移。设计见 `docs/engine-vs-containers.md`。
+回滚：`RU41_VAULT_PATH=... deploy/rollback-engine.sh`（停 engine + 拉起 4 个
+per-job 容器）；共用 `state.db` 安全，无数据迁移。设计见 `docs/engine-vs-containers.md`。
 
 ## 1. 准备配置与数据目录
 

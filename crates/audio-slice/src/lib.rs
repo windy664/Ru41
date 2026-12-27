@@ -35,6 +35,70 @@ pub struct SliceReport {
     pub duration_secs: f64,
 }
 
+/// 读取音频时长（秒），不需要外部 `ffprobe`。
+///
+/// 先看容器头里声明的帧数/采样率；没有声明（部分流式格式）才逐包解码计数。
+/// 读不到（格式不支持/文件损坏）返回 `None`，由调用方按「不知道」处理。
+pub fn probe_duration_secs(input: &Path) -> Option<f64> {
+    let file = File::open(input).ok()?;
+    let stream = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = input.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let probed = symphonia::default::get_probe()
+        .format(
+            &hint,
+            stream,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
+        .ok()?;
+    let mut format = probed.format;
+    let track = format
+        .tracks()
+        .iter()
+        .find(|track| track.codec_params.codec != CODEC_TYPE_NULL)?;
+    let track_id = track.id;
+    let params = &track.codec_params;
+    let rate = params.sample_rate?;
+    if rate == 0 {
+        return None;
+    }
+    if let Some(frames) = params.n_frames
+        && frames > 0
+    {
+        return Some(frames as f64 / f64::from(rate));
+    }
+
+    // 头里没写帧数：解码计数（不保存样本，只累计）。
+    let mut decoder = symphonia::default::get_codecs()
+        .make(params, &DecoderOptions::default())
+        .ok()?;
+    let mut frames: u64 = 0;
+    loop {
+        let packet = match format.next_packet() {
+            Ok(packet) => packet,
+            Err(SymphoniaError::IoError(error))
+                if error.kind() == std::io::ErrorKind::UnexpectedEof =>
+            {
+                break;
+            }
+            Err(SymphoniaError::DecodeError(_)) => continue,
+            Err(_) => return None,
+        };
+        if packet.track_id() != track_id {
+            continue;
+        }
+        match decoder.decode(&packet) {
+            Ok(decoded) => frames += decoded.frames() as u64,
+            Err(SymphoniaError::DecodeError(_)) => continue,
+            Err(_) => return None,
+        }
+    }
+    (frames > 0).then(|| frames as f64 / f64::from(rate))
+}
+
 /// 把 `input` 切成每段 `slice_secs` 秒的单声道 16k WAV，文件名 `slice000.wav`…
 ///
 /// `slice_secs == 0` 视为不切（整段一个文件）。
@@ -369,6 +433,19 @@ mod tests {
             (31_700..=32_300).contains(&frames),
             "8k 2s → 16k 2s 应约 32000 帧，实际 {frames}"
         );
+    }
+
+    #[test]
+    fn probes_duration_from_container_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("raw.wav");
+        write_fixture(&input, 44_100, 1, 3.5);
+        let seconds = probe_duration_secs(&input).expect("wav 时长应可读");
+        assert!(
+            (seconds - 3.5).abs() < 0.01,
+            "时长应约 3.5s，实际 {seconds}"
+        );
+        assert!(probe_duration_secs(&dir.path().join("missing.wav")).is_none());
     }
 
     #[test]
