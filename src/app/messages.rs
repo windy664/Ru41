@@ -466,7 +466,14 @@ mod tests {
         assert_eq!(service.search_people(None, "").unwrap().len(), 1);
         // 旧数据立即回：远小于假后端 80ms 的上游耗时（同步等刷新会 >=80ms）。
         assert!(started.elapsed() < Duration::from_millis(50));
-        // 后台刷新已启动（计数在 fetch 开头加）。
+        // 后台刷新已启动（计数在 fetch 开头加）。⚠️ 有界等待而不是立刻断言：
+        // 这里是**另一个线程**在跑，CI 上并行跑 300+ 个测试时线程可能还没被调度，
+        // 立刻断言会随机挂（2026-12-27 两轮 CI 实测；本地 0.03s 全过）。
+        // 「旧数据已经立刻回来了」由上面那条 <50ms 保证，这条只证明刷新确实启动了。
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while calls.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         // 刷新最终落地（缓存时间戳被重置）。
         for _ in 0..100 {
