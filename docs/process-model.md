@@ -136,13 +136,14 @@ crates/ru41-client/smoke.sh     # 端到端：空 HOME + 凭据库 + 真实插�
 - **git→gix 迁移第一步（2026-12-28）**：`src/adapters/vault_gix.rs` 用 gix
   直接读对象库，接管 Vault 的只读/历史子集（`head_sha` / `head_subject` /
   `changed_files` / `changed_entries` / `list_files` / `read_file_at` /
-  `is_ancestor`）；写、远端、rebase/merge 仍委托 `GitVault`（git CLI）。
+  `is_ancestor`）以及 **`commit_all`**（.gitignore 感知的工作区遍历 → blob/tree
+  → 提交 → 用新 tree 重建 index）；fetch/push/rebase/merge 仍委托 `GitVault`。
   实验开关 `RU41_VAULT_BACKEND=gix`（默认不变）。对照测试
   `tests/vault_gix.rs` 在同一仓库逐项比较两个实现（新增/修改/删除/重命名/
   中文路径、空 prefix、祖先判断、委托写+提交）。
 
 这是 M3「外部依赖归零」的四项：OOXML、ffmpeg 切片、yt-dlp（常见路径）、
-git（只读子集）。剩下的 git 写/远端/rebase 仍是下一步。
+git（只读子集 + 本地提交）。剩下的 git fetch/push/rebase/merge 仍是下一步。
 
 ### 3.2 调度语义（`runtime::engine::schedule`）
 

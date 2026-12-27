@@ -198,3 +198,90 @@ fn delegated_write_and_commit_still_use_working_cli_path() {
         Some("正文\n")
     );
 }
+
+/// 建一个带 .gitignore 的仓库（提交基线）。
+fn ignored_fixture(dir: &Path) {
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["config", "user.name", "Vault Test"]);
+    git(dir, &["config", "user.email", "vault@test.local"]);
+    std::fs::write(dir.join(".gitignore"), "*.tmp\n/.obsidian/\n").unwrap();
+    std::fs::create_dir_all(dir.join("notes")).unwrap();
+    std::fs::write(dir.join("notes/a.md"), "a\n").unwrap();
+    std::fs::write(dir.join("gone.md"), "bye\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "baseline"]);
+}
+
+/// 对两个工作区施加同样的改动（新增/修改/删除/重命名 + 被忽略文件）。
+fn apply_changes(dir: &Path) {
+    std::fs::write(dir.join("notes/a.md"), "a changed\n").unwrap();
+    std::fs::write(dir.join("notes/new.md"), "new\n").unwrap();
+    std::fs::remove_file(dir.join("gone.md")).unwrap();
+    std::fs::rename(dir.join("notes/new.md"), dir.join("notes/renamed.md")).unwrap();
+    std::fs::write(dir.join("noise.tmp"), "ignored\n").unwrap();
+    std::fs::create_dir_all(dir.join(".obsidian")).unwrap();
+    std::fs::write(dir.join(".obsidian/workspace.json"), "ignored\n").unwrap();
+}
+
+fn status_lines(dir: &Path) -> Vec<String> {
+    git(dir, &["status", "--porcelain"])
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn tree_files(dir: &Path) -> Vec<String> {
+    git(dir, &["ls-tree", "-r", "--name-only", "HEAD"])
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn commit_all_matches_git_cli_on_ignored_fixture() {
+    let gix_dir = tempfile::tempdir().unwrap();
+    let cli_dir = tempfile::tempdir().unwrap();
+    ignored_fixture(gix_dir.path());
+    ignored_fixture(cli_dir.path());
+    apply_changes(gix_dir.path());
+    apply_changes(cli_dir.path());
+
+    let gix: Arc<dyn Vault> = Arc::new(GixVault::new(gix_dir.path(), "origin", "main"));
+    let cli: Arc<dyn Vault> = Arc::new(GitVault::new(cli_dir.path(), "origin", "main"));
+
+    assert!(gix.commit_all("[ru41] gix 提交").unwrap(), "有改动应提交");
+    assert!(cli.commit_all("[ru41] cli 提交").unwrap(), "有改动应提交");
+
+    // 工作区干净（index 与 HEAD、index 与磁盘都一致）。
+    assert_eq!(status_lines(gix_dir.path()), Vec::<String>::new());
+    assert_eq!(status_lines(cli_dir.path()), Vec::<String>::new());
+
+    // tree 文件集合一致，且被忽略的文件/目录没有进 tree。
+    assert_eq!(tree_files(gix_dir.path()), tree_files(cli_dir.path()));
+    let files = tree_files(gix_dir.path());
+    assert!(files.contains(&"notes/a.md".to_owned()));
+    assert!(files.contains(&"notes/renamed.md".to_owned()));
+    assert!(!files.contains(&"gone.md".to_owned()));
+    assert!(!files.iter().any(|path| path.ends_with(".tmp")));
+    assert!(!files.iter().any(|path| path.starts_with(".obsidian/")));
+    assert!(!files.iter().any(|path| path.starts_with(".git/")));
+
+    // 内容一致：同一提交路径下读到的文件字节相同。
+    for path in ["notes/a.md", "notes/renamed.md"] {
+        assert_eq!(
+            gix.read_file_at(&gix.head_sha().unwrap(), path).unwrap(),
+            cli.read_file_at(&cli.head_sha().unwrap(), path).unwrap(),
+            "{path} 内容不一致"
+        );
+    }
+
+    // 没有新改动时返回 false（两边一致，都不产生空提交）。
+    let before = cli.head_sha().unwrap();
+    assert!(!gix.commit_all("noop").unwrap(), "gix 不应产生空提交");
+    assert!(!cli.commit_all("noop").unwrap(), "cli 不应产生空提交");
+    assert_eq!(cli.head_sha().unwrap(), before);
+}

@@ -11,10 +11,11 @@
 //! 下一步（未做）：把 `commit_all`（暂存 + 提交）与 `changed_*` 之外的历史
 //! 遍历迁到 gix，再逐个接管 fetch/push/rebase/merge。
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use gix::bstr::BStr;
+use gix::bstr::{BStr, BString};
 
 use super::vault::GitVault;
 use crate::ports::vault::{InboxMove, SyncOutcome, Vault};
@@ -54,6 +55,118 @@ impl GixVault {
 }
 
 impl GixVault {
+    /// `commit_all` 的 gix 实现：dirwalk（应用 .gitignore）→ 写 blob/tree → 提交
+    /// → 用新 tree 重建 index（保证后续 `git` 命令看到的暂存区一致）。
+    fn commit_all_locked_gix(&self, message: &str) -> Result<bool> {
+        let repo = self.repo()?;
+        let workdir = repo
+            .workdir()
+            .context("Vault 不是工作区仓库，无法 commit_all")?
+            .to_path_buf();
+        let mut files: Vec<WorktreeFile> = Vec::new();
+        // 尊重 .gitignore / .git/info/exclude / 全局 ignore：用 ripgrep 的 ignore
+        // crate 做目录遍历（纯 Rust），避免自己实现 gitignore 语义。
+        let walker = ignore::WalkBuilder::new(&workdir)
+            .hidden(false)
+            .git_ignore(true)
+            .git_exclude(true)
+            .git_global(true)
+            .require_git(false)
+            .build();
+        for entry in walker {
+            let entry = entry.with_context(|| format!("遍历 {} 失败", workdir.display()))?;
+            let Some(file_type) = entry.file_type() else {
+                continue;
+            };
+            if !(file_type.is_file() || file_type.is_symlink()) {
+                continue;
+            }
+            let absolute = entry.path();
+            let relative = absolute
+                .strip_prefix(&workdir)
+                .with_context(|| format!("{} 不在 Vault 根目录下", absolute.display()))?;
+            let relative = relative.to_string_lossy().replace('\\', "/");
+            // `.git` 永远不进 tree（ignore crate 在 require_git(false) 下不保证跳过）。
+            if relative.split('/').any(|component| component == ".git") {
+                continue;
+            }
+            let metadata = std::fs::symlink_metadata(absolute)
+                .with_context(|| format!("读取 {relative} 的元数据失败"))?;
+            let (data, mode) = if metadata.file_type().is_symlink() {
+                let target = std::fs::read_link(absolute)
+                    .with_context(|| format!("读取符号链接 {relative} 失败"))?;
+                (
+                    target.to_string_lossy().into_owned().into_bytes(),
+                    gix::objs::tree::EntryKind::Link,
+                )
+            } else {
+                let data =
+                    std::fs::read(absolute).with_context(|| format!("读取 {relative} 失败"))?;
+                let executable = {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        metadata.permissions().mode() & 0o111 != 0
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        false
+                    }
+                };
+                (
+                    data,
+                    if executable {
+                        gix::objs::tree::EntryKind::BlobExecutable
+                    } else {
+                        gix::objs::tree::EntryKind::Blob
+                    },
+                )
+            };
+            let oid = repo.write_blob(&data)?.detach();
+            files.push(WorktreeFile {
+                components: relative
+                    .split('/')
+                    .map(|part| BString::from(part))
+                    .collect(),
+                oid,
+                mode,
+            });
+        }
+
+        let refs: Vec<&WorktreeFile> = files.iter().collect();
+        let tree_id = write_tree(&repo, &refs, 0)?;
+
+        let head = repo.head_commit().ok();
+        if let Some(head) = &head
+            && head.tree_id()?.detach() == tree_id
+        {
+            return Ok(false);
+        }
+        let parents: Vec<gix::ObjectId> = head
+            .map(|commit| commit.id().detach())
+            .into_iter()
+            .collect();
+        repo.commit("HEAD", message, tree_id, parents)
+            .context("gix 写入提交失败")?;
+
+        // 同步暂存区：后续 rebase/push 等 CLI 路径看到的工作区状态必须一致。
+        // gix::fs 未公开，这里写临时文件再原子 rename（我们已持有仓库 flock）。
+        let index = repo
+            .index_from_tree(&tree_id)
+            .context("gix 从新 tree 重建 index 失败")?;
+        let mut bytes = Vec::new();
+        index
+            .write_to(&mut bytes, gix::index::write::Options::default())
+            .context("序列化 index 失败")?;
+        let index_path = repo.index_path();
+        let tmp = index_path.with_extension("ru41-index-tmp");
+        std::fs::write(&tmp, &bytes)
+            .with_context(|| format!("写临时 index 失败：{}", tmp.display()))?;
+        std::fs::rename(&tmp, &index_path)
+            .with_context(|| format!("替换 index 失败：{}", index_path.display()))?;
+        Ok(true)
+    }
+
     /// `rewrites=true` 对应 git 默认的重命名检测，`false` 对应 `--no-renames`。
     fn diff_entries(&self, from: &str, to: &str, rewrites: bool) -> Result<Vec<(String, bool)>> {
         let repo = self.repo()?;
@@ -85,6 +198,61 @@ impl GixVault {
         }
         Ok(out)
     }
+}
+
+/// 工作区里一个待提交文件：路径分量 + blob oid + git mode。
+struct WorktreeFile {
+    components: Vec<BString>,
+    oid: gix::ObjectId,
+    mode: gix::objs::tree::EntryKind,
+}
+
+/// 按 git tree 规则逐层写 tree 对象（目录名参与排序时视为带 `/`）。
+fn write_tree(
+    repo: &gix::Repository,
+    files: &[&WorktreeFile],
+    depth: usize,
+) -> Result<gix::ObjectId> {
+    let mut blobs: Vec<(BString, &WorktreeFile)> = Vec::new();
+    let mut dirs: BTreeMap<BString, Vec<&WorktreeFile>> = BTreeMap::new();
+    for file in files {
+        match file.components.get(depth) {
+            Some(name) if file.components.len() == depth + 1 => {
+                blobs.push((name.clone(), file));
+            }
+            Some(name) => dirs.entry(name.clone()).or_default().push(file),
+            None => anyhow::bail!("空的仓库相对路径（不应发生）"),
+        }
+    }
+    let mut entries: Vec<gix::objs::tree::Entry> = Vec::new();
+    for (name, file) in blobs {
+        entries.push(gix::objs::tree::Entry {
+            mode: file.mode.into(),
+            filename: name,
+            oid: file.oid,
+        });
+    }
+    for (name, children) in dirs {
+        let oid = write_tree(repo, &children, depth + 1)?;
+        entries.push(gix::objs::tree::Entry {
+            mode: gix::objs::tree::EntryKind::Tree.into(),
+            filename: name,
+            oid,
+        });
+    }
+    // git 的排序规则：目录按「名字 + /」参与比较。
+    entries.sort_by(|a, b| {
+        let key = |entry: &gix::objs::tree::Entry| {
+            let mut key = entry.filename.to_vec();
+            if entry.mode.kind() == gix::objs::tree::EntryKind::Tree {
+                key.push(b'/');
+            }
+            key
+        };
+        key(a).cmp(&key(b))
+    });
+    let tree = gix::objs::Tree { entries };
+    Ok(repo.write_object(&tree)?.detach())
 }
 
 fn path_string(path: &[u8]) -> String {
@@ -183,7 +351,8 @@ impl Vault for GixVault {
         self.cli.checkout_hard(sha)
     }
     fn commit_all(&self, message: &str) -> Result<bool> {
-        self.cli.commit_all(message)
+        // 与 GitVault 共用同一把仓库锁（flock 不可重入）。
+        self.cli.locked(|_| self.commit_all_locked_gix(message))
     }
     fn push(&self) -> Result<()> {
         self.cli.push()

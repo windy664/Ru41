@@ -96,7 +96,7 @@ impl GitVault {
     }
 
     /// 对仓库级写操作取排他文件锁（flock，跨进程，同文件系统有效）。
-    fn locked<R>(&self, op: impl FnOnce(&Self) -> Result<R>) -> Result<R> {
+    pub(crate) fn locked<R>(&self, op: impl FnOnce(&Self) -> Result<R>) -> Result<R> {
         let lock_path = self.path.join(".git/ru41.lock");
         let file = File::create(&lock_path)
             .with_context(|| format!("cannot create {}", lock_path.display()))?;

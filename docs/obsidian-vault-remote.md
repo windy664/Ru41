@@ -84,5 +84,6 @@ events 容器再跑也认为「数据已处理」⇒ 那个文件永久停在旧
 
 `RU41_VAULT_BACKEND=gix` 时 Vault 客户端换成 `adapters::vault_gix::GixVault`：
 只读/历史（HEAD、提交标题、tree diff、ls-tree、`git show` 等价、祖先判断）
-走 gix；写文件、提交、fetch/push/rebase/merge 仍委托 `GitVault`（git CLI）。
+与本地提交（`commit_all`：.gitignore 感知遍历 + blob/tree + 重建 index）走 gix；
+写文件、fetch/push/rebase/merge 仍委托 `GitVault`（git CLI）。
 默认仍是 CLI 实现。对照测试：`tests/vault_gix.rs`。
