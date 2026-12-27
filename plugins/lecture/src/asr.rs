@@ -82,7 +82,7 @@ impl AsrClient {
             // multipart body 一次性消费，重试时重建。
             let part = reqwest::multipart::Part::bytes(bytes.clone())
                 .file_name(file_name.clone())
-                .mime_str("audio/mpeg")?;
+                .mime_str(mime_for(&file_name))?;
             let form = self.form(part);
             let request = self.http.post(self.endpoint()).multipart(form);
             // whisper.cpp 本地服务不鉴权；OpenAI 兼容服务带 Bearer。
@@ -149,11 +149,38 @@ mod tests {
         assert!(AsrApi::parse("groq").is_err());
     }
 
+    /// 切片可能是 ffmpeg 的 mp3，也可能是内置切片的 wav；MIME 跟着扩展名走。
+    #[test]
+    fn mime_follows_slice_extension() {
+        assert_eq!(mime_for("slice000.mp3"), "audio/mpeg");
+        assert_eq!(mime_for("slice000.wav"), "audio/wav");
+        assert_eq!(mime_for("slice000.m4a"), "audio/mp4");
+        assert_eq!(mime_for("slice000.flac"), "audio/flac");
+        assert_eq!(mime_for("slice000.ogg"), "audio/ogg");
+        assert_eq!(mime_for("no-extension"), "audio/mpeg");
+    }
+
     #[test]
     fn endpoint_per_api_style() {
         let openai = AsrClient::new("http://asr:8080/v1", "k", "m", "openai").unwrap();
         assert_eq!(openai.endpoint(), "http://asr:8080/v1/audio/transcriptions");
         let local = AsrClient::new("http://asr:8080", "k", "m", "whispercpp").unwrap();
         assert_eq!(local.endpoint(), "http://asr:8080/inference");
+    }
+}
+
+/// 切片 MIME：只按扩展名判断，未知扩展名沿用旧的 `audio/mpeg`。
+fn mime_for(file_name: &str) -> &'static str {
+    let ext = file_name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "wav" => "audio/wav",
+        "m4a" | "mp4" | "aac" => "audio/mp4",
+        "flac" => "audio/flac",
+        "ogg" | "opus" => "audio/ogg",
+        "amr" => "audio/amr",
+        _ => "audio/mpeg",
     }
 }

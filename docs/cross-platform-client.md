@@ -129,7 +129,7 @@ A 类可以直接进客户端；B/C/D 是本节要解决的技术改造；E 不�
 | 现状 | 替换 | 难度 |
 |---|---|---|
 | `git`×6（`src/adapters/vault.rs`） | `gitoxide`/`git2` 纯 Rust；或桌面保留 git、移动端禁用同步 | 中 |
-| `ffmpeg`（lecture 切片/转码） | `symphonia` 解码 + `mp3lame-encoder`/`opus` 编码；或只做分段上传 | 中 |
+| `ffmpeg`（lecture 切片/转码） | ✅ `crates/audio-slice`（symphonia 解码 + 重采样 → 16k 单声道 WAV）已实现并回退；AMR/SILK 仍需 ffmpeg | 中 |
 | 本地 ASR 兜底 | 已有云端路径：OpenAI 兼容 `/audio/transcriptions`（`plugins/lecture/src/config.rs`），BYOK 直接用 | 低 |
 | `yt-dlp`（youtube 列表/字幕） | Rust HTTP 实现（频道 RSS + timedtext）；必要时桌面随包 yt-dlp | 中 |
 | `pandoc`/`soffice`/`python-openpyxl`（zhihuishu 附件转 md） | ✅ `crates/ooxml-text`（`zip` + `quick-xml`）已实现并可回退；渲染交 UI | 中 |

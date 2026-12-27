@@ -455,14 +455,17 @@ impl LectureWorker {
         let mut existing: Vec<PathBuf> = std::fs::read_dir(slices_dir)?
             .filter_map(|e| e.ok())
             .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp3")))
+            .filter(|p| {
+                p.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("mp3") || e.eq_ignore_ascii_case("wav"))
+            })
             .collect();
         existing.sort();
         if !existing.is_empty() {
             return Ok(existing);
         }
         let pattern = slices_dir.join("slice%03d.mp3");
-        let output = std::process::Command::new("ffmpeg")
+        let ffmpeg = std::process::Command::new("ffmpeg")
             .args([
                 "-y",
                 "-hide_banner",
@@ -485,17 +488,33 @@ impl LectureWorker {
                 &self.config.slice_secs.to_string(),
             ])
             .arg(&pattern)
-            .output()
-            .context("启动 ffmpeg 失败（镜像内应有 /usr/bin/ffmpeg）")?;
-        anyhow::ensure!(
-            output.status.success(),
-            "ffmpeg 失败：{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+            .output();
+        match ffmpeg {
+            Ok(output) if output.status.success() => {}
+            other => {
+                let reason = match &other {
+                    Ok(output) => format!(
+                        "ffmpeg 失败：{}",
+                        String::from_utf8_lossy(&output.stderr)
+                            .lines()
+                            .next()
+                            .unwrap_or_default()
+                    ),
+                    Err(error) => format!("找不到 ffmpeg（{error}）"),
+                };
+                eprintln!("[lecture] {reason}，改用内置切片（纯 Rust：16k 单声道 WAV）");
+                let report = audio_slice::slice_to_wav(raw, slices_dir, self.config.slice_secs)
+                    .with_context(|| format!("内置切片失败：{}", raw.display()))?;
+                return Ok(report.slices);
+            }
+        }
         let mut slices: Vec<PathBuf> = std::fs::read_dir(slices_dir)?
             .filter_map(|e| e.ok())
             .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp3")))
+            .filter(|p| {
+                p.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("mp3") || e.eq_ignore_ascii_case("wav"))
+            })
             .collect();
         slices.sort();
         Ok(slices)
