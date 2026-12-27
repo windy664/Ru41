@@ -84,21 +84,44 @@ impl GatewayProcess {
     /// 在独立线程里发请求：`reqwest::blocking` 不能在 tokio runtime 里构造，
     /// 而启动路径（serve/worker）是 async 的。失败只告警，调用方回退到默认模型。
     pub fn model_ids(&self) -> Vec<String> {
-        match self.try_model_ids() {
-            Ok(ids) => ids,
-            Err(error) => {
-                eprintln!("[gateway] 拉取 /v1/models 失败: {error:#}");
-                Vec::new()
+        // 网关刚起时 worker 线程还在 warmup，/v1/models 可能只回默认模型 +
+        // 静态别名，拿不到上游模型。等上游模型出现再返回，避免「API 进程有
+        // 134 个、worker 只有几十个」这种两边模型目录不一致。
+        let mut last: Vec<String> = Vec::new();
+        for attempt in 0..8 {
+            match self.try_model_ids() {
+                Ok((ids, upstream)) => {
+                    last = ids;
+                    if upstream > 0 {
+                        eprintln!(
+                            "[gateway] /v1/models: {} 个（upstream={upstream}）",
+                            last.len()
+                        );
+                        return last;
+                    }
+                }
+                Err(error) if attempt == 7 => {
+                    eprintln!("[gateway] 拉取 /v1/models 失败: {error:#}");
+                }
+                Err(_) => {}
+            }
+            if attempt < 7 {
+                std::thread::sleep(Duration::from_secs(1));
             }
         }
+        eprintln!(
+            "[gateway] /v1/models 未等到上游模型（回退 {} 个）",
+            last.len()
+        );
+        last
     }
 
-    fn try_model_ids(&self) -> Result<Vec<String>> {
+    fn try_model_ids(&self) -> Result<(Vec<String>, usize)> {
         let url = format!("{}/v1/models", self.base_url.trim_end_matches('/'));
         let api_key = self.api_key.clone();
-        std::thread::spawn(move || -> Result<Vec<String>> {
+        std::thread::spawn(move || -> Result<(Vec<String>, usize)> {
             let client = reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(15))
+                .timeout(Duration::from_secs(5))
                 .build()
                 .context("创建网关模型列表客户端失败")?;
             let mut request = client.get(&url);
@@ -113,6 +136,7 @@ impl GatewayProcess {
                 .json()
                 .context("解析网关 /v1/models 失败")?;
             let mut ids = Vec::new();
+            let mut upstream = 0usize;
             for item in body
                 .get("data")
                 .and_then(serde_json::Value::as_array)
@@ -127,11 +151,14 @@ impl GatewayProcess {
                 else {
                     continue;
                 };
+                if item.get("kind").and_then(serde_json::Value::as_str) == Some("upstream") {
+                    upstream += 1;
+                }
                 if !ids.iter().any(|existing| existing == id) {
                     ids.push(id.to_owned());
                 }
             }
-            Ok(ids)
+            Ok((ids, upstream))
         })
         .join()
         .map_err(|_| anyhow!("网关模型列表线程 panic"))?
