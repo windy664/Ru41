@@ -21,14 +21,13 @@ use oi_kit_agent::{
     inference::{InferenceEffect, InferenceRunner},
     machine::{EffectHandler, MachineSession, SessionLoader, StateMachine, Step},
     operation::{Emitter, MachineEffect, Operation},
-    tool::ToolOperation,
 };
 use oi_kit_provider_types::{
     base::Provider,
     conversation::{
         Conversation,
         message::{Message, MessageContent},
-        token_usage::{ProviderUsage, Usage},
+        token_usage::ProviderUsage,
     },
     model::ModelConfig,
 };
@@ -41,6 +40,7 @@ use rmcp::model::Role;
 use serde_json::json;
 use std::{
     future::Future,
+    path::{Path, PathBuf},
     pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
@@ -61,6 +61,10 @@ pub struct GooseOptions {
     pub base_url: Option<String>,
     /// 密钥所在环境变量名；值只在运行时读取。
     pub api_key_env: Option<String>,
+    /// 会话目录（沿用 [agent.pi] 的 session_dir）；None 表示不持久化。
+    pub session_dir: Option<PathBuf>,
+    /// 单次输出上限（沿用 [agent.pi] max_tokens）。
+    pub max_tokens: Option<u64>,
 }
 
 pub struct GooseAgent {
@@ -80,6 +84,12 @@ impl GooseAgent {
                 api: pi.api.clone(),
                 base_url: pi.base_url.clone(),
                 api_key_env: pi.api_key_env.clone(),
+                session_dir: if pi.session.unwrap_or(false) {
+                    pi.session_dir.clone()
+                } else {
+                    None
+                },
+                max_tokens: pi.max_tokens,
             },
             provider: None,
             tools: None,
@@ -154,8 +164,7 @@ impl AgentBackend for GooseAgent {
             id: "goose".into(),
             model: self.options.model.clone(),
             contracts: vec![RunContract::AnalysisV1],
-            // 会话持久化尚未接线到宿主存储。
-            supports_resume: false,
+            supports_resume: self.options.session_dir.is_some(),
             supports_access_modes: false,
             access_modes: Vec::new(),
             plan_is_sandboxed: false,
@@ -183,6 +192,22 @@ impl GooseAgent {
             .clone()
             .context("goose 未配置模型（[agent.pi] model）")?;
         let provider = self.build_provider()?;
+        let session_id = session_id_for(
+            &self.options,
+            request
+                .context
+                .as_ref()
+                .and_then(|context| context.conversation_id.as_deref()),
+            request
+                .context
+                .as_ref()
+                .and_then(|context| context.resume_session_id.as_deref()),
+        );
+        let mut conversation = match (&self.options.session_dir, &session_id) {
+            (Some(dir), Some(id)) => load_session(dir, id).await?,
+            _ => Conversation::new_unvalidated(Vec::<Message>::new()),
+        };
+        conversation.push(Message::user().with_text(request.prompt));
 
         tokio::fs::create_dir_all(&request.run_dir).await?;
         let events_file = tokio::fs::File::create(request.run_dir.join("events.jsonl")).await?;
@@ -203,9 +228,7 @@ impl GooseAgent {
         }
 
         let runtime = GooseRuntime {
-            conversation: Mutex::new(Conversation::new_unvalidated([
-                Message::user().with_text(request.prompt)
-            ])),
+            conversation: Mutex::new(conversation),
             usage: Mutex::new(None),
         };
 
@@ -245,13 +268,16 @@ impl GooseAgent {
             .map(|usage| usage.model.clone())
             .unwrap_or(model);
         let usage = provider_usage.as_ref().map(to_token_usage);
+        if let (Some(dir), Some(id)) = (&self.options.session_dir, &session_id) {
+            save_session(dir, id, &session.conversation).await?;
+        }
 
         Ok(AgentOutput {
             result: AgentResult {
                 summary,
                 media: Vec::new(),
             },
-            session_id: None,
+            session_id,
             usage,
             model: Some(model_used),
         })
@@ -274,7 +300,7 @@ impl MachineSession for GooseSession {
 
 pub enum GooseEffect {
     Message(Message),
-    Usage(ProviderUsage),
+    Usage(Box<ProviderUsage>),
 }
 
 impl From<Message> for GooseEffect {
@@ -285,7 +311,7 @@ impl From<Message> for GooseEffect {
 
 impl InferenceEffect for GooseEffect {
     fn record_usage(usage: ProviderUsage) -> Self {
-        GooseEffect::Usage(usage)
+        GooseEffect::Usage(Box::new(usage))
     }
 }
 
@@ -320,8 +346,8 @@ impl EffectHandler<GooseSession, GooseEffect> for GooseRuntime {
             match effect {
                 GooseEffect::Message(message) => conversation.push(message.clone()),
                 GooseEffect::Usage(usage) => {
-                    *self.usage.lock().unwrap() = Some(usage.clone());
-                    emit.emit(AgentEvent::Usage(usage.clone()));
+                    *self.usage.lock().unwrap() = Some((**usage).clone());
+                    emit.emit(AgentEvent::Usage((**usage).clone()));
                 }
             }
         }
@@ -344,6 +370,57 @@ impl Operation<GooseSession, GooseEffect> for SystemPrompt {
     ) -> Result<Vec<(String, String)>> {
         Ok(vec![("system".into(), SYSTEM_PROMPT.into())])
     }
+}
+
+fn fnv1a(value: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in value.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// 会话 id：优先沿用宿主存回的 goose id；否则按会话键派生一个稳定 id。
+fn session_id_for(
+    options: &GooseOptions,
+    conversation_id: Option<&str>,
+    resume_session_id: Option<&str>,
+) -> Option<String> {
+    options.session_dir.as_ref()?;
+    if let Some(id) = resume_session_id {
+        if id.starts_with("goose-") && id.len() <= 80 {
+            return Some(id.to_string());
+        }
+    }
+    conversation_id.map(|id| format!("goose-{:016x}", fnv1a(id)))
+}
+
+async fn load_session(dir: &Path, id: &str) -> Result<Conversation> {
+    let path = dir.join("goose").join(format!("{id}.json"));
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(conversation) => Ok(conversation),
+            Err(error) => {
+                eprintln!("[goose] 会话 {id} 解析失败，开新会话: {error}");
+                Ok(Conversation::new_unvalidated(Vec::<Message>::new()))
+            }
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(Conversation::new_unvalidated(Vec::<Message>::new()))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn save_session(dir: &Path, id: &str, conversation: &Conversation) -> Result<()> {
+    let dir = dir.join("goose");
+    tokio::fs::create_dir_all(&dir).await?;
+    let path = dir.join(format!("{id}.json"));
+    let tmp = dir.join(format!("{id}.json.tmp"));
+    tokio::fs::write(&tmp, serde_json::to_vec(conversation)?).await?;
+    tokio::fs::rename(&tmp, &path).await?;
+    Ok(())
 }
 
 fn final_text(conversation: &Conversation) -> Option<String> {
@@ -439,7 +516,8 @@ async fn write_events(mut rx: mpsc::UnboundedReceiver<AgentEvent>, mut file: tok
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use oi_kit_agent::tool::ToolProvider;
+    use oi_kit_agent::tool::{ToolOperation, ToolProvider};
+    use oi_kit_provider_types::conversation::token_usage::Usage;
     use rmcp::model::{CallToolRequestParams, CallToolResult, ErrorData, Tool};
 
     pub struct ScriptedProvider;
@@ -556,6 +634,32 @@ pub mod tests {
         assert!(events.contains("\"agent_message\""), "events: {events}");
         assert!(events.contains("\"function_call\""), "events: {events}");
         assert!(events.contains("\"type\":\"usage\""), "events: {events}");
+    }
+
+    #[tokio::test]
+    async fn sessions_are_keyed_and_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = GooseOptions {
+            session_dir: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        };
+        assert!(session_id_for(&options, None, None).is_none());
+
+        let id = session_id_for(&options, Some("ui:conv:1"), None).unwrap();
+        assert!(id.starts_with("goose-"), "{id}");
+        assert_eq!(
+            session_id_for(&options, Some("ui:conv:1"), None).as_deref(),
+            Some(id.as_str())
+        );
+        assert_eq!(
+            session_id_for(&options, Some("other"), Some(&id)),
+            Some(id.clone())
+        );
+
+        let conversation = Conversation::new_unvalidated([Message::user().with_text("hi")]);
+        save_session(dir.path(), &id, &conversation).await.unwrap();
+        let loaded = load_session(dir.path(), &id).await.unwrap();
+        assert_eq!(loaded.messages().len(), 1);
     }
 
     #[tokio::test]
