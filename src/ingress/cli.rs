@@ -35,6 +35,9 @@ pub enum Command {
         /// 监听地址；缺省取配置 [api].listen 或 127.0.0.1:4141。
         #[arg(long)]
         listen: Option<std::net::SocketAddr>,
+        /// 不在本进程里跑后台任务执行器（默认跑；用于把 worker 合并进 serve）。
+        #[arg(long)]
+        no_worker: bool,
     },
     /// 检查配置与本地运行环境；--deep 才会调用模型。
     Doctor {

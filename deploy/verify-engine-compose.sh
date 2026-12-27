@@ -64,7 +64,7 @@ git -C "$WORK/vault" remote add origin "$WORK/remote.git"
 git -C "$WORK/vault" push -qu origin main
 
 mkdir -p "$WORK/plugins.d/rss" "$WORK/plugins.d/papers" "$WORK/plugins.d/youtube" \
-  "$WORK/plugins.d/lecture" "$WORK/lecture" "$WORK/data"
+  "$WORK/plugins.d/lecture" "$WORK/plugins.d/blog" "$WORK/lecture" "$WORK/data"
 cat > "$WORK/ru41.toml" <<TOML
 [plugins]
 dir = "/etc/ru41/plugins"
@@ -94,6 +94,24 @@ cat > "$WORK/plugins.d/youtube/config.toml" <<'TOML'
 [youtube]
 channels = ["https://www.youtube.com/channel/UC_x5XG1OV2P6uZZ5FSM9Ttw"]
 interval_secs = 3600
+notify = false
+TOML
+# blog：本地 bare 远端 + 空 _posts，验证 blog job 可跑通（无文章可发布时是 ok）。
+git init -q --bare -b main "$WORK/blog-remote.git"
+mkdir -p "$WORK/blog/source/_posts"
+git -C "$WORK/blog" init -q -b main
+git -C "$WORK/blog" config user.name "Ru41 Compose"
+git -C "$WORK/blog" config user.email "compose@ru41.local"
+printf '# blog\n' > "$WORK/blog/README.md"
+git -C "$WORK/blog" add -A && git -C "$WORK/blog" commit -qm init
+git -C "$WORK/blog" remote add origin "$WORK/blog-remote.git"
+git -C "$WORK/blog" push -qu origin main
+cat > "$WORK/plugins.d/blog/config.toml" <<TOML
+[blog]
+repo_path = "$WORK/blog"
+remote = "origin"
+branch = "main"
+interval_secs = 300
 notify = false
 TOML
 cat > "$WORK/plugins.d/lecture/config.toml" <<TOML
@@ -152,7 +170,10 @@ snapshot() {
   while IFS= read -r file; do
     local rel="${file#"$WORK"/vault/}"
     printf '%s  %s\n' "$(sha256sum "$file" | cut -d' ' -f1)" "$rel" >> "$out"
-  done < <(find "$WORK/vault" -type f -name '*.md' -not -path '*/.git/*' | sort)
+  # competitions 的日程总览来自多个实时上游：两轮之间行集可能不同，属于数据源
+  # 抖动而不是形态差异，故不参与「产出等价」断言。
+  done < <(find "$WORK/vault" -type f -name '*.md' -not -path '*/.git/*' \
+    -not -path '*/Competitions-竞赛/日程总览.md' | sort)
 }
 
 # --- 形态 A：engine 一个容器跑全部 job ------------------------------------

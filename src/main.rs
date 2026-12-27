@@ -107,7 +107,7 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     let output = match cli.command {
-        Command::Serve { listen } => {
+        Command::Serve { listen, no_worker } => {
             #[cfg(feature = "http")]
             {
                 // 令牌优先级：环境变量 > 配置文件。
@@ -187,6 +187,9 @@ async fn main() -> Result<()> {
                 } else {
                     Arc::new(NoopSanitizer)
                 };
+                // serve 内置 worker 复用同一份依赖（构造 DirectChat/state 前先克隆）。
+                let worker_knowledge = knowledge.clone();
+                let worker_sanitizer = sanitizer.clone();
                 let direct_chat = Arc::new(ru41::runtime::worker::DirectChat {
                     store: store.clone(),
                     backends: backends.clone(),
@@ -215,6 +218,9 @@ async fn main() -> Result<()> {
                     let direct_chat = direct_chat.clone();
                     tokio::spawn(async move { direct_chat.resume_pending().await });
                 }
+                let worker_store = store.clone();
+                let worker_backends = backends.clone();
+                let worker_run_events = run_events.clone();
                 let state = ru41::ingress::http::ApiState::with_default_backend(
                     store,
                     backends,
@@ -236,8 +242,61 @@ async fn main() -> Result<()> {
                 .with_run_events(run_events)
                 .with_affairs(affairs)
                 .with_direct_chat(Some(direct_chat));
-                let listener = tokio::net::TcpListener::bind(listen).await?;
+                // 后台任务执行器并入 serve：一个进程同时提供 API 与跑 agent 任务，
+                // 省掉独立的 worker 容器。任务认领是数据库原子的，旧 worker 容器
+                // 并存时也安全（回滚期间可两边同时跑）。
                 let mut shutdown = shutdown_channel()?;
+                if !no_worker {
+                    let mut worker = Worker {
+                        store: worker_store,
+                        backends: worker_backends,
+                        sanitizer: worker_sanitizer,
+                        knowledge: worker_knowledge,
+                        silent_sources: config.notify.silent_sources.clone().unwrap_or_default(),
+                        run_events: worker_run_events,
+                        config: WorkerConfig {
+                            worker_id: format!("api-worker-{}", std::process::id()),
+                            runs_dir: config
+                                .worker
+                                .runs_dir
+                                .clone()
+                                .unwrap_or_else(|| Config::default_data_dir().join("runs")),
+                            timeout: Duration::from_secs(config.worker.timeout_secs.unwrap_or(300)),
+                            lease_secs: 30,
+                            retry_delay_secs: config.worker.retry_delay_secs.unwrap_or(10) as i64,
+                            deferred_retry_delay_secs: config
+                                .worker
+                                .deferred_retry_delay_secs
+                                .unwrap_or(600)
+                                as i64,
+                        },
+                    };
+                    let worker_shutdown = shutdown.clone();
+                    tokio::spawn(async move {
+                        eprintln!("[serve] 内置任务执行器已启动（--no-worker 可关闭）");
+                        loop {
+                            if *worker_shutdown.borrow() {
+                                break;
+                            }
+                            match worker.run_once(worker_shutdown.clone()).await {
+                                Ok(Some(report)) => {
+                                    eprintln!(
+                                        "[serve.worker] {}",
+                                        serde_json::to_string(&report).unwrap_or_default()
+                                    );
+                                }
+                                Ok(None) => {
+                                    tokio::time::sleep(Duration::from_secs(1)).await;
+                                }
+                                Err(error) => {
+                                    eprintln!("[serve.worker] run_once 失败：{error:#}");
+                                    tokio::time::sleep(Duration::from_secs(5)).await;
+                                }
+                            }
+                        }
+                    });
+                }
+                let listener = tokio::net::TcpListener::bind(listen).await?;
                 axum::serve(listener, ru41::ingress::http::router(state))
                     .with_graceful_shutdown(async move {
                         let _ = shutdown.changed().await;
