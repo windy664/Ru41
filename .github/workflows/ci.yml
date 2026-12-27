@@ -1,7 +1,11 @@
 name: CI
 
-# 单次推送 = 单条运行：check（fmt/密钥扫描/clippy/test）→ image（镜像构建推 GHCR）。
-# 文档类提交整体跳过，不产生运行记录。
+# 单次推送 = 单条运行：
+#   check（fmt/密钥扫描/clippy/test）· ffi（C ABI 瘦核心）· gateway（非阻塞）
+#   · image（复用 build-image.yml 出镜像，与 check **并行**，不互相等待）
+#   → publish-latest（仅 main 全绿后把 :sha 重打成 :latest，几秒）。
+# 文档类提交整体跳过，不产生运行记录（PR 除外：PR 一律跑一遍，路径过滤
+# 会让「只改文档」的 PR 等不到必需检查而卡在待合并）。
 on:
   push:
     branches: [main]
@@ -25,6 +29,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     services:
       postgres:
         image: postgres:16
@@ -41,36 +46,31 @@ jobs:
       RU41_TEST_PG_URL: postgres://postgres:postgres@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v4
+      # cargo 缓存：clippy 与 test 各要全量编一遍依赖，冷启动是本 job 的大头。
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: check
       # 钉 1.99 不跟 stable 漂移：新 clippy lint 不会突然卡死部署链
-      # （image 挂在 check 后面，check 红 = 出不了镜像）。升级工具链时
-      # 本地、CI、Dockerfile（rust:1.98）三处一起动。
+      # （:latest 只在 CI 全绿后由 publish-latest 重打 ⇒ check 红 = 生产不会更新镜像）。
+      # 升级工具链时本地、CI、Dockerfile（rust:1.98）三处一起动。
       - name: Install Rust
         run: rustup toolchain install 1.99 --profile minimal --component rustfmt --component clippy
-      - run: cargo +1.99 fmt --all -- --check
+      - name: Format check
+        run: cargo +1.99 fmt --all -- --check
       - name: 插件锁文件版本守卫（锁错版本 = 插件整批被宿主拒绝加载）
         run: bash deploy/check-plugin-locks.sh
       - name: Secret scan（防手滑提交 token/手机号/openid）
-        run: |
-          # 只输出文件名（-l），不把命中内容打进公开日志。
-          # 全仓文本文件扫描；排除构建产物、锁定文件和测试夹具。
-          hits="$(grep -rIlE \
-            "node[0-9a-z]{30,}|(^|[^0-9])1[3-9][0-9]{9}([^0-9]|$)|sk-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----" \
-            --exclude-dir=target --exclude-dir=target-plugins \
-            --exclude-dir=.target-docker-shared --exclude-dir=.git \
-            --exclude-dir=.github --exclude='*.lock' . 2>/dev/null \
-            | grep -vE '^\./(tests/sanitize\.rs|src/privacy/(scan|migrate)\.rs)$' || true)"
-          if [ -n "$hits" ]; then
-            echo "::error::发现疑似秘密，文件："
-            echo "$hits"
-            exit 1
-          fi
-      - run: cargo +1.99 clippy --locked --all-targets -- -D warnings
-      - run: cargo +1.99 test --locked
+        run: bash deploy/check-secrets.sh
+      - name: Clippy
+        run: cargo +1.99 clippy --locked --all-targets -- -D warnings
+      - name: Test
+        run: cargo +1.99 test --locked
 
   # Flutter FFI 瘦核心：独立 Cargo 包，不与主 crate 同 workspace。
   # 契约与验收见 docs/ffi-api.md；这里跑 Rust 测试 + C 冒烟。
   ffi:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -78,9 +78,12 @@ jobs:
           key: ffi
       - name: Install Rust
         run: rustup toolchain install 1.99 --profile minimal --component rustfmt --component clippy
-      - run: cargo +1.99 fmt --manifest-path crates/ru41-ffi/Cargo.toml -- --check
-      - run: cargo +1.99 clippy --locked --manifest-path crates/ru41-ffi/Cargo.toml --all-targets -- -D warnings
-      - run: cargo +1.99 test --locked --manifest-path crates/ru41-ffi/Cargo.toml
+      - name: Format check
+        run: cargo +1.99 fmt --manifest-path crates/ru41-ffi/Cargo.toml -- --check
+      - name: Clippy
+        run: cargo +1.99 clippy --locked --manifest-path crates/ru41-ffi/Cargo.toml --all-targets -- -D warnings
+      - name: Test
+        run: cargo +1.99 test --locked --manifest-path crates/ru41-ffi/Cargo.toml
       - name: C smoke
         run: |
           cargo +1.99 build --locked --manifest-path crates/ru41-ffi/Cargo.toml --release
@@ -94,6 +97,7 @@ jobs:
   # 弄挂时，不能连累 Ru41 核心的 fmt/clippy/test 与镜像构建。
   gateway:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
@@ -106,30 +110,62 @@ jobs:
         run: cargo +1.99 build --locked --release --bin ru41-gateway --features gateway
 
   # 构建完整镜像（二进制 + 全部插件 .so）推到 GHCR，只打 `:<sha>`。
-  # `:latest` 由 publish-latest.yml 在 CI 全绿后重打——check 红时生产自更新不会吃到坏镜像。
-  # 与 check 并行；盯部署进度时只等本 job 即可，不必等 cli / ffi。
-  # PR 不推镜像。
+  # 实现只有一份：build-image.yml（也可手动 Run workflow 单独出镜像），这里复用。
+  # 与 check **并行**；盯部署进度时只等本 job 即可，不必等 cli / ffi。
+  # `:latest` 由下面的 publish-latest job 在全绿后重打——check 红时生产自更新不会吃到坏镜像。
+  # PR 与 tag 推送不推镜像（tag 只出 CLI 产物）。
   image:
-    # tag 推送只出 CLI 产物，不覆盖生产镜像的 :latest（镜像仍由 main 的 CI 负责）。
     if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: read
+      packages: write
+    # 传具体 sha 而不是让被调方用 github.ref：push 后新提交可能已落在分支头上，
+    # 只有 sha 能保证「构建的就是本次 CI 检查的那棵树」。
+    uses: ./.github/workflows/build-image.yml
+    with:
+      ref: ${{ github.sha }}
+
+  # 把 `:<sha>` 重新打成 `:latest` —— 只在 CI 全绿、且是 main 的推送时。
+  # 用 imagetools 重打标签，不重新构建（几秒 vs 几分钟）。
+  # 失败安全：本 job 挂了 / 条件不满足 ⇒ latest 停在最后一个绿灯镜像 ⇒ 生产机不更新，
+  # 宁可晚点更新，不要坏镜像。gateway 是 continue-on-error，结论恒为 success，不拦发布。
+  publish-latest:
+    needs: [check, ffi, gateway, image]
+    if: >-
+      !cancelled()
+      && github.event_name != 'pull_request'
+      && github.ref == 'refs/heads/main'
+      && needs.check.result == 'success'
+      && needs.ffi.result == 'success'
+      && needs.image.result == 'success'
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - name: 准备 Buildx
+        uses: docker/setup-buildx-action@v3
 
-      - uses: docker/setup-buildx-action@v3
-
-      - uses: docker/login-action@v3
+      - name: 登录 GHCR
+        uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          build-args: RU41_GIT_HASH_OVERRIDE=${{ github.sha }}
-          tags: |
-            ghcr.io/windy664/ru41:${{ github.sha }}
-          push: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: 把 :${{ github.sha }} 重新打成 :latest
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create \
+            --tag ghcr.io/windy664/ru41:latest \
+            "ghcr.io/windy664/ru41:${{ github.sha }}"
+
+      - name: 记录
+        run: |
+          {
+            echo "### :latest 已更新（CI 全绿）"
+            echo ""
+            echo "- 来源标签：\`ghcr.io/windy664/ru41:${{ github.sha }}\`"
+            echo "- 生产机每 30 分钟自更新一次（deploy/auto-update.sh）"
+          } >> "$GITHUB_STEP_SUMMARY"

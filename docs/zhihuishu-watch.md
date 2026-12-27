@@ -121,6 +121,12 @@ Actions 的 runner 连不上它。**让机器自己拉自己滚**才是「人在
   `check` 红 → `latest` 不动 → 机器拉到的永远是绿过的镜像。
 - **B**：`image` job 改 `needs: check`（串行，总耗时 ~7.5 分钟）。
 
+> ✅ 2026-12-27 已按 A 落地：`publish-latest` 现在是 `ci.yml` 里的一个 job
+> （`needs: [check, ffi, gateway, image]` + `refs/heads/main` 闸门），
+> 独立的 `publish-latest.yml` 已删除（先前的 `workflow_run` 触发与
+> `head_branch == 'main'` 过滤都是这条链绕出来的）。镜像构建本身只在
+> `build-image.yml` 里实现一份，`ci.yml` 以 reusable workflow 复用它。
+
 ## 3. 刷课「接进 Ru41」：目标从人工清单变成自动推导（2026-11-21 已做）
 
 **先答一个关键问题：Autovisor 会不会自己判断刷哪些课？——不会。**
@@ -322,7 +328,7 @@ video.js 的 `<video>`(跟 polymas 的 iframe 不同)。高等数学那门**根�
 | 文件 | 作用 |
 |---|---|
 | `.github/workflows/sidecar-image.yml` | sidecar 镜像进 CI（上游钉版本 + 套补丁 + 推 GHCR + 跑自测）✅ 已跑通 |
-| `.github/workflows/publish-latest.yml` | `:latest` 只在 CI 全绿时更新（给自动更新上保险）✅ 已跑通 |
+| `.github/workflows/publish-latest.yml` | `:latest` 只在 CI 全绿时更新（给自动更新上保险）✅ 已跑通；**2026-12-27 已并入 `ci.yml` 的 `publish-latest` job**（`needs: [check, ffi, gateway, image]`） |
 | `sidecar/zhihuishu-sidecar/scripts/brush_courses.py` | **刷课入口**：按课程 URL 分发到对应平台（真正能刷的那个）✅ 实测刷完一个视频、进度 0%→20% |
 | `sidecar/zhihuishu-sidecar/scripts/brush_polymas.py` | polymas 平台实现（我的学习 → 学习资源 → 逐个 mp4，播放器在 iframe） |
 | `sidecar/zhihuishu-sidecar/scripts/brush_aismart.py` | ai-smart 新版 AI 课实现（课程视频 → 章节 → 逐个视频，播放器在同页 video.js） |

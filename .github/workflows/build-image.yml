@@ -1,12 +1,25 @@
 name: build-image
 
-# 只构建并推送完整镜像（二进制 + 插件 .so），不跑 check/cli/ffi。
-# 用法：本机卡死或只想出镜像时，在 Actions 里手动 Run workflow；
-# 或：gh workflow run build-image.yml [-f tag_latest=true]
+# 完整镜像（二进制 + 全部插件 .so）构建器 —— **只此一份实现**：
+#   1) ci.yml 的 `image` job 以 reusable workflow 调用（workflow_call）；
+#   2) 需要单独出镜像（CI 卡死 / 只想出镜像）时手动 Run workflow（workflow_dispatch）。
 #
-# 默认只打 :<sha>；勾选 tag_latest 才会同时更新 :latest（跳过 check 闸门，慎用）。
+# 只打 `:<sha>`。`:latest` 由 ci.yml 的 `publish-latest` job 在全绿后重打，
+# 或者本 workflow 勾选 tag_latest（跳过 check 闸门，仅紧急热修，慎用）。
 
 on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "构建的 git ref（空=调用方的 ref；ci.yml 传具体 sha 以免竞态）"
+        type: string
+        required: false
+        default: ""
+      tag_latest:
+        description: "同时打 :latest（跳过 CI 全绿闸门，仅紧急热修）"
+        type: boolean
+        required: false
+        default: false
   workflow_dispatch:
     inputs:
       tag_latest:
@@ -23,46 +36,52 @@ permissions:
   contents: read
   packages: write
 
-concurrency:
-  group: build-image-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   image:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # 放 job 级而不是 workflow 级：reusable workflow 里这样最稳。
+    # 组名带上 event_name：手动 dispatch 不会把正在跑的 CI image 构建取消掉。
+    concurrency:
+      group: build-image-${{ github.ref }}-${{ github.event_name }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.ref }}
 
-      - uses: docker/setup-buildx-action@v3
+      - name: 计算标签
+        id: tags
+        shell: bash
+        env:
+          TAG_LATEST: ${{ inputs.tag_latest }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          tags="ghcr.io/windy664/ru41:$sha"
+          if [[ "$TAG_LATEST" == "true" ]]; then
+            tags+=$'\n'"ghcr.io/windy664/ru41:latest"
+          fi
+          {
+            echo "sha=$sha"
+            echo "tags<<EOF"
+            echo "$tags"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          printf '将推送：\n%s\n' "$tags"
 
-      - uses: docker/login-action@v3
+      - name: 准备 Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: 登录 GHCR
+        uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: 计算标签
-        id: tags
-        shell: bash
-        run: |
-          set -euo pipefail
-          sha="$(git rev-parse HEAD)"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          {
-            echo "ghcr.io/windy664/ru41:$sha"
-            if [[ "${{ inputs.tag_latest }}" == "true" ]]; then
-              echo "ghcr.io/windy664/ru41:latest"
-            fi
-          } > /tmp/tags.txt
-          echo "tags<<EOF" >> "$GITHUB_OUTPUT"
-          cat /tmp/tags.txt >> "$GITHUB_OUTPUT"
-          echo "EOF" >> "$GITHUB_OUTPUT"
-          echo "将推送："
-          cat /tmp/tags.txt
-
-      - uses: docker/build-push-action@v6
+      - name: 构建并推送
+        uses: docker/build-push-action@v6
         with:
           context: .
           build-args: RU41_GIT_HASH_OVERRIDE=${{ steps.tags.outputs.sha }}
@@ -72,15 +91,17 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: 摘要
+        env:
+          TAG_LATEST: ${{ inputs.tag_latest }}
         run: |
           {
             echo "### 镜像已推送"
             echo ""
             echo "- sha: \`${{ steps.tags.outputs.sha }}\`"
             echo "- 拉取: \`docker pull ghcr.io/windy664/ru41:${{ steps.tags.outputs.sha }}\`"
-            if [[ "${{ inputs.tag_latest }}" == "true" ]]; then
+            if [[ "$TAG_LATEST" == "true" ]]; then
               echo "- 已同时更新 \`:latest\`（跳过了 check 闸门）"
             else
-              echo "- 未动 \`:latest\`；全绿后由 publish-latest 重打，或本 workflow 勾选 tag_latest"
+              echo "- 未动 \`:latest\`；CI 全绿后由 ci.yml 的 publish-latest 重打，或本 workflow 勾选 tag_latest"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
