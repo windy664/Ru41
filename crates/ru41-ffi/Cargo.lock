@@ -347,7 +347,7 @@ dependencies = [
 [[package]]
 name = "chaoxing-notes"
 version = "0.1.0"
-source = "git+https://github.com/windy664/chaoxing-notes?branch=main#a27edfd60c8a6b561b17c5f410bb024ad32c8af6"
+source = "git+https://github.com/windy664/chaoxing-notes?branch=main#7c3045cddc09e2965def822c0522d867a66a46d4"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -355,6 +355,7 @@ dependencies = [
  "clap",
  "encoding_rs",
  "flate2",
+ "fs4",
  "futures-util",
  "hmac 0.12.1",
  "libc",
@@ -761,6 +762,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "fs4"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8640e34b88f7652208ce9e88b1a37a2ae95227d84abec377ccd3c5cfeb141ed4"
+dependencies = [
+ "rustix",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1636,7 +1647,7 @@ dependencies = [
 [[package]]
 name = "polymas"
 version = "0.1.0"
-source = "git+https://github.com/windy664/polymas-openai?branch=refactor2%2Frs#3ec2a1b9c7c0eb36ab8ee3178ea580ba78fb372c"
+source = "git+https://github.com/windy664/polymas-openai?branch=refactor2%2Frs#666ae11e9a7305f64418d917503ca88f2545b8b7"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -3178,6 +3189,15 @@ name = "windows-sys"
 version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
+dependencies = [
+ "windows-targets",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.59.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
 dependencies = [
  "windows-targets",
 ]
