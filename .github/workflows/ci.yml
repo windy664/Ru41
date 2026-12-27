@@ -1,11 +1,11 @@
 name: CI
 
-# 单次推送 = 单条运行：
-#   check（fmt/密钥扫描/clippy/test）· ffi（C ABI 瘦核心）· gateway（非阻塞）
-#   · image（复用 build-image.yml 出镜像，与 check **并行**，不互相等待）
-#   → publish-latest（仅 main 全绿后把 :sha 重打成 :latest，几秒）。
+# 单次推送 = **一条**运行记录，点进去就是一张并行流程图：
+#   check / ffi / gateway / image / cli(3 平台) 同时起跑
+#   → publish-latest（仅 main 且 check/ffi/image 全绿时，把 :sha 重打成 :latest，几秒）
 # 文档类提交整体跳过，不产生运行记录（PR 除外：PR 一律跑一遍，路径过滤
 # 会让「只改文档」的 PR 等不到必需检查而卡在待合并）。
+# sidecar 镜像不在这里：它只由 sidecar/** 的改动触发，单独一条（见 sidecar-image.yml）。
 on:
   push:
     branches: [main]
@@ -28,6 +28,7 @@ concurrency:
 
 jobs:
   check:
+    name: 检查 · fmt / 密钥 / clippy / test
     runs-on: ubuntu-latest
     timeout-minutes: 45
     services:
@@ -69,6 +70,7 @@ jobs:
   # Flutter FFI 瘦核心：独立 Cargo 包，不与主 crate 同 workspace。
   # 契约与验收见 docs/ffi-api.md；这里跑 Rust 测试 + C 冒烟。
   ffi:
+    name: 检查 · FFI 瘦核心
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -96,6 +98,7 @@ jobs:
   # 课程 AI 网关薄壳：单独编 polymas 依赖，非阻塞——上游信封修复把分支
   # 弄挂时，不能连累 Ru41 核心的 fmt/clippy/test 与镜像构建。
   gateway:
+    name: 检查 · 网关薄壳（非阻塞）
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true
@@ -115,6 +118,7 @@ jobs:
   # `:latest` 由下面的 publish-latest job 在全绿后重打——check 红时生产自更新不会吃到坏镜像。
   # PR 与 tag 推送不推镜像（tag 只出 CLI 产物）。
   image:
+    name: 镜像 · GHCR :sha
     if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/')
     permissions:
       contents: read
@@ -125,11 +129,133 @@ jobs:
     with:
       ref: ${{ github.sha }}
 
+  # 跨平台 CLI 产物（只含 ru41 本体 + 网关薄壳；生产 Docker 镜像链不受影响）。
+  # 与 check/image **并行**，且**不参与** publish-latest 的闸门 —— :latest 仍只等
+  # check/ffi/image 绿。PR 不打包（三平台矩阵太贵），tag 推送与 main push 都出。
+  cli:
+    name: CLI · ${{ matrix.asset }}
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            asset: linux-x86_64
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            asset: macos-universal
+            target: universal
+          - os: windows-latest
+            asset: windows-x86_64
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cli-${{ matrix.asset }}
+
+      - name: Install Rust
+        run: rustup toolchain install 1.99 --profile minimal
+
+      - name: 计算产物版本号
+        id: ref
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.target }}" == "universal" ]]; then
+            rustup target add --toolchain 1.99 aarch64-apple-darwin x86_64-apple-darwin
+            cargo +1.99 build --locked --release --bin ru41 --target aarch64-apple-darwin
+            cargo +1.99 build --locked --release --bin ru41 --target x86_64-apple-darwin
+            cargo +1.99 build --locked --release --bin ru41-gateway --features gateway --target aarch64-apple-darwin
+            cargo +1.99 build --locked --release --bin ru41-gateway --features gateway --target x86_64-apple-darwin
+            mkdir -p target/universal/release
+            lipo -create \
+              -output target/universal/release/ru41 \
+              target/aarch64-apple-darwin/release/ru41 \
+              target/x86_64-apple-darwin/release/ru41
+            lipo -create \
+              -output target/universal/release/ru41-gateway \
+              target/aarch64-apple-darwin/release/ru41-gateway \
+              target/x86_64-apple-darwin/release/ru41-gateway
+          else
+            cargo +1.99 build --locked --release --bin ru41 --target "${{ matrix.target }}"
+            # polymas 已跨平台（src/sys 收口，macOS/Windows CI 实测通过），
+            # 三平台都构建网关薄壳。
+            cargo +1.99 build --locked --release --bin ru41-gateway --features gateway --target "${{ matrix.target }}"
+          fi
+
+      - name: 选出二进制并冒烟
+        id: bin
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.target }}" == "universal" ]]; then
+            dir="target/universal/release"
+          else
+            dir="target/${{ matrix.target }}/release"
+          fi
+          bin="$dir/ru41"
+          gw="$dir/ru41-gateway"
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then
+            bin="${bin}.exe"
+            gw="${gw}.exe"
+          fi
+          "$bin" --help > /dev/null
+          "$gw" --version > /dev/null
+          echo "path=$bin" >> "$GITHUB_OUTPUT"
+          echo "gateway=$gw" >> "$GITHUB_OUTPUT"
+
+      - name: 打包（tar.gz）
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="ru41-${{ steps.ref.outputs.name }}-${{ matrix.asset }}"
+          mkdir -p dist
+          cp "${{ steps.bin.outputs.path }}" dist/ru41
+          cp "${{ steps.bin.outputs.gateway }}" dist/ru41-gateway
+          chmod +x dist/ru41 dist/ru41-gateway
+          cp ru41.example.toml dist/
+          tar -C dist -czf "${name}.tar.gz" ru41 ru41-gateway ru41.example.toml
+
+      - name: 打包（zip）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $name = "ru41-${{ steps.ref.outputs.name }}-${{ matrix.asset }}"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "${{ steps.bin.outputs.path }}" dist/ru41.exe
+          Copy-Item "${{ steps.bin.outputs.gateway }}" dist/ru41-gateway.exe
+          Copy-Item ru41.example.toml dist/
+          Compress-Archive -Path dist/* -DestinationPath "$name.zip" -Force
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: ru41-${{ steps.ref.outputs.name }}-${{ matrix.asset }}
+          path: ru41-${{ steps.ref.outputs.name }}-${{ matrix.asset }}.*
+          if-no-files-found: error
+          retention-days: 30
+
   # 把 `:<sha>` 重新打成 `:latest` —— 只在 CI 全绿、且是 main 的推送时。
   # 用 imagetools 重打标签，不重新构建（几秒 vs 几分钟）。
   # 失败安全：本 job 挂了 / 条件不满足 ⇒ latest 停在最后一个绿灯镜像 ⇒ 生产机不更新，
   # 宁可晚点更新，不要坏镜像。gateway 是 continue-on-error，结论恒为 success，不拦发布。
   publish-latest:
+    name: 发布 · :latest
     needs: [check, ffi, gateway, image]
     if: >-
       !cancelled()
