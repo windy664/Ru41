@@ -14,7 +14,7 @@ pub(super) struct Candidate {
 
 impl Candidate {
     /// 拆成 Pi 认识的 provider 与物理模型 ID；`provider/model` 里只有第一段是 provider。
-    fn parts(&self) -> (String, String) {
+    pub(super) fn parts(&self) -> (String, String) {
         match self.model.split_once('/') {
             Some((provider, model)) => (provider.to_owned(), model.to_owned()),
             None => (

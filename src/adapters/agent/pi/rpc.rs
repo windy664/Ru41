@@ -110,8 +110,11 @@ pub struct PiProvider {
     pub input: Vec<String>,
 }
 impl PiAgent {
-    /// 要注入子进程的密钥环境变量名：主供应方 + 所有额外供应方，去重保序。
-    fn api_key_envs(&self) -> Vec<String> {
+    /// 要注入子进程的密钥环境变量名：**只取本次候选链实际用到的供应方**。
+    ///
+    /// 旧实现把所有配置过的 provider 都注入，导致未使用、也没有密钥的
+    /// provider（如已下线的 MiniMax）直接把任务判成配置错误。
+    fn api_key_envs(&self, candidates: &[Candidate]) -> Vec<String> {
         fn add(name: &Option<String>, names: &mut Vec<String>) {
             if let Some(name) = name
                 && !name.trim().is_empty()
@@ -120,10 +123,18 @@ impl PiAgent {
                 names.push(name.clone());
             }
         }
+        let primary = self.provider.as_deref().unwrap_or("");
         let mut names: Vec<String> = Vec::new();
-        add(&self.api_key_env, &mut names);
-        for provider in self.providers.values() {
-            add(&provider.api_key_env, &mut names);
+        for candidate in candidates {
+            let (provider, _) = candidate.parts();
+            if provider.is_empty() || provider == "ru41" {
+                continue;
+            }
+            if provider == primary {
+                add(&self.api_key_env, &mut names);
+            } else if let Some(spec) = self.providers.get(&provider) {
+                add(&spec.api_key_env, &mut names);
+            }
         }
         names
     }
@@ -433,7 +444,7 @@ impl PiAgent {
         }
         // 密钥只走环境变量；配置与日志里只有变量名。
         // 额外供应方的密钥也要注入——fallback 链里可能有它们。
-        for env_name in self.api_key_envs() {
+        for env_name in self.api_key_envs(candidates) {
             let value = std::env::var(&env_name).map_err(|_| {
                 Ru41Error::Config(format!(
                     "Pi api_key_env {env_name} is not set in the environment"
@@ -813,7 +824,10 @@ fn pi_stop_error(stop_reason: &str, message: &serde_json::Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_quota_exhausted, prune_session_forks, session_dir_for};
+    use super::{
+        Candidate, PiAgent, PiProvider, is_quota_exhausted, prune_session_forks, session_dir_for,
+    };
+    use std::collections::BTreeMap;
     use std::path::Path;
 
     /// MiniMax 的 Token Plan 额度用尽 ⇒ 认成「配额耗尽」。
@@ -904,5 +918,43 @@ mod tests {
         left.sort();
         assert_eq!(left.len(), 2, "{left:?}");
         assert!(left.iter().any(|name| name.contains("cur")));
+    }
+
+    /// 只注入本次候选链用到的供应方密钥；未使用的 provider 缺 key 不能拖垮任务。
+    #[test]
+    fn only_candidate_providers_require_keys() {
+        let mut providers = BTreeMap::new();
+        providers.insert(
+            "polymas".to_owned(),
+            PiProvider {
+                base_url: Some("http://127.0.0.1:18402/v1".into()),
+                api: Some("openai-completions".into()),
+                api_key_env: Some("POLYMAS_GATEWAY_KEY".into()),
+                ..Default::default()
+            },
+        );
+        providers.insert(
+            "minimax".to_owned(),
+            PiProvider {
+                base_url: Some("https://api.minimax.io/anthropic".into()),
+                api: Some("anthropic-messages".into()),
+                api_key_env: Some("MINIMAX_API_KEY".into()),
+                ..Default::default()
+            },
+        );
+        let agent = PiAgent {
+            provider: Some("intern".into()),
+            api_key_env: Some("INTERN_API_KEY".into()),
+            providers,
+            ..Default::default()
+        };
+        let candidates = [Candidate {
+            model: "deepseek-v4.1-flash".into(),
+            provider: Some("polymas".into()),
+        }];
+        assert_eq!(
+            agent.api_key_envs(&candidates),
+            vec!["POLYMAS_GATEWAY_KEY".to_owned()]
+        );
     }
 }
