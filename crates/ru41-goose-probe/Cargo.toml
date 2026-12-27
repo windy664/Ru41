@@ -1,0 +1,17 @@
+[package]
+name = "ru41-goose-probe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "编译探针：验证 goose/oi-kit 能否编到桌面与移动目标（不含任何业务代码）"
+
+[lib]
+name = "ru41_goose_probe"
+path = "src/lib.rs"
+
+# 独立 Cargo 包（不在根 workspace 里），与 crates/ru41-ffi 同一模式：
+# 探针的依赖图、锁文件与主工程隔离，不触发根 Cargo.lock / 插件 ABI stamp 变化。
+[dependencies]
+oi-kit-agent = { git = "https://github.com/aaif-goose/goose", rev = "250d77def390b48065d22aa8841e1404361b69d8", package = "oi-kit-agent", default-features = false, features = ["rustls-tls"] }
+oi-kit-providers = { git = "https://github.com/aaif-goose/goose", rev = "250d77def390b48065d22aa8841e1404361b69d8", package = "oi-kit-providers", default-features = false, features = ["rustls-tls"] }
+oi-kit-provider-types = { git = "https://github.com/aaif-goose/goose", rev = "250d77def390b48065d22aa8841e1404361b69d8", package = "oi-kit-provider-types", default-features = false }

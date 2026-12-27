@@ -1,0 +1,93 @@
+name: goose-mobile
+
+# 目的只有一个：用真实 CI 回答「goose / oi-kit 能不能编到手机」。
+# 不产出制品、不碰主工程、不触发镜像链。
+#
+# 依赖图刻意隔离在 crates/ru41-goose-probe（独立 Cargo 包）：
+# 探针失败只说明 goose 的依赖图在移动目标上有问题，不会和 polymas / 插件 /
+# 根 Cargo.lock 的 ABI stamp 混在一起。
+
+on:
+  push:
+    branches: [exp/goose-mobile]
+    paths:
+      - 'crates/ru41-goose-probe/**'
+      - '.github/workflows/goose-mobile.yml'
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: "1.99"
+  GOOSE_REV: "250d77def390b48065d22aa8841e1404361b69d8"
+
+jobs:
+  desktop:
+    name: probe / linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install rust
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/ru41-goose-probe/target
+          key: goose-${{ runner.os }}-${{ env.GOOSE_REV }}-${{ hashFiles('crates/ru41-goose-probe/Cargo.toml') }}
+      - name: resolve
+        run: cargo tree --manifest-path crates/ru41-goose-probe/Cargo.toml --prefix none | sed 's/ (.*//' | sort -u > /tmp/deps.txt && echo "unique crates: $(wc -l < /tmp/deps.txt)" && grep -E '^(rustls|reqwest|tokio|rmcp) v' /tmp/deps.txt | sort -u
+      - name: build
+        run: cargo build --release --manifest-path crates/ru41-goose-probe/Cargo.toml
+      - name: artifact size
+        run: du -sh crates/ru41-goose-probe/target/release/deps/*.rlib 2>/dev/null | sort -h | tail -10 || true
+
+  android:
+    name: probe / android-arm64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install rust
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION" && rustup target add aarch64-linux-android
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r27c
+          add-to-path: true
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/ru41-goose-probe/target
+          key: goose-android-${{ env.GOOSE_REV }}-${{ hashFiles('crates/ru41-goose-probe/Cargo.toml') }}
+      - name: build staticlib
+        env:
+          CC_aarch64_linux_android: ${{ steps.ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang
+          AR_aarch64_linux_android: ${{ steps.ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER: ${{ steps.ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang
+        run: cargo rustc --release --lib --crate-type staticlib --manifest-path crates/ru41-goose-probe/Cargo.toml --target aarch64-linux-android
+      - name: artifact size
+        run: ls -lh crates/ru41-goose-probe/target/aarch64-linux-android/release/libru41_goose_probe.a
+
+  ios:
+    name: probe / ios-arm64
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install rust
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION" && rustup target add aarch64-apple-ios
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/ru41-goose-probe/target
+          key: goose-ios-${{ env.GOOSE_REV }}-${{ hashFiles('crates/ru41-goose-probe/Cargo.toml') }}
+      - name: build staticlib
+        run: cargo rustc --release --lib --crate-type staticlib --manifest-path crates/ru41-goose-probe/Cargo.toml --target aarch64-apple-ios
+      - name: artifact size
+        run: ls -lh crates/ru41-goose-probe/target/aarch64-apple-ios/release/libru41_goose_probe.a
