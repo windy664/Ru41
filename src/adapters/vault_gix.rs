@@ -1,8 +1,10 @@
 //! Vault 的 **gix 只读/历史子集**（git→gitoxide 迁移第一步）。
 //!
 //! 现状：GitVault 全部走 `git` 子进程。本实现用 `gix` 直接读对象库，
-//! 覆盖「读历史 / 列文件 / 读某提交的文件 / 祖先判断」这组只读操作；
-//! **写、远端、rebase/merge 仍委托 GitVault**（`git` CLI），行为与原来一致。
+//! 覆盖「读历史 / 列文件 / 读某提交的文件 / 祖先判断」、本地提交（commit_all）
+//! 与 **fetch**；`push` 仍委托 GitVault —— **gix 0.91 还没有 push 实现**
+//! （只有 `push.default` 配置枚举），等上游支持再接管。
+//! rebase/merge 也仍走 CLI（冲突语义需要专门回归）。
 //!
 //! 迁移开关（实验）：`RU41_VAULT_BACKEND=gix`。默认仍是 CLI 实现，
 //! 避免在没跑过对照回归前改变生产语义。对照测试：`tests/vault_gix.rs`
@@ -24,6 +26,7 @@ pub struct GixVault {
     /// 委托实现：写文件（带锁）、提交、同步、远端都还走它。
     cli: GitVault,
     path: PathBuf,
+    remote: String,
 }
 
 impl GixVault {
@@ -33,9 +36,11 @@ impl GixVault {
         branch: impl Into<String>,
     ) -> Self {
         let path = path.into();
+        let remote = remote.into();
         Self {
-            cli: GitVault::new(path.clone(), remote, branch),
+            cli: GitVault::new(path.clone(), remote.clone(), branch),
             path,
+            remote,
         }
     }
 
@@ -57,6 +62,29 @@ impl GixVault {
 impl GixVault {
     /// `commit_all` 的 gix 实现：dirwalk（应用 .gitignore）→ 写 blob/tree → 提交
     /// → 用新 tree 重建 index（保证后续 `git` 命令看到的暂存区一致）。
+    /// gix 的 fetch：连接 remote、拉 ref map、下载 pack、更新远端跟踪引用。
+    fn fetch_gix(&self) -> Result<()> {
+        let repo = self.repo()?;
+        let remote = match repo.find_remote(&self.remote) {
+            Ok(remote) => remote,
+            Err(_) => repo
+                .remote_at(gix::bstr::BStr::new(self.remote.as_str()))
+                .context("gix 打开 remote 失败（既不是已配置的 remote 也不是 URL）")?,
+        };
+        let connection = remote
+            .connect(gix::remote::Direction::Fetch)
+            .context("gix 连接远端失败")?;
+        // 只开 blocking-network-client 时 bisync 生成的是同步版本。
+        let interrupt = std::sync::atomic::AtomicBool::new(false);
+        let prepared = connection
+            .prepare_fetch(gix::progress::Discard, Default::default())
+            .context("gix 准备 fetch 失败")?;
+        prepared
+            .receive(gix::progress::Discard, &interrupt)
+            .context("gix 下载 pack 失败")?;
+        Ok(())
+    }
+
     fn commit_all_locked_gix(&self, message: &str) -> Result<bool> {
         let repo = self.repo()?;
         let workdir = repo
@@ -340,9 +368,10 @@ impl Vault for GixVault {
             .context("gix 祖先判断失败")
     }
 
-    // ---- 其余全部委托 GitVault（行为不变） -----------------------------
+    // ---- fetch 已用 gix（push 尚无 gix 实现，见文件头） ------------------
     fn fetch(&self) -> Result<()> {
-        self.cli.fetch()
+        // 与其它写操作共用仓库锁，避免和 CLI 路径并发改引用。
+        self.cli.locked(|_| self.fetch_gix())
     }
     fn remote_head(&self) -> Result<String> {
         self.cli.remote_head()

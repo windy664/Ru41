@@ -285,3 +285,115 @@ fn commit_all_matches_git_cli_on_ignored_fixture() {
     assert!(!cli.commit_all("noop").unwrap(), "cli 不应产生空提交");
     assert_eq!(cli.head_sha().unwrap(), before);
 }
+
+/// 本地 bare 远端 + 两个克隆（gix / cli），用来做 fetch/push 的对照。
+fn remote_fixture() -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    tempfile::TempDir,
+    tempfile::TempDir,
+) {
+    let bare = tempfile::tempdir().unwrap();
+    git(bare.path(), &["init", "-q", "--bare", "-b", "main"]);
+
+    let work = tempfile::tempdir().unwrap();
+    git(work.path(), &["init", "-q", "-b", "main"]);
+    git(work.path(), &["config", "user.name", "Vault Test"]);
+    git(work.path(), &["config", "user.email", "vault@test.local"]);
+    std::fs::write(work.path().join("README.md"), "init\n").unwrap();
+    git(work.path(), &["add", "-A"]);
+    git(work.path(), &["commit", "-q", "-m", "init"]);
+    git(
+        work.path(),
+        &["remote", "add", "origin", bare.path().to_str().unwrap()],
+    );
+    git(work.path(), &["push", "-q", "-u", "origin", "main"]);
+
+    let clone = |dir: &Path| {
+        git(
+            dir.parent().unwrap(),
+            &[
+                "clone",
+                "-q",
+                bare.path().to_str().unwrap(),
+                dir.file_name().unwrap().to_str().unwrap(),
+            ],
+        );
+        git(dir, &["config", "user.name", "Vault Test"]);
+        git(dir, &["config", "user.email", "vault@test.local"]);
+    };
+    let gix_dir = tempfile::tempdir().unwrap();
+    let cli_dir = tempfile::tempdir().unwrap();
+    // clone 需要目标目录尚不存在；tempdir 已存在，改用「克隆到子目录再上移」不划算，
+    // 直接 init + 配 origin 也等价。
+    for dir in [gix_dir.path(), cli_dir.path()] {
+        git(dir, &["init", "-q", "-b", "main"]);
+        git(
+            dir,
+            &["remote", "add", "origin", bare.path().to_str().unwrap()],
+        );
+        git(dir, &["fetch", "-q", "origin"]);
+        git(dir, &["reset", "-q", "--hard", "origin/main"]);
+    }
+    let _ = clone;
+    (bare, work, gix_dir, cli_dir)
+}
+
+#[test]
+fn gix_fetch_matches_git_cli_on_local_bare_remote() {
+    let (bare, work, gix_dir, cli_dir) = remote_fixture();
+
+    // 远端前进一个提交。
+    std::fs::write(work.path().join("new.md"), "remote change\n").unwrap();
+    git(work.path(), &["add", "-A"]);
+    git(work.path(), &["commit", "-q", "-m", "remote second"]);
+    git(work.path(), &["push", "-q", "origin", "main"]);
+    let remote_head = git(work.path(), &["rev-parse", "HEAD"]);
+
+    let gix: Arc<dyn Vault> = Arc::new(GixVault::new(gix_dir.path(), "origin", "main"));
+    let cli: Arc<dyn Vault> = Arc::new(GitVault::new(cli_dir.path(), "origin", "main"));
+    gix.fetch().unwrap();
+    cli.fetch().unwrap();
+
+    // 两边更新后的远端跟踪引用一致，并且指向远端最新提交。
+    assert_eq!(gix.remote_head().unwrap(), remote_head);
+    assert_eq!(cli.remote_head().unwrap(), remote_head);
+    assert_eq!(
+        git(gix_dir.path(), &["rev-parse", "origin/main"]),
+        git(cli_dir.path(), &["rev-parse", "origin/main"])
+    );
+    assert_eq!(
+        gix.head_subject(&gix.remote_head().unwrap()).unwrap(),
+        "remote second"
+    );
+    let _ = bare;
+}
+
+#[test]
+fn gix_push_delegation_advances_bare_remote_like_git_cli() {
+    let (bare, _work, gix_dir, cli_dir) = remote_fixture();
+    let gix: Arc<dyn Vault> = Arc::new(GixVault::new(gix_dir.path(), "origin", "main"));
+    let cli: Arc<dyn Vault> = Arc::new(GitVault::new(cli_dir.path(), "origin", "main"));
+
+    // gix 提交 + push（push 仍走 GitVault 委托）。
+    gix.write_file("gix.txt", "from gix\n").unwrap();
+    assert!(gix.commit_all("[ru41] gix").unwrap());
+    gix.push().unwrap();
+    assert_eq!(
+        git(bare.path(), &["rev-parse", "main"]),
+        gix.head_sha().unwrap(),
+        "gix 侧 push 后远端应等于本地 HEAD"
+    );
+
+    // CLI 侧先对齐 gix 推上去的远端，再提交 + push（两个写者场景）。
+    cli.fetch().unwrap();
+    cli.checkout_hard(&cli.remote_head().unwrap()).unwrap();
+    cli.write_file("cli.txt", "from cli\n").unwrap();
+    assert!(cli.commit_all("[ru41] cli").unwrap());
+    cli.push().unwrap();
+    assert_eq!(
+        git(bare.path(), &["rev-parse", "main"]),
+        cli.head_sha().unwrap(),
+        "cli 侧 push 后远端应等于本地 HEAD"
+    );
+}

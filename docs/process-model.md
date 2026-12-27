@@ -136,8 +136,10 @@ crates/ru41-client/smoke.sh     # 端到端：空 HOME + 凭据库 + 真实插�
 - **git→gix 迁移第一步（2026-12-28）**：`src/adapters/vault_gix.rs` 用 gix
   直接读对象库，接管 Vault 的只读/历史子集（`head_sha` / `head_subject` /
   `changed_files` / `changed_entries` / `list_files` / `read_file_at` /
-  `is_ancestor`）以及 **`commit_all`**（.gitignore 感知的工作区遍历 → blob/tree
-  → 提交 → 用新 tree 重建 index）；fetch/push/rebase/merge 仍委托 `GitVault`。
+  `is_ancestor`）、**`commit_all`**（.gitignore 感知的工作区遍历 → blob/tree
+  → 提交 → 用新 tree 重建 index）与 **`fetch`**（gix blocking network client，
+  本地/SSH 传输）；`push`/rebase/merge 仍委托 `GitVault` —— **gix 0.91 尚无 push
+  实现**（只有 `push.default` 枚举），这是上游限制，不是本轮取舍。
   实验开关 `RU41_VAULT_BACKEND=gix`（默认不变）。对照测试
   `tests/vault_gix.rs` 在同一仓库逐项比较两个实现（新增/修改/删除/重命名/
   中文路径、空 prefix、祖先判断、委托写+提交）。
