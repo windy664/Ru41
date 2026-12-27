@@ -106,6 +106,13 @@ compose() {
     -f "$ROOT/deploy/compose.engine.yaml" -f "$WORK/override.yaml" "$@"
 }
 
+# 收尾：停掉 feed 服务与空的 compose 网络（run --rm 不会自动删网络）。
+cleanup() {
+  kill "$FEED_PID" 2>/dev/null || true
+  compose down --remove-orphans >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
 echo "=== compose 配置校验（engine 版）"
 compose config -q && echo "compose config OK"
 compose config --services | sort | tr '\n' ' '; echo
