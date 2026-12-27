@@ -93,9 +93,9 @@ bin = "codex"
 # # bin = "/usr/local/bin/ru41-gateway"
 #
 # 自动接入的开关（默认值就是最安全的「只挂目录」）：
-# pi = true              # 随 enable 自动注册供应方；false 关掉
+# pi = true              # 随 enable 自动拉 /v1/models，注册全部模型；false 关掉
 # pi_provider = "polymas"
-# pi_model = "polymas"
+# pi_model = "polymas"   # 自动当主模型/fallback 时选哪个 id；目录仍包含全部
 # # 跨容器/远程网关才需要；缺省由 listen 推导 http://127.0.0.1:<port>/v1
 # # pi_base_url = "http://ru41-api:4141/v1"
 # # [agent.pi] 完全没配 provider/model 时自动当主模型；显式配置不覆盖。

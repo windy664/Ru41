@@ -16,9 +16,10 @@ Ru41:  - 智慧树群聊（adapters::zhihuishu，读 cookie + 上游协议）
 
 **2026-12-27 起是自动接入**：`[gateway].enable = true` 后，Ru41 在
 `serve` 与 `worker` 进程内直接起网关，并自动把网关注册成 Pi 供应方
-（`polymas/polymas`）。不再要求手写 `[agent.pi.providers.polymas]`。
-`worker` 内嵌尤其重要：Pi 真正在 worker 里跑，指向 serve 容器的
-`127.0.0.1` 是连不上的。
+（网关 `/v1/models` 返回的**全部模型**，当前生产 134 个，如
+`polymas/deepseek-v4.1-flash`、`polymas/kg-kimi`）。不再要求手写
+`[agent.pi.providers.polymas]`。`worker` 内嵌尤其重要：Pi 真正在 worker
+里跑，指向 serve 容器的 `127.0.0.1` 是连不上的。
 
 - `src/envelope/` 是工具调用信封的唯一入口；这里只依赖上游最新代码
   （`cargo update -p polymas` / `deploy/bump-polymas.sh`），**不要复制一份**；
@@ -67,10 +68,11 @@ curl -H "Authorization: Bearer $RU41_API_TOKEN" \
 
 - 外部只需要 Ru41 的 Bearer token；网关自己的 `POLYMAS_API_KEY` 由代理注入；
 - SSE 流式响应按字节流转发，不整包缓冲；
-- **Pi 不再需要手写供应方**：`[gateway].enable = true` 会自动注册
-  `polymas/polymas`（base_url 由 `listen` 推导，apiKey 环境变量同
-  `api_key_env`）。默认只在 `[agent.pi]` 完全没配模型时自动当主模型；
-  显式主模型不会被覆盖，网关模型只作为任务级可选模型出现在 `/backends`
+- **Pi 不再需要手写供应方**：`[gateway].enable = true` 会自动拉取
+  `/v1/models`，把**全部模型**注册为 `polymas/<模型 id>`（base_url 由
+  `listen` 推导，apiKey 环境变量同 `api_key_env`）。默认只在
+  `[agent.pi]` 完全没配模型时用 `polymas/polymas` 当主模型；显式主模型
+  不会被覆盖，所有网关模型都作为任务级可选模型出现在 `/backends`
   的 `models` 里。要强制/追加：
 
 ```toml

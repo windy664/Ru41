@@ -68,15 +68,16 @@ pub fn registry(
     agents: &super::config::AgentSection,
     overrides: AgentOverrides,
 ) -> Result<BackendRegistry> {
-    registry_with_gateway(agents, None, overrides)
+    registry_with_gateway(agents, None, &[], overrides)
 }
 
 /// 装配底座；`gateway` 传入**已启用且已启动**的网关配置时，自动把它注册成
-/// Pi 供应方（供应方 + 模型清单），不再要求手写
+/// Pi 供应方（供应方 + `/v1/models` 的完整模型清单），不再要求手写
 /// `[agent.pi.providers.polymas]`。是否改主模型/fallback 由 `[gateway].pi_*` 决定。
 pub fn registry_with_gateway(
     agents: &super::config::AgentSection,
     gateway: Option<&GatewaySection>,
+    gateway_models: &[String],
     overrides: AgentOverrides,
 ) -> Result<BackendRegistry> {
     let codex = codex_agent(
@@ -140,12 +141,12 @@ pub fn registry_with_gateway(
         let mut extra_models = Vec::new();
         if let Some(gateway) = gateway.filter(|gateway| gateway.pi_enabled()) {
             let provider_id = gateway.pi_provider_or_default();
-            let model_id = gateway
+            let selected_model = gateway
                 .pi_model
                 .clone()
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or_else(|| polymas::openai::DEFAULT_MODEL_ID.to_owned());
-            let label = format!("{provider_id}/{model_id}");
+            let selected_label = format!("{provider_id}/{selected_model}");
             let api_key_env = {
                 let name = gateway.api_key_env_or_default();
                 std::env::var(&name)
@@ -162,6 +163,17 @@ pub fn registry_with_gateway(
                     input: pi.input.clone(),
                 }
             });
+            // `/v1/models` 的完整清单都挂进 Pi 目录；空清单才回退到默认模型。
+            let mut available = gateway_models.to_vec();
+            if available.is_empty() || !available.iter().any(|id| id == &selected_model) {
+                available.push(selected_model.clone());
+            }
+            for id in &available {
+                let label = format!("{provider_id}/{id}");
+                if !extra_models.contains(&label) {
+                    extra_models.push(label);
+                }
+            }
             let primary_unset = provider
                 .as_deref()
                 .is_none_or(|value| value.trim().is_empty())
@@ -171,17 +183,12 @@ pub fn registry_with_gateway(
             let auto_primary = gateway.pi_primary.is_none() && primary_unset;
             if gateway.pi_primary == Some(true) || auto_primary {
                 provider = Some(provider_id.clone());
-                model = Some(model_id.clone());
-            } else {
+                model = Some(selected_model.clone());
+            } else if gateway.pi_fallback.unwrap_or(false) {
                 let already_primary = provider.as_deref() == Some(provider_id.as_str())
-                    && model.as_deref() == Some(model_id.as_str());
-                if gateway.pi_fallback.unwrap_or(false) {
-                    if !fallback_models.iter().any(|item| item == &label) {
-                        fallback_models.push(label.clone());
-                    }
-                } else if !already_primary && !extra_models.contains(&label) {
-                    // 只挂目录：任务级 model 可选，但不改默认链。
-                    extra_models.push(label.clone());
+                    && model.as_deref() == Some(selected_model.as_str());
+                if !already_primary && !fallback_models.iter().any(|item| item == &selected_label) {
+                    fallback_models.push(selected_label);
                 }
             }
         }
@@ -292,10 +299,35 @@ mod tests {
         let agents = pi_agents();
         let gateway = enabled_gateway();
         let registry =
-            registry_with_gateway(&agents, Some(&gateway), AgentOverrides::default()).unwrap();
+            registry_with_gateway(&agents, Some(&gateway), &[], AgentOverrides::default()).unwrap();
         let descriptor = registry.get("pi").unwrap().descriptor();
         assert_eq!(descriptor.model.as_deref(), Some("polymas"));
         assert!(descriptor.models.iter().any(|m| m == "polymas/polymas"));
+    }
+
+    #[test]
+    fn gateway_registers_every_model_from_v1_models() {
+        let agents = pi_agents();
+        let gateway = enabled_gateway();
+        let models = vec![
+            "polymas".to_owned(),
+            "deepseek-v4.1-flash".to_owned(),
+            "kg-kimi".to_owned(),
+        ];
+        let registry =
+            registry_with_gateway(&agents, Some(&gateway), &models, AgentOverrides::default())
+                .unwrap();
+        let descriptor = registry.get("pi").unwrap().descriptor();
+        for model in &models {
+            assert!(
+                descriptor
+                    .models
+                    .iter()
+                    .any(|item| item == &format!("polymas/{model}")),
+                "missing polymas/{model}: {:?}",
+                descriptor.models
+            );
+        }
     }
 
     #[test]
@@ -305,7 +337,7 @@ mod tests {
         agents.pi.model = Some("Sage-S2.1-Flash".into());
         let gateway = enabled_gateway();
         let registry =
-            registry_with_gateway(&agents, Some(&gateway), AgentOverrides::default()).unwrap();
+            registry_with_gateway(&agents, Some(&gateway), &[], AgentOverrides::default()).unwrap();
         let descriptor = registry.get("pi").unwrap().descriptor();
         assert_eq!(descriptor.model.as_deref(), Some("Sage-S2.1-Flash"));
         assert!(descriptor.models.iter().any(|m| m == "polymas/polymas"));
@@ -317,7 +349,7 @@ mod tests {
         let mut gateway = enabled_gateway();
         gateway.enable = Some(false);
         let registry =
-            registry_with_gateway(&agents, Some(&gateway), AgentOverrides::default()).unwrap();
+            registry_with_gateway(&agents, Some(&gateway), &[], AgentOverrides::default()).unwrap();
         let descriptor = registry.get("pi").unwrap().descriptor();
         assert_eq!(descriptor.model, None);
         assert!(!descriptor.models.iter().any(|m| m == "polymas/polymas"));

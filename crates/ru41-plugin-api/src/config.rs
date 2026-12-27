@@ -86,7 +86,9 @@ pub struct GatewaySection {
     pub pi: Option<bool>,
     /// 自动注册的 Pi 供应方 id（默认 `polymas`）。
     pub pi_provider: Option<String>,
-    /// 自动注册的 Pi 模型 id（默认取 polymas 的缺省模型 `polymas`）。
+    /// 自动当主模型/fallback 时选用的模型 id（默认取 polymas 的缺省模型
+    /// `polymas`）。无论这里选哪个，`/v1/models` 返回的其余模型都会作为
+    /// 任务级可选模型注册进 Pi。
     pub pi_model: Option<String>,
     /// 自动注册时使用的 OpenAI 兼容 base_url（默认由 `listen` 推导为
     /// `http://127.0.0.1:<port>/v1`；跨容器/远程网关用这个显式覆盖）。

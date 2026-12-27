@@ -144,16 +144,21 @@ async fn main() -> Result<()> {
                         .join()
                         .expect("装配学习通/消息服务线程失败")
                 });
-                let gateway = match ru41::gateway_process::GatewayProcess::start(&config.gateway) {
-                    Ok(Some(process)) => {
-                        Some(Arc::new(ru41::ingress::http::GatewayProxy::new(process)))
-                    }
-                    Ok(None) => None,
-                    Err(error) => {
-                        eprintln!("[gateway] 启动内嵌课程 AI 网关失败: {error:#}");
-                        None
-                    }
-                };
+                let (gateway, gateway_models) =
+                    match ru41::gateway_process::GatewayProcess::start(&config.gateway) {
+                        Ok(Some(process)) => {
+                            let models = process.model_ids();
+                            (
+                                Some(Arc::new(ru41::ingress::http::GatewayProxy::new(process))),
+                                models,
+                            )
+                        }
+                        Ok(None) => (None, Vec::new()),
+                        Err(error) => {
+                            eprintln!("[gateway] 启动内嵌课程 AI 网关失败: {error:#}");
+                            (None, Vec::new())
+                        }
+                    };
                 let affairs = match ru41::app::affairs::AffairsService::from_config(&config) {
                     Ok(service) => Some(Arc::new(service)),
                     Err(error) => {
@@ -166,6 +171,7 @@ async fn main() -> Result<()> {
                     Arc::new(registry_with_gateway(
                         &config.agent,
                         gateway.as_ref().map(|_| &config.gateway),
+                        &gateway_models,
                         AgentOverrides::default(),
                     )?),
                     token,
@@ -227,9 +233,14 @@ async fn main() -> Result<()> {
             // 就是完整接入，不要求 worker 能访问 serve 容器里的 127.0.0.1。
             let gateway = ru41::gateway_process::GatewayProcess::start(&config.gateway)
                 .context("启动内嵌课程 AI 网关失败")?;
+            let gateway_models = gateway
+                .as_ref()
+                .map(ru41::gateway_process::GatewayProcess::model_ids)
+                .unwrap_or_default();
             let backends = registry_with_gateway(
                 &config.agent,
                 gateway.as_ref().map(|_| &config.gateway),
+                &gateway_models,
                 AgentOverrides {
                     codex_bin,
                     codex_model: model,

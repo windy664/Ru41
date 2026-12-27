@@ -6,7 +6,7 @@
 //! - 子进程由 [`GatewayProcess`] 的 Drop 杀掉；嵌入实例 Drop 只置停止标志；
 //! - 代理层在 `ingress::http::gateway`。
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -77,6 +77,64 @@ impl GatewayProcess {
             base_url,
             api_key,
         }))
+    }
+
+    /// 网关实际提供的模型 id 列表（`GET /v1/models`，含上游模型与课程别名）。
+    ///
+    /// 在独立线程里发请求：`reqwest::blocking` 不能在 tokio runtime 里构造，
+    /// 而启动路径（serve/worker）是 async 的。失败只告警，调用方回退到默认模型。
+    pub fn model_ids(&self) -> Vec<String> {
+        match self.try_model_ids() {
+            Ok(ids) => ids,
+            Err(error) => {
+                eprintln!("[gateway] 拉取 /v1/models 失败: {error:#}");
+                Vec::new()
+            }
+        }
+    }
+
+    fn try_model_ids(&self) -> Result<Vec<String>> {
+        let url = format!("{}/v1/models", self.base_url.trim_end_matches('/'));
+        let api_key = self.api_key.clone();
+        std::thread::spawn(move || -> Result<Vec<String>> {
+            let client = reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(15))
+                .build()
+                .context("创建网关模型列表客户端失败")?;
+            let mut request = client.get(&url);
+            if let Some(key) = api_key {
+                request = request.bearer_auth(key);
+            }
+            let body: serde_json::Value = request
+                .send()
+                .with_context(|| format!("请求 {url} 失败"))?
+                .error_for_status()
+                .with_context(|| format!("{url} 返回非 2xx"))?
+                .json()
+                .context("解析网关 /v1/models 失败")?;
+            let mut ids = Vec::new();
+            for item in body
+                .get("data")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let Some(id) = item
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                else {
+                    continue;
+                };
+                if !ids.iter().any(|existing| existing == id) {
+                    ids.push(id.to_owned());
+                }
+            }
+            Ok(ids)
+        })
+        .join()
+        .map_err(|_| anyhow!("网关模型列表线程 panic"))?
     }
 
     fn wait_ready(&self, timeout_secs: u64) -> Result<()> {
