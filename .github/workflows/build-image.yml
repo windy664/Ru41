@@ -38,6 +38,7 @@ permissions:
 
 jobs:
   image:
+    name: ghcr
     runs-on: ubuntu-latest
     timeout-minutes: 60
     # 放 job 级而不是 workflow 级：reusable workflow 里这样最稳。
