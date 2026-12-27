@@ -60,6 +60,17 @@ thiserror = "2"
 toml = "0.9"
 futures-util = "0.3"
 
+# 可选底座：goose / oi-kit（纯 Rust agent runtime）。
+# 已加入 default features，即生产默认底座；`--no-default-features` 的精简
+# 构建（SDK / FFI）不会带上它。锁定 rev：alpha 阶段必须可复现。
+oi-kit-agent = { git = "https://github.com/aaif-goose/goose", rev = "250d77def390b48065d22aa8841e1404361b69d8", package = "oi-kit-agent", default-features = false, features = ["rustls-tls"], optional = true }
+oi-kit-providers = { git = "https://github.com/aaif-goose/goose", rev = "250d77def390b48065d22aa8841e1404361b69d8", package = "oi-kit-providers", default-features = false, features = ["rustls-tls"], optional = true }
+oi-kit-provider-types = { git = "https://github.com/aaif-goose/goose", rev = "250d77def390b48065d22aa8841e1404361b69d8", package = "oi-kit-provider-types", default-features = false, optional = true }
+# goose 适配层直接用到的小依赖（仅 feature `goose` 启用时编译）。
+async-trait = { version = "0.1", optional = true }
+rmcp = { version = "3", features = ["server"], optional = true }
+tokio-util = { version = "0.7", optional = true }
+
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "time", "signal", "sync", "fs"] }
 tempfile = "3"
 axum = { version = "0.8", features = ["json", "tokio", "http1", "multipart"], optional = true }
@@ -72,7 +83,7 @@ fastembed = { version = "7.5.0", optional = true }
 [features]
 # SDK 精简构建：`default-features = false` 得到 SQLite + 无 HTTP 的库。
 # 默认全量保留生产二进制行为（HTTP API + PostgreSQL 适配器）。
-default = ["http", "postgres"]
+default = ["http", "postgres", "goose"]
 # HTTP API（`ru41 serve` / axum 路由）。
 http = ["dep:axum"]
 # PostgreSQL 存储适配器。
@@ -83,6 +94,9 @@ local-embed = ["dep:fastembed"]
 # 兼容旧构建参数（`cargo build --bin ru41-gateway --features gateway`）；
 # polymas 现在是常驻库依赖，本开关不再控制依赖是否编译。
 gateway = []
+# goose / oi-kit 底座；已加入 default，即生产默认底座。
+# 供应方沿用 [agent.pi] 的端点配置；pi / codex 仍可通过 --backend 显式选择。
+goose = ["dep:oi-kit-agent", "dep:oi-kit-providers", "dep:oi-kit-provider-types", "dep:async-trait", "dep:rmcp", "dep:tokio-util"]
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -252,6 +252,10 @@ pub fn registry_with_gateway(
             })?;
         }
     }
+    // goose 为默认底座：供应方沿用 [agent.pi] 的端点配置。
+    // 未配置模型时 run() 会明确报错，不会静默产出假结果。
+    #[cfg(feature = "goose")]
+    backends.register(crate::adapters::agent::goose::GooseAgent::from_pi(pi))?;
     Ok(backends)
 }
 
@@ -279,6 +283,8 @@ mod tests {
     #[test]
     fn chat_uses_session_variant_only_when_session_is_enabled() {
         let mut agents = AgentSection::default();
+        assert_eq!(chat_backend(&agents, None), "goose");
+        agents.default_backend = Some("pi".into());
         assert_eq!(chat_backend(&agents, None), "pi");
         agents.pi.session = Some(true);
         assert_eq!(chat_backend(&agents, None), "pi-session");
@@ -287,6 +293,15 @@ mod tests {
             chat_backend(&agents, Some("pi-session".into())),
             "pi-session"
         );
+    }
+
+    #[cfg(feature = "goose")]
+    #[test]
+    fn goose_is_registered_and_is_the_default_backend() {
+        let agents = AgentSection::default();
+        assert_eq!(agents.default_backend(), "goose");
+        let registry = super::registry(&agents, AgentOverrides::default()).unwrap();
+        assert!(registry.get("goose").is_ok());
     }
 
     fn pi_agents() -> AgentSection {

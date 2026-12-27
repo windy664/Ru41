@@ -1,0 +1,186 @@
+name: goose-mobile
+
+# 用真实 CI 回答两件事：
+#   1. goose / oi-kit 能不能编到桌面 / Android / iOS；
+#   2. 编出来的 agent 循环能不能在「手机运行时」里真的跑一轮：
+#      固定模型回复（脚本 provider）→ 模型请求工具 → 宿主执行工具 → 结果回填 → 收尾。
+#
+# 不联网、不需要 API key。依赖图隔离在 crates/ru41-goose-probe（独立 Cargo 包），
+# 不碰根 Cargo.lock、插件 ABI stamp、pi/codex 底座。
+
+on:
+  push:
+    branches: [exp/goose-mobile]
+    paths:
+      - 'crates/ru41-goose-probe/**'
+      - 'crates/ru41-plugin-api/**'
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/goose-mobile.yml'
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: "1.99"
+  GOOSE_REV: "250d77def390b48065d22aa8841e1404361b69d8"
+  PROBE: crates/ru41-goose-probe
+
+jobs:
+  backend:
+    name: backend / ru41 + goose feature
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
+          rustup default "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ru41-goose-${{ env.GOOSE_REV }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+      - name: check
+        run: cargo check --locked --features goose
+      - name: test goose backend
+        run: cargo test --locked --lib goose::tests
+      - name: clippy
+        run: cargo clippy --locked --features goose --all-targets -- -D warnings
+
+  desktop:
+    name: probe / linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install rust
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/ru41-goose-probe/target
+          key: goose-${{ runner.os }}-${{ env.GOOSE_REV }}-${{ hashFiles('crates/ru41-goose-probe/Cargo.toml') }}
+      - name: resolve
+        run: |
+          cargo tree --manifest-path "$PROBE/Cargo.toml" --prefix none \
+            | sed 's/ (.*//' | sort -u > /tmp/deps.txt
+          echo "unique crates: $(wc -l < /tmp/deps.txt)"
+          grep -E '^(rustls|reqwest|tokio|rmcp) v' /tmp/deps.txt | sort -u
+      - name: run fake-model + tool turn
+        run: cargo run --release --manifest-path "$PROBE/Cargo.toml" --bin goose-turn
+
+  android-arm64:
+    name: probe / android-arm64 compile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install rust
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION" && rustup target add aarch64-linux-android
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r27c
+          add-to-path: true
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/ru41-goose-probe/target
+          key: goose-android-arm64-${{ env.GOOSE_REV }}-${{ hashFiles('crates/ru41-goose-probe/Cargo.toml') }}
+      - name: build staticlib
+        env:
+          CC_aarch64_linux_android: ${{ steps.ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang
+          AR_aarch64_linux_android: ${{ steps.ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER: ${{ steps.ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang
+        run: cargo rustc --release --lib --crate-type staticlib --manifest-path "$PROBE/Cargo.toml" --target aarch64-linux-android
+      - name: artifact size
+        run: ls -lh crates/ru41-goose-probe/target/aarch64-linux-android/release/libru41_goose_probe.a
+
+  android-run:
+    name: probe / android-x86_64 emulator
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install rust
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION" && rustup target add x86_64-linux-android
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r27c
+          add-to-path: true
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/ru41-goose-probe/target
+          key: goose-android-x86_64-${{ env.GOOSE_REV }}-${{ hashFiles('crates/ru41-goose-probe/Cargo.toml') }}
+      - name: build binary
+        env:
+          CC_x86_64_linux_android: ${{ steps.ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang
+          AR_x86_64_linux_android: ${{ steps.ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar
+          CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER: ${{ steps.ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang
+        run: cargo build --release --manifest-path "$PROBE/Cargo.toml" --bin goose-turn --target x86_64-linux-android
+      - name: enable kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: run on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: |
+            adb push crates/ru41-goose-probe/target/x86_64-linux-android/release/goose-turn /data/local/tmp/goose-turn
+            adb shell chmod 755 /data/local/tmp/goose-turn
+            adb shell /data/local/tmp/goose-turn
+
+  ios:
+    name: probe / ios-arm64 + simulator run
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/ru41-goose-probe/target
+          key: goose-ios-${{ env.GOOSE_REV }}-${{ hashFiles('crates/ru41-goose-probe/Cargo.toml') }}
+      - name: build staticlib (device)
+        run: cargo rustc --release --lib --crate-type staticlib --manifest-path "$PROBE/Cargo.toml" --target aarch64-apple-ios
+      - name: artifact size
+        run: ls -lh crates/ru41-goose-probe/target/aarch64-apple-ios/release/libru41_goose_probe.a
+      - name: build binary (simulator)
+        run: cargo build --release --manifest-path "$PROBE/Cargo.toml" --bin goose-turn --target aarch64-apple-ios-sim
+      - name: run on iOS simulator
+        run: |
+          BIN="$PWD/crates/ru41-goose-probe/target/aarch64-apple-ios-sim/release/goose-turn"
+          codesign --force --sign - "$BIN"
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          iphones = [d["udid"] for runtime in devices.values() for d in runtime if d["name"].startswith("iPhone")]
+          print(iphones[0])
+          ')
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl spawn "$UDID" "$BIN"

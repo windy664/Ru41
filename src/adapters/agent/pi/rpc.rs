@@ -126,14 +126,19 @@ impl PiAgent {
         let primary = self.provider.as_deref().unwrap_or("");
         let mut names: Vec<String> = Vec::new();
         for candidate in candidates {
-            let (provider, _) = candidate.parts();
-            if provider.is_empty() || provider == "ru41" {
-                continue;
-            }
-            if provider == primary {
+            let (candidate_provider, _) = candidate.parts();
+            let provider = if candidate_provider.is_empty() {
+                primary.to_owned()
+            } else {
+                candidate_provider
+            };
+            if provider.is_empty() || provider == "ru41" || provider == primary {
                 add(&self.api_key_env, &mut names);
             } else if let Some(spec) = self.providers.get(&provider) {
                 add(&spec.api_key_env, &mut names);
+            } else if self.provider.is_none() {
+                // 没有显式主供应方时，顶层 api_key_env 就是唯一密钥来源。
+                add(&self.api_key_env, &mut names);
             }
         }
         names
