@@ -53,6 +53,13 @@ env:
   # 升级时：这里 + Dockerfile（rust:1.98-trixie）+ deploy/*.sh 三处一起动。
   RUST_VERSION: "1.99"
 
+# 所有 `run:` 一律走 bash。Windows runner 的默认 shell 是 pwsh，
+# 同一句 `$RUST_VERSION` 在 pwsh 里会被当成空变量（2026-12-27 实测踩到：
+# `rustup toolchain install ""` → invalid toolchain name）。
+defaults:
+  run:
+    shell: bash
+
 jobs:
   check:
     name: check
