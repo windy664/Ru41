@@ -148,6 +148,7 @@ insert-or-ignore，用它写账本会让时间永远停在第一次（既有踩�
    30 个容器照跑。引擎与旧容器共用同一个 `state.db` 也不冲突（账本是新增 kind）。
 2. **灰度合并**：在 compose 里把若干 `schedule run <job>` 容器换成一个
    `ru41 engine run --jobs a,b,c` 容器；一个容器内多 job。逐步把容器数压下来。
+   现成模板：`deploy/compose.engine.example.yaml`（独立文件，不改生产 compose）。
 3. **换守护**：最后几个容器换成宿主进程 + 监督层；
    `deploy/compose.yaml` 退役。
 
