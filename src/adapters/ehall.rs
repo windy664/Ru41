@@ -366,3 +366,203 @@ fn read_session(path: &std::path::Path) -> Option<Session> {
     let raw = std::fs::read_to_string(path).ok()?;
     serde_json::from_str(&raw).ok()
 }
+
+#[derive(Debug, Clone)]
+pub struct BpmAttachment {
+    pub orunid: String,
+    pub display: String,
+}
+
+fn encode_uri_component(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.as_bytes() {
+        if byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            )
+        {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn parse_bpm_attachment_list(body: &str) -> Vec<BpmAttachment> {
+    let mut out = Vec::new();
+    let mut rest = body;
+    while let Some(pos) = rest.find("name=\"bpmfilenum\"") {
+        let tail = &rest[pos + "name=\"bpmfilenum\"".len()..];
+        let next = tail.find("name=\"bpmfilenum\"").unwrap_or(tail.len());
+        let chunk = &tail[..next];
+        rest = &tail[next..];
+        let Some(value_rel) = chunk.find("value=\"") else {
+            continue;
+        };
+        let value_and_rest = &chunk[value_rel + "value=\"".len()..];
+        let Some(value_end) = value_and_rest.find('"') else {
+            continue;
+        };
+        let orunid = value_and_rest[..value_end].to_owned();
+        if orunid.is_empty() {
+            continue;
+        }
+        let mut display = String::new();
+        let mut cursor = chunk.find('>').map(|pos| &chunk[pos + 1..]).unwrap_or("");
+        while let Some(a_start) = cursor.find("<a") {
+            let after_a = &cursor[a_start + 2..];
+            let Some(gt) = after_a.find('>') else {
+                break;
+            };
+            let content = &after_a[gt + 1..];
+            let Some(close) = content.find("</a>") else {
+                break;
+            };
+            let text = content[..close].trim();
+            if !text.is_empty() && !text.contains('<') {
+                display = text.to_owned();
+                break;
+            }
+            cursor = &content[close + 4..];
+        }
+        out.push(BpmAttachment { orunid, display });
+    }
+    out
+}
+
+impl EhallClient {
+    async fn post_bpm_form(
+        &self,
+        path_and_query: &str,
+        fields: &[(String, String)],
+    ) -> Result<String> {
+        self.ensure_bpm().await?;
+        let url = format!(
+            "{}/bpm/{}",
+            self.base,
+            path_and_query.trim_start_matches('/')
+        );
+        let (final_url, body) = self.cas.post_form(&url, fields).await?;
+        if !Self::looks_like_login(&final_url, &body) {
+            return Ok(body);
+        }
+        self.refresh_bpm_session().await?;
+        let (final_url, body) = self.cas.post_form(&url, fields).await?;
+        anyhow::ensure!(
+            !Self::looks_like_login(&final_url, &body),
+            "ehall 会话已失效（落点 {}）",
+            truncate(&final_url, 100)
+        );
+        Ok(body)
+    }
+
+    pub async fn bpm_list_attachments(
+        &self,
+        doc_unid: &str,
+        process_id: &str,
+        fd_name: &str,
+    ) -> Result<Vec<BpmAttachment>> {
+        let nonce = format!(
+            "{:.6}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or_default()
+        );
+        let body = self
+            .post_bpm_form(
+                &format!("rule?wf_num=R_S004_B001&dc={nonce}"),
+                &[
+                    ("Processid".to_owned(), process_id.to_owned()),
+                    ("DocUnid".to_owned(), doc_unid.to_owned()),
+                    ("FdName".to_owned(), fd_name.to_owned()),
+                    ("ReadOnly".to_owned(), "false".to_owned()),
+                ],
+            )
+            .await?;
+        Ok(parse_bpm_attachment_list(&body))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn bpm_upload_attachment(
+        &self,
+        doc_unid: &str,
+        process_id: &str,
+        node_name: &str,
+        fd_name: &str,
+        filename: &str,
+        content_type: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<()> {
+        self.ensure_bpm().await?;
+        let url = format!("{}/bpm/rule?wf_num=R_S004_B002", self.base);
+        let fields = vec![
+            ("DocUnid".to_owned(), doc_unid.to_owned()),
+            ("Processid".to_owned(), process_id.to_owned()),
+            ("NodeName".to_owned(), encode_uri_component(node_name)),
+            ("FdName".to_owned(), fd_name.to_owned()),
+        ];
+        let (final_url, body) = self
+            .cas
+            .post_multipart(&url, &fields, "file", filename, content_type, bytes)
+            .await?;
+        if !Self::looks_like_login(&final_url, &body) {
+            return Ok(());
+        }
+        self.refresh_bpm_session().await?;
+        let (final_url, body) = self
+            .cas
+            .post_multipart(&url, &fields, "file", filename, content_type, bytes)
+            .await?;
+        anyhow::ensure!(
+            !Self::looks_like_login(&final_url, &body),
+            "ehall 会话已失效（落点 {}）",
+            truncate(&final_url, 100)
+        );
+        Ok(())
+    }
+
+    pub async fn bpm_delete_attachment(&self, orunid: &str) -> Result<()> {
+        let body = self
+            .post_bpm_form(
+                "rule?wf_num=R_S004_B003",
+                &[("wf_docunid".to_owned(), orunid.to_owned())],
+            )
+            .await?;
+        if body.contains("Deleted") || body.trim().is_empty() {
+            return Ok(());
+        }
+        eprintln!(
+            "[affairs] delete attachment {orunid}: {}",
+            truncate(body.trim(), 120)
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_attachment_list_ids_and_display_names() {
+        let html = r#"<input type="checkbox" name="bpmfilenum" value="aaa111">1.<img src='filelist.gif' > <a href='#' title='x' onclick="OpenAttachment('aaa111');return false;">材料.pdf(12k)</a><br><input type="checkbox" name="bpmfilenum" value="bbb222">2.<img src='filelist.gif'> <a href='#'>附件二.png(3k)</a>"#;
+        let list = parse_bpm_attachment_list(html);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].orunid, "aaa111");
+        assert!(list[0].display.contains("材料.pdf"));
+        assert_eq!(list[1].orunid, "bbb222");
+        assert!(list[1].display.contains("附件二.png"));
+        assert!(parse_bpm_attachment_list("").is_empty());
+    }
+
+    #[test]
+    fn encodes_node_name_like_encode_uri_component() {
+        assert_eq!(
+            encode_uri_component("老师 代申请"),
+            "%E8%80%81%E5%B8%88%20%E4%BB%A3%E7%94%B3%E8%AF%B7"
+        );
+    }
+}

@@ -8,6 +8,21 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
+/// BPM 附件上传页（R_S004_B002）允许的扩展名（小写去重）。
+pub const ATTACHMENT_EXTENSIONS: &[&str] = &[
+    "ceb", "cebx", "doc", "docx", "gif", "jpeg", "jpg", "mp3", "mp4", "pdf", "png", "ppt", "pptx",
+    "rar", "rtf", "tif", "tiff", "txt", "wps", "xls", "xlsx", "zip", "xml",
+];
+/// 单文件上限（与前端契约一致：10MB）。
+pub const MAX_ATTACHMENT_SIZE: u64 = 10 * 1024 * 1024;
+
+pub fn accepted_attachment_extensions() -> Vec<String> {
+    ATTACHMENT_EXTENSIONS
+        .iter()
+        .map(|ext| (*ext).to_owned())
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct BpmSchemaOption {
     pub value: String,
@@ -29,6 +44,12 @@ pub struct BpmSchemaField {
     pub options: Vec<BpmSchemaOption>,
     #[serde(rename = "maxLength", skip_serializing_if = "Option::is_none")]
     pub max_length: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accept: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub multiple: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -52,6 +73,7 @@ impl BpmFormSchema {
             "date",
             "datetime",
             "datetime-local",
+            "upload",
         ];
         self.fields
             .iter()
@@ -62,6 +84,10 @@ impl BpmFormSchema {
 #[derive(Debug, Clone)]
 pub struct BpmForm {
     pub schema: BpmFormSchema,
+    pub doc_unid: String,
+    pub process_id: String,
+    pub current_node_id: String,
+    pub current_node_name: String,
     controls: Vec<Control>,
     next_nodes: Vec<NextNode>,
     has_next_select: bool,
@@ -449,6 +475,21 @@ impl BpmForm {
                         || doc.attr(id, "name") == Some("linkeyform"))
             })
             .ok_or_else(|| anyhow::anyhow!("缺少 linkeyform 表单"))?;
+        let input_value = |name: &str| -> String {
+            doc.all_nodes()
+                .into_iter()
+                .find(|&id| {
+                    doc.nodes[id].tag == "input"
+                        && (doc.attr(id, "name") == Some(name) || doc.attr(id, "id") == Some(name))
+                })
+                .and_then(|id| doc.attr(id, "value"))
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let doc_unid = input_value("WF_DocUnid");
+        let process_id = input_value("WF_Processid");
+        let current_node_id = input_value("WF_CurrentNodeid");
+        let current_node_name = input_value("WF_CurrentNodeName");
 
         let title = doc
             .all_nodes()
@@ -485,11 +526,19 @@ impl BpmForm {
                         .is_some_and(|n| n.starts_with("fileframe_"))
                 {
                     attachment_index += 1;
-                    let name = doc
+                    let mut name = doc
                         .attr(id, "name")
                         .unwrap_or_default()
                         .trim_start_matches("fileframe_")
                         .to_owned();
+                    if name.is_empty() {
+                        name = query_param(src, "FdName").unwrap_or_default();
+                    }
+                    let fd_name = if name.is_empty() {
+                        format!("file{attachment_index}")
+                    } else {
+                        name
+                    };
                     let prev_label =
                         label_before_control(&doc, id).filter(|label| !label.is_empty());
                     let title = doc
@@ -504,23 +553,20 @@ impl BpmForm {
                     } else {
                         title.or(prev_label).unwrap_or_else(|| "附件".to_owned())
                     };
-                    let key = unique_key(
-                        &mut used_keys,
-                        if name.is_empty() {
-                            format!("__attachment_{attachment_index}")
-                        } else {
-                            format!("__file_{name}")
-                        },
-                    );
+                    let key = unique_key(&mut used_keys, format!("__file_{fd_name}"));
+                    let required = attachment_required(html, &current_node_id, &fd_name);
                     schema_fields.push(BpmSchemaField {
                         key,
                         label,
                         kind: "upload".to_owned(),
-                        required: false,
+                        required,
                         placeholder: None,
-                        help: Some("附件上传暂不支持原生填写，请在网页版办理".to_owned()),
+                        help: None,
                         options: Vec::new(),
                         max_length: None,
+                        accept: accepted_attachment_extensions(),
+                        max_size: Some(MAX_ATTACHMENT_SIZE),
+                        multiple: Some(true),
                     });
                 }
                 continue;
@@ -647,6 +693,9 @@ impl BpmForm {
                                 help: None,
                                 options: Vec::new(),
                                 max_length: None,
+                                accept: Vec::new(),
+                                max_size: None,
+                                multiple: None,
                             });
                         }
                     }
@@ -685,6 +734,9 @@ impl BpmForm {
                                 },
                                 options: Vec::new(),
                                 max_length: None,
+                                accept: Vec::new(),
+                                max_size: None,
+                                multiple: None,
                             });
                         }
                     }
@@ -773,6 +825,9 @@ impl BpmForm {
                             help,
                             options,
                             max_length: None,
+                            accept: Vec::new(),
+                            max_size: None,
+                            multiple: None,
                         });
                     }
                 }
@@ -878,6 +933,9 @@ impl BpmForm {
                 help: Some("动态表格暂不支持原生填写，请在网页版办理".to_owned()),
                 options: Vec::new(),
                 max_length: None,
+                accept: Vec::new(),
+                max_size: None,
+                multiple: None,
             });
         }
 
@@ -892,6 +950,9 @@ impl BpmForm {
                 help: Some("该事项无需填写字段，勾选后提交".to_owned()),
                 options: Vec::new(),
                 max_length: None,
+                accept: Vec::new(),
+                max_size: None,
+                multiple: None,
             });
         }
 
@@ -905,6 +966,10 @@ impl BpmForm {
         };
         Ok(Self {
             schema,
+            doc_unid,
+            process_id,
+            current_node_id,
+            current_node_name,
             controls,
             next_nodes,
             has_next_select,
@@ -1069,6 +1134,56 @@ impl BpmForm {
             .find(|node| !node.users.is_empty())
             .or_else(|| self.next_nodes.first())
     }
+}
+
+fn query_param(url: &str, key: &str) -> Option<String> {
+    let query = url.split_once('?').map(|(_, query)| query)?;
+    url::form_urlencoded::parse(query.as_bytes())
+        .into_owned()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v)
+}
+
+fn attachment_required(html: &str, current_node_id: &str, fd_name: &str) -> bool {
+    let Some(start) = html.find("function formonsubmit()") else {
+        return false;
+    };
+    let body = &html[start..];
+    let end = body
+        .find("function SaveDocumentCallBack")
+        .unwrap_or(body.len());
+    let body = &body[..end];
+    let needle = format!("#{fd_name}");
+    let mut search_from = 0usize;
+    while let Some(rel) = body[search_from..].find(&needle) {
+        let pos = search_from + rel;
+        search_from = pos + needle.len();
+        let before_start = pos.saturating_sub(260);
+        let before = &body[before_start..pos];
+        if let Some(wf_rel) = before.rfind("WF_CurrentNodeid") {
+            let tail = &before[wf_rel..];
+            if let Some(eq_rel) = tail.find("==") {
+                let after_eq = tail[eq_rel + 2..]
+                    .trim_start()
+                    .trim_start_matches('=')
+                    .trim_start();
+                let quote = after_eq.chars().next();
+                if let Some(q) = quote
+                    && (q == '"' || q == '\'')
+                    && let Some(close) = after_eq[1..].find(q)
+                {
+                    let node = &after_eq[1..1 + close];
+                    if node == current_node_id {
+                        return true;
+                    }
+                    continue;
+                }
+            }
+            continue;
+        }
+        return true;
+    }
+    false
 }
 
 fn parse_next_nodes(
@@ -1398,8 +1513,14 @@ mod tests {
             vec![("是", "是"), ("否", "否")]
         );
         assert_eq!(by_key("RQ").kind, "date");
-        assert_eq!(by_key("__file_file1").kind, "upload");
-        assert!(form.schema.has_unsupported());
+        let upload = by_key("__file_file1");
+        assert_eq!(upload.kind, "upload");
+        assert!(!upload.required);
+        assert!(upload.accept.iter().any(|ext| ext == "pdf"));
+        assert_eq!(upload.max_size, Some(MAX_ATTACHMENT_SIZE));
+        assert_eq!(upload.multiple, Some(true));
+        // upload 现在由 /attachments 支持，不再算 unsupported
+        assert!(!form.schema.has_unsupported());
     }
 
     #[test]
@@ -1446,6 +1567,51 @@ mod tests {
         let pairs = form.submit_pairs(values.as_object().unwrap());
         assert!(pairs.contains(&("WF_NextNodeid".into(), "T10004".into())));
         assert!(pairs.contains(&("WF_NextUserList".into(), "2024#036$T10004".into())));
+    }
+
+    #[test]
+    fn attachment_required_follows_current_node_condition() {
+        let html = SAMPLE.replace(
+            "</form>",
+            r##"<script>
+function formonsubmit(){
+  var WF_CurrentNodeid = $("#WF_CurrentNodeid").val();
+  if(WF_CurrentNodeid == "T10002"){
+    if($("#file1").html().search("1.")==-1){ return false; }
+  }
+}
+function SaveDocumentCallBack(){}
+</script></form>"##,
+        );
+        let form = BpmForm::parse(&html).unwrap();
+        let upload = form
+            .schema
+            .fields
+            .iter()
+            .find(|f| f.key == "__file_file1")
+            .unwrap();
+        assert!(upload.required);
+
+        let other_node = SAMPLE.replace(
+            "</form>",
+            r##"<script>
+function formonsubmit(){
+  var WF_CurrentNodeid = $("#WF_CurrentNodeid").val();
+  if(WF_CurrentNodeid == "T10003"){
+    if($("#file1").html().search("1.")==-1){ return false; }
+  }
+}
+function SaveDocumentCallBack(){}
+</script></form>"##,
+        );
+        let form = BpmForm::parse(&other_node).unwrap();
+        let upload = form
+            .schema
+            .fields
+            .iter()
+            .find(|f| f.key == "__file_file1")
+            .unwrap();
+        assert!(!upload.required);
     }
 
     #[test]

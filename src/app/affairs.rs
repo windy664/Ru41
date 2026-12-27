@@ -5,7 +5,10 @@
 
 use crate::{
     adapters::{
-        bpm_form::{BpmForm, BpmFormSchema, BpmSchemaField, BpmSchemaOption},
+        bpm_form::{
+            ATTACHMENT_EXTENSIONS, BpmForm, BpmFormSchema, BpmSchemaField, BpmSchemaOption,
+            MAX_ATTACHMENT_SIZE, accepted_attachment_extensions,
+        },
         ehall::{EhallClient, EhallConfig},
     },
     bootstrap::config::Config,
@@ -68,9 +71,53 @@ struct Cache {
 }
 
 enum PendingForm {
-    Bpm { form: BpmForm, at: i64 },
+    Bpm { form: Box<BpmForm>, at: i64 },
     Xglckz { at: i64 },
     Unsupported { at: i64 },
+}
+
+#[derive(Clone, Debug)]
+struct PendingAttachment {
+    card_id: String,
+    field_key: String,
+    doc_unid: String,
+    bpm_orunid: String,
+    created_at: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AffairsUploadResult {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+impl AffairsUploadResult {
+    fn ok(attachment_id: String, name: String, size: usize) -> Self {
+        Self {
+            ok: true,
+            attachment_id: Some(attachment_id),
+            name: Some(name),
+            size: Some(size),
+            message: None,
+        }
+    }
+
+    fn fail(message: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            attachment_id: None,
+            name: None,
+            size: None,
+            message: Some(message.into()),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -115,6 +162,7 @@ pub struct AffairsService {
     client: EhallClient,
     cache: Mutex<Option<Cache>>,
     pending: Mutex<HashMap<String, PendingForm>>,
+    attachments: Mutex<HashMap<String, PendingAttachment>>,
 }
 
 impl AffairsService {
@@ -123,6 +171,7 @@ impl AffairsService {
             client: EhallClient::new(EhallConfig::from_config(config)?),
             cache: Mutex::new(None),
             pending: Mutex::new(HashMap::new()),
+            attachments: Mutex::new(HashMap::new()),
         })
     }
 
@@ -193,11 +242,12 @@ impl AffairsService {
         }
         let url = card.url.clone().unwrap_or_default();
         let now = crate::util::now();
-        self.prune_pending(now);
+        self.prune_expired(now).await;
         if url.contains("/xglckz/") || url.contains("processRun?processId=") {
             let schema = xglckz_schema(&self.client, &url)
                 .await
                 .map_err(FormError::Upstream)?;
+            self.cleanup_card_attachments(id).await;
             self.pending
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -214,6 +264,7 @@ impl AffairsService {
                             &card.name,
                             "该事项在 ehall 平台侧表单打开异常，请在网页版办理",
                         );
+                        self.cleanup_card_attachments(id).await;
                         self.pending
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -225,10 +276,17 @@ impl AffairsService {
             };
             let form = BpmForm::parse(&html).map_err(FormError::Upstream)?;
             let schema = form.schema.clone();
+            self.cleanup_card_attachments(id).await;
             self.pending
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(id.to_owned(), PendingForm::Bpm { form, at: now });
+                .insert(
+                    id.to_owned(),
+                    PendingForm::Bpm {
+                        form: Box::new(form),
+                        at: now,
+                    },
+                );
             return Ok(schema);
         }
         Err(FormError::Upstream(anyhow::anyhow!(
@@ -242,7 +300,7 @@ impl AffairsService {
         values: &serde_json::Map<String, Value>,
     ) -> AffairsSubmitResult {
         let now = crate::util::now();
-        self.prune_pending(now);
+        self.prune_expired(now).await;
         let pending = {
             let guard = self
                 .pending
@@ -250,7 +308,7 @@ impl AffairsService {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             guard.get(id).map(|item| match item {
                 PendingForm::Bpm { form, at } => PendingForm::Bpm {
-                    form: form.clone(),
+                    form: Box::new(form.as_ref().clone()),
                     at: *at,
                 },
                 PendingForm::Xglckz { at } => PendingForm::Xglckz { at: *at },
@@ -274,13 +332,66 @@ impl AffairsService {
                 if form.schema.has_unsupported() {
                     return AffairsSubmitResult::fail("该表单含暂不支持的控件，请在网页版办理");
                 }
+                let mut field_errors: BTreeMap<String, String> = BTreeMap::new();
+                for field in form
+                    .schema
+                    .fields
+                    .iter()
+                    .filter(|field| field.kind == "upload")
+                {
+                    let ids = attachment_ids_from_values(values.get(&field.key));
+                    if ids.is_empty() {
+                        if field.required {
+                            field_errors.insert(field.key.clone(), "请上传附件".to_owned());
+                        }
+                        continue;
+                    }
+                    let guard = self
+                        .attachments
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    for attachment_id in &ids {
+                        let valid = guard.get(attachment_id).is_some_and(|attachment| {
+                            attachment.card_id == id
+                                && attachment.field_key == field.key
+                                && attachment.doc_unid == form.doc_unid
+                                && now - attachment.created_at < FORM_TTL_SECS
+                        });
+                        if !valid {
+                            field_errors
+                                .insert(field.key.clone(), "附件已过期，请重新上传".to_owned());
+                            break;
+                        }
+                    }
+                }
+                if !field_errors.is_empty() {
+                    return AffairsSubmitResult {
+                        ok: false,
+                        instance_id: None,
+                        message: Some("请检查表单填写".to_owned()),
+                        errors: Some(field_errors),
+                    };
+                }
                 let pairs = form.submit_pairs(values);
                 let doc_unid = pairs
                     .iter()
                     .find(|(key, _)| key == "WF_DocUnid")
                     .map(|(_, value)| value.clone());
                 match self.client.bpm_submit(&pairs).await {
-                    Ok(body) => parse_bpm_submit_response(&body, doc_unid),
+                    Ok(body) => {
+                        let result = parse_bpm_submit_response(&body, doc_unid);
+                        if result.ok {
+                            self.pending
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .remove(id);
+                            self.attachments
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .retain(|_, attachment| attachment.card_id != id);
+                        }
+                        result
+                    }
                     Err(error) => {
                         eprintln!("[affairs] BPM submit failed: {error:#}");
                         AffairsSubmitResult::fail(format!(
@@ -293,16 +404,202 @@ impl AffairsService {
         }
     }
 
-    fn prune_pending(&self, now: i64) {
-        let mut guard = self
-            .pending
+    async fn prune_expired(&self, now: i64) {
+        let expired = {
+            let mut pending = self
+                .pending
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            pending.retain(|_, item| match item {
+                PendingForm::Bpm { at, .. }
+                | PendingForm::Xglckz { at }
+                | PendingForm::Unsupported { at } => now - *at < FORM_TTL_SECS,
+            });
+            let active_docs: HashSet<(String, String)> = pending
+                .iter()
+                .filter_map(|(card_id, item)| match item {
+                    PendingForm::Bpm { form, .. } => Some((card_id.clone(), form.doc_unid.clone())),
+                    _ => None,
+                })
+                .collect();
+            let mut attachments = self
+                .attachments
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let expired_keys: Vec<String> = attachments
+                .iter()
+                .filter(|(_, attachment)| {
+                    now - attachment.created_at >= FORM_TTL_SECS
+                        || !active_docs
+                            .contains(&(attachment.card_id.clone(), attachment.doc_unid.clone()))
+                })
+                .map(|(key, _)| key.clone())
+                .collect();
+            expired_keys
+                .into_iter()
+                .filter_map(|key| attachments.remove(&key))
+                .collect::<Vec<_>>()
+        };
+        for attachment in expired {
+            if let Err(error) = self
+                .client
+                .bpm_delete_attachment(&attachment.bpm_orunid)
+                .await
+            {
+                eprintln!(
+                    "[affairs] cleanup attachment {} failed: {error:#}",
+                    attachment.bpm_orunid
+                );
+            }
+        }
+    }
+
+    async fn cleanup_card_attachments(&self, card_id: &str) {
+        let removed: Vec<PendingAttachment> = {
+            let mut guard = self
+                .attachments
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let keys: Vec<String> = guard
+                .iter()
+                .filter(|(_, attachment)| attachment.card_id == card_id)
+                .map(|(key, _)| key.clone())
+                .collect();
+            keys.into_iter()
+                .filter_map(|key| guard.remove(&key))
+                .collect()
+        };
+        for attachment in removed {
+            if let Err(error) = self
+                .client
+                .bpm_delete_attachment(&attachment.bpm_orunid)
+                .await
+            {
+                eprintln!(
+                    "[affairs] cleanup attachment {} failed: {error:#}",
+                    attachment.bpm_orunid
+                );
+            }
+        }
+    }
+
+    pub async fn upload_attachment(
+        &self,
+        card_id: &str,
+        field_key: &str,
+        filename: &str,
+        content_type: Option<&str>,
+        data: Vec<u8>,
+    ) -> AffairsUploadResult {
+        if data.len() as u64 > MAX_ATTACHMENT_SIZE {
+            return AffairsUploadResult::fail("文件超过 10MB");
+        }
+        if data.is_empty() {
+            return AffairsUploadResult::fail("文件内容为空");
+        }
+        let filename = sanitize_filename(filename);
+        if filename.is_empty() {
+            return AffairsUploadResult::fail("缺少文件名");
+        }
+        if !attachment_extension_allowed(&filename) {
+            return AffairsUploadResult::fail("不支持的文件类型");
+        }
+        let now = crate::util::now();
+        self.prune_expired(now).await;
+        let form = {
+            let guard = self
+                .pending
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match guard.get(card_id) {
+                Some(PendingForm::Bpm { form, at }) if now - *at < FORM_TTL_SECS => form.clone(),
+                Some(PendingForm::Bpm { .. }) => {
+                    return AffairsUploadResult::fail("表单已过期，请重新打开再上传");
+                }
+                Some(PendingForm::Xglckz { .. }) | Some(PendingForm::Unsupported { .. }) => {
+                    return AffairsUploadResult::fail("该表单附件暂不支持上传");
+                }
+                None => return AffairsUploadResult::fail("表单已过期，请重新打开再上传"),
+            }
+        };
+        let field = form
+            .schema
+            .fields
+            .iter()
+            .find(|field| field.key == field_key && field.kind == "upload");
+        if field.is_none() {
+            return AffairsUploadResult::fail("未知的附件字段");
+        }
+        let Some(fd_name) = field_key.strip_prefix("__file_") else {
+            return AffairsUploadResult::fail("未知的附件字段");
+        };
+        let before = match self
+            .client
+            .bpm_list_attachments(&form.doc_unid, &form.process_id, fd_name)
+            .await
+        {
+            Ok(list) => list,
+            Err(error) => {
+                eprintln!("[affairs] list attachments before upload failed: {error:#}");
+                return AffairsUploadResult::fail(format!(
+                    "上传失败：{}",
+                    crate::adapters::cas_login::truncate(&error.to_string(), 120)
+                ));
+            }
+        };
+        let before_ids: HashSet<String> = before.into_iter().map(|item| item.orunid).collect();
+        if let Err(error) = self
+            .client
+            .bpm_upload_attachment(
+                &form.doc_unid,
+                &form.process_id,
+                &form.current_node_name,
+                fd_name,
+                &filename,
+                content_type,
+                &data,
+            )
+            .await
+        {
+            eprintln!("[affairs] upload attachment failed: {error:#}");
+            return AffairsUploadResult::fail(format!(
+                "上传失败：{}",
+                crate::adapters::cas_login::truncate(&error.to_string(), 120)
+            ));
+        }
+        let after = match self
+            .client
+            .bpm_list_attachments(&form.doc_unid, &form.process_id, fd_name)
+            .await
+        {
+            Ok(list) => list,
+            Err(error) => {
+                eprintln!("[affairs] list attachments after upload failed: {error:#}");
+                return AffairsUploadResult::fail("上传失败：未确认附件记录");
+            }
+        };
+        let new_item = after
+            .iter()
+            .find(|item| {
+                !before_ids.contains(&item.orunid) && item.display.contains(filename.as_str())
+            })
+            .or_else(|| after.iter().find(|item| !before_ids.contains(&item.orunid)));
+        let Some(new_item) = new_item else {
+            return AffairsUploadResult::fail("上传失败：未找到附件记录");
+        };
+        let attachment_id = format!("att_{}", &random_uuid().replace('-', "")[..24]);
+        let attachment = PendingAttachment {
+            card_id: card_id.to_owned(),
+            field_key: field_key.to_owned(),
+            doc_unid: form.doc_unid.clone(),
+            bpm_orunid: new_item.orunid.clone(),
+            created_at: now,
+        };
+        self.attachments
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.retain(|_, item| match item {
-            PendingForm::Bpm { at, .. }
-            | PendingForm::Xglckz { at }
-            | PendingForm::Unsupported { at } => now - *at < FORM_TTL_SECS,
-        });
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(attachment_id.clone(), attachment);
+        AffairsUploadResult::ok(attachment_id, filename, data.len())
     }
 
     async fn load(&self) -> Result<CacheView> {
@@ -484,6 +781,40 @@ fn parse_cards(value: &Value, tabs: &[AffairsTab]) -> Vec<AffairsCard> {
         .collect()
 }
 
+fn attachment_ids_from_values(value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| match item {
+                Value::String(text) if !text.trim().is_empty() => Some(text.clone()),
+                _ => None,
+            })
+            .collect(),
+        Some(Value::String(text)) if !text.trim().is_empty() => vec![text.clone()],
+        _ => Vec::new(),
+    }
+}
+
+fn sanitize_filename(filename: &str) -> String {
+    let name = filename
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(filename)
+        .trim();
+    name.chars()
+        .filter(|ch| !ch.is_control())
+        .take(160)
+        .collect::<String>()
+}
+
+fn attachment_extension_allowed(filename: &str) -> bool {
+    let Some((_, ext)) = filename.rsplit_once('.') else {
+        return false;
+    };
+    let ext = ext.trim().to_ascii_lowercase();
+    ATTACHMENT_EXTENSIONS.contains(&ext.as_str())
+}
+
 fn parse_bpm_submit_response(body: &str, doc_unid: Option<String>) -> AffairsSubmitResult {
     let trimmed = body.trim();
     if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
@@ -650,6 +981,9 @@ fn unsupported_schema(title: &str, reason: &str) -> BpmFormSchema {
             help: Some(reason.to_owned()),
             options: Vec::new(),
             max_length: None,
+            accept: Vec::new(),
+            max_size: None,
+            multiple: None,
         }],
     }
 }
@@ -884,6 +1218,7 @@ async fn xglckz_schema(client: &EhallClient, card_url: &str) -> Result<BpmFormSc
                     n += 1;
                 }
             };
+            let is_upload = kind == "upload";
             fields.push(BpmSchemaField {
                 key,
                 label: if title.is_empty() {
@@ -897,6 +1232,13 @@ async fn xglckz_schema(client: &EhallClient, card_url: &str) -> Result<BpmFormSc
                 help,
                 options,
                 max_length,
+                accept: if is_upload {
+                    accepted_attachment_extensions()
+                } else {
+                    Vec::new()
+                },
+                max_size: is_upload.then_some(MAX_ATTACHMENT_SIZE),
+                multiple: is_upload.then_some(true),
             });
         }
     }
@@ -910,6 +1252,9 @@ async fn xglckz_schema(client: &EhallClient, card_url: &str) -> Result<BpmFormSc
             help: Some("该事项无需填写字段，勾选后提交".to_owned()),
             options: Vec::new(),
             max_length: None,
+            accept: Vec::new(),
+            max_size: None,
+            multiple: None,
         });
     }
     Ok(BpmFormSchema {
@@ -924,6 +1269,25 @@ async fn xglckz_schema(client: &EhallClient, card_url: &str) -> Result<BpmFormSc
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn validates_attachment_filename_and_ids() {
+        assert!(attachment_extension_allowed("材料.PDF"));
+        assert!(attachment_extension_allowed("a.jpg"));
+        assert!(!attachment_extension_allowed("a.exe"));
+        assert!(!attachment_extension_allowed("noext"));
+        assert_eq!(sanitize_filename("../dir/材料.pdf"), "材料.pdf");
+        assert_eq!(sanitize_filename("C:\\tmp\\a b.txt"), "a b.txt");
+
+        let value = json!(["att_1", "att_2", 3, ""]);
+        assert_eq!(
+            attachment_ids_from_values(Some(&value)),
+            vec!["att_1", "att_2"]
+        );
+        let single = json!("att_9");
+        assert_eq!(attachment_ids_from_values(Some(&single)), vec!["att_9"]);
+        assert!(attachment_ids_from_values(None).is_empty());
+    }
 
     #[test]
     fn parses_bpm_submit_response() {

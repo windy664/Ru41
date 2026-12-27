@@ -165,6 +165,47 @@ impl CasClient {
         Ok((final_url, body))
     }
 
+    /// 用同一个 cookie jar POST `multipart/form-data`（单个文件字段 + 若干文本字段）。
+    pub async fn post_multipart(
+        &self,
+        url: &str,
+        fields: &[(String, String)],
+        file_field: &str,
+        filename: &str,
+        content_type: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<(String, String)> {
+        let mut form = reqwest::multipart::Form::new();
+        for (key, value) in fields {
+            form = form.text(key.clone(), value.clone());
+        }
+        let base_part =
+            || reqwest::multipart::Part::bytes(bytes.to_vec()).file_name(filename.to_owned());
+        let part = content_type
+            .filter(|mime| !mime.trim().is_empty())
+            .and_then(|mime| base_part().mime_str(mime).ok())
+            .unwrap_or_else(base_part);
+        form = form.part(file_field.to_owned(), part);
+        let response = self
+            .http
+            .post(url)
+            .multipart(form)
+            .send()
+            .await
+            .with_context(|| format!("POST {} 失败", truncate(url, 120)))?;
+        let status = response.status();
+        let final_url = response.url().as_str().to_owned();
+        let body = response.text().await.context("读取响应体失败")?;
+        anyhow::ensure!(
+            status.is_success(),
+            "POST {} 返回 {status}（落点 {}）：{}",
+            truncate(url, 120),
+            truncate(&final_url, 120),
+            truncate(body.trim(), 200)
+        );
+        Ok((final_url, body))
+    }
+
     /// 读会话文件（**纯读**，不动 jar）。
     ///
     /// 曾经在这里顺手回灌 cookie，结果 persist_tgt 内部再调一次 load_session

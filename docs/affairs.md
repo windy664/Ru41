@@ -81,3 +81,45 @@ POST /api/v1/affairs/{id}/launch
 
 表单 schema 只包含可见、可编辑字段；`required`/`options` 由平台 HTML 或字段配置
 归一化。表单过期/未先取 schema 时 `submit` 返回 `{"ok":false,"message":"表单已过期..."}`。
+
+## 附件上传（HTML BPM 表单）
+
+表单 schema 的 `type: "upload"` 字段（`key` 形如 `__file_file1`）额外带：
+
+```json
+{
+  "key": "__file_file1",
+  "label": "附件",
+  "type": "upload",
+  "required": true,
+  "accept": ["ceb", "pdf", "jpg", "png", "…"],
+  "max_size": 10485760,
+  "multiple": true
+}
+```
+
+- `accept` 取自 BPM 上传页允许的扩展名（去重小写）；单文件上限 10MB；
+  字段 `required` 依据 `formonsubmit()` 里 `#fileX` 校验与当前节点判断。
+- 上传接口（multipart/form-data，单文件）：
+
+```
+POST /api/v1/affairs/{id}/attachments
+file=@材料.pdf
+field_key=__file_file1
+→ 200 {"ok":true,"attachment_id":"att_xxx","name":"材料.pdf","size":123456}
+→ 200 {"ok":false,"message":"文件超过 10MB"}
+```
+
+- 提交时 `values` 里对应字段传附件 id 数组：
+
+```json
+{"values": {"XH": "2640243101", "__file_file1": ["att_xxx"]}}
+```
+
+- 后端在取表单时已经拿到 `WF_DocUnid`，上传时把文件以同一 `DocUnid` +
+  `FdName` 传给 BPM（`/bpm/rule?wf_num=R_S004_B002`），提交表单时沿用同一
+  `WF_DocUnid`，BPM 按 `DocUnid` 关联附件；因此不需要额外隐藏字段。
+- 附件记录只在内存里保存 `att_xxx → (卡片, 字段, DocUnid, BPM 附件 orunid)`：
+  重新打开表单会删除旧附件，未提交的附件在 30 分钟后清理（调 BPM 删除接口）。
+  提交成功只清理本地记录，不删除已提交的 BPM 附件。
+- 当前只支持 HTML BPM 表单；学工动态表单的附件上传返回 `ok:false`。

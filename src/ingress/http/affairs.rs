@@ -1,10 +1,11 @@
-//! `/api/v1/affairs`：ehall 办事大厅页签、卡片与 launch 入口。
+//! `/api/v1/affairs`：ehall 办事大厅页签、卡片、表单 schema/提交、附件与 launch 入口。
 
 use super::{ApiError, ApiState};
+use crate::adapters::bpm_form::MAX_ATTACHMENT_SIZE;
 use crate::app::affairs::{AffairsService, FormError};
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::{Multipart, Path, Query, State},
     http::StatusCode,
 };
 use serde::Deserialize;
@@ -104,5 +105,96 @@ pub(super) async fn submit(
     let result = service.submit(&id, &body.values).await;
     Ok(Json(
         serde_json::to_value(result).expect("submit serialize"),
+    ))
+}
+
+pub(super) async fn upload_attachment(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+    mut multipart: Multipart,
+) -> Result<Json<Value>, ApiError> {
+    let service = service(&s)?;
+    let mut field_key: Option<String> = None;
+    let mut filename: Option<String> = None;
+    let mut content_type: Option<String> = None;
+    let mut data: Option<Vec<u8>> = None;
+    let mut too_large = false;
+    loop {
+        let mut field = match multipart.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(error) => {
+                return Ok(Json(serde_json::json!({
+                    "ok": false,
+                    "message": format!("上传解析失败：{error}")
+                })));
+            }
+        };
+        let name = field.name().unwrap_or_default().to_owned();
+        let file_name = field.file_name().map(str::to_owned);
+        let mime = field.content_type().map(str::to_owned);
+        if name == "field_key" {
+            field_key = field.text().await.ok().map(|text| text.trim().to_owned());
+            continue;
+        }
+        if name == "file" || file_name.is_some() {
+            filename = file_name.or(filename);
+            content_type = mime;
+            let mut buf = Vec::new();
+            loop {
+                match field.chunk().await {
+                    Ok(Some(chunk)) => {
+                        buf.extend_from_slice(&chunk);
+                        if buf.len() as u64 > MAX_ATTACHMENT_SIZE {
+                            too_large = true;
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        return Ok(Json(serde_json::json!({
+                            "ok": false,
+                            "message": format!("读取文件失败：{error}")
+                        })));
+                    }
+                }
+            }
+            if too_large {
+                break;
+            }
+            data = Some(buf);
+            continue;
+        }
+        let _ = field.bytes().await;
+    }
+    if too_large {
+        return Ok(Json(serde_json::json!({
+            "ok": false,
+            "message": "文件超过 10MB"
+        })));
+    }
+    let Some(field_key) = field_key.filter(|key| !key.is_empty()) else {
+        return Ok(Json(serde_json::json!({
+            "ok": false,
+            "message": "缺少 field_key"
+        })));
+    };
+    let Some(data) = data else {
+        return Ok(Json(serde_json::json!({
+            "ok": false,
+            "message": "缺少文件"
+        })));
+    };
+    let result = service
+        .upload_attachment(
+            &id,
+            &field_key,
+            filename.as_deref().unwrap_or_default(),
+            content_type.as_deref(),
+            data,
+        )
+        .await;
+    Ok(Json(
+        serde_json::to_value(result).expect("attachment upload serialize"),
     ))
 }

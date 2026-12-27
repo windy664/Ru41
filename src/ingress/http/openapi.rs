@@ -341,6 +341,12 @@ pub(super) fn openapi_spec() -> Value {
                 "get": {"summary": "按需取表单 schema（字段、选项与必填）", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
                     "responses": {"200": {"description": "表单 schema"}, "400": {"description": "卡片不是表单"}, "404": {"description": "卡片不存在"}, "502": {"description": "ehall / 学工表单拉取失败"}}}
             },
+            "/affairs/{id}/attachments": {
+                "post": {"summary": "上传表单附件（multipart/form-data：file + field_key）",
+                    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                    "requestBody": {"required": true, "content": {"multipart/form-data": {"schema": {"type": "object", "properties": {"file": {"type": "string", "format": "binary"}, "field_key": {"type": "string"}}}}}},
+                    "responses": {"200": {"description": "{ok, attachment_id?, name?, size?, message?}"}, "503": {"description": "CAS 凭证未配置"}}}
+            },
             "/affairs/{id}/submit": {
                 "post": {"summary": "提交表单 values", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
                     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"values": {"type": "object"}}}}}},
