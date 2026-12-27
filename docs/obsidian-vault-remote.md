@@ -79,3 +79,10 @@ events 容器再跑也认为「数据已处理」⇒ 那个文件永久停在旧
 - 223：jobs 容器跑真实轮询 ⇒ 产生提交 ⇒ **远端 HEAD 跟着前进**。
 - 对照实验：`obsidian poll` 报的 `prompt must contain 1..65536 bytes`，
   用换远端**之前**的旧镜像（`ru41:prev`）跑**同样报错** ⇒ 既有问题，与迁移无关。
+
+## gix 只读/历史子集（实验）
+
+`RU41_VAULT_BACKEND=gix` 时 Vault 客户端换成 `adapters::vault_gix::GixVault`：
+只读/历史（HEAD、提交标题、tree diff、ls-tree、`git show` 等价、祖先判断）
+走 gix；写文件、提交、fetch/push/rebase/merge 仍委托 `GitVault`（git CLI）。
+默认仍是 CLI 实现。对照测试：`tests/vault_gix.rs`。

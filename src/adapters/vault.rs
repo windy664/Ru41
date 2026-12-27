@@ -192,7 +192,13 @@ impl Vault for GitVault {
     }
 
     fn list_files(&self, at: &str, prefix: &str) -> Result<Vec<String>> {
-        let out = self.git(&["ls-tree", "-r", "--name-only", at, "--", prefix])?;
+        // 空 prefix 不能拼 `-- ""`（git 会报 "empty string is not a valid pathspec"）。
+        let mut args = vec!["ls-tree", "-r", "--name-only", at];
+        if !prefix.is_empty() {
+            args.push("--");
+            args.push(prefix);
+        }
+        let out = self.git(&args)?;
         Ok(out
             .lines()
             .map(str::trim)
