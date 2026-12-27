@@ -1,0 +1,23 @@
+[Unit]
+Description=Ru41 shared headless/headed browser (ru41-browserd)
+Documentation=file:///usr/share/doc/ru41/process-model.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 单独的 failure domain：chromium 崩溃/占内存不影响 engine/serve。
+# 二进制放在部署目录（容器部署里是 /browser/ru41-browserd）。
+Environment=RU41_BROWSER_LISTEN=127.0.0.1:3000
+Environment=RU41_BROWSER_IDLE_SECS=120
+# chromium 可执行文件；不配时 browserd 用内置探测。
+# Environment=CHROME=/usr/bin/chromium
+ExecStart=%h/ru41-mimo-smoke/browserd/ru41-browserd
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+KillSignal=SIGTERM
+WorkingDirectory=%h/ru41-mimo-smoke/browserd
+
+[Install]
+WantedBy=default.target

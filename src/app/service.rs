@@ -54,6 +54,10 @@ pub struct ServiceOptions {
     pub db: Option<PathBuf>,
     /// 传给 `engine run` 的 `--jobs`。
     pub jobs: Option<String>,
+    /// 显式参数（覆盖 engine 默认参数）；用于 serve/browser 等其它常驻进程。
+    pub args: Vec<String>,
+    /// 工作目录（Linux WorkingDirectory / macOS WorkingDirectory）。
+    pub workdir: Option<PathBuf>,
     /// 安装后立即启动（默认 true）。
     pub start: bool,
     pub dry_run: bool,
@@ -68,13 +72,18 @@ impl ServiceOptions {
             config: None,
             db: None,
             jobs: None,
+            args: Vec::new(),
+            workdir: None,
             start: true,
             dry_run: false,
         })
     }
 
-    /// `engine run` 的完整参数（不含可执行文件）。
+    /// 完整参数（不含可执行文件）：显式 `args` 优先，否则按 engine 约定拼。
     pub fn engine_args(&self) -> Vec<String> {
+        if !self.args.is_empty() {
+            return self.args.clone();
+        }
         let mut args = Vec::new();
         if let Some(config) = &self.config {
             args.push("--config".into());
@@ -178,7 +187,7 @@ fn plan_linux(roots: &Roots, options: &ServiceOptions) -> Result<ServicePlan> {
          \n\
          [Service]\n\
          Type=simple\n\
-         ExecStart={exec_start}\n\
+         {workdir_line}ExecStart={exec_start}\n\
          Restart=on-failure\n\
          RestartSec=10\n\
          TimeoutStopSec=60\n\
@@ -187,6 +196,11 @@ fn plan_linux(roots: &Roots, options: &ServiceOptions) -> Result<ServicePlan> {
          [Install]\n\
          WantedBy=default.target\n",
         name = options.name,
+        workdir_line = options
+            .workdir
+            .as_ref()
+            .map(|dir| format!("WorkingDirectory={}\n", dir.display()))
+            .unwrap_or_default(),
     );
     let mut commands = vec![vec![
         "systemctl".to_owned(),
@@ -266,12 +280,21 @@ fn plan_macos(roots: &Roots, options: &ServiceOptions) -> Result<ServicePlan> {
          \t<key>RunAtLoad</key><true/>\n\
          \t<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n\
          \t<key>ThrottleInterval</key><integer>10</integer>\n\
+         {workdir_xml}\
          \t<key>StandardOutPath</key><string>/tmp/{name}.log</string>\n\
          \t<key>StandardErrorPath</key><string>/tmp/{name}.err.log</string>\n\
          </dict>\n\
          </plist>\n",
         program_xml = program_xml,
         name = options.name,
+        workdir_xml = options
+            .workdir
+            .as_ref()
+            .map(|dir| format!(
+                "\t<key>WorkingDirectory</key><string>{}</string>\n",
+                xml_escape(&dir.display().to_string())
+            ))
+            .unwrap_or_default(),
     );
     let mut commands = vec![vec![
         "launchctl".to_owned(),
@@ -516,6 +539,8 @@ pub fn uninstall(
         config: None,
         db: None,
         jobs: None,
+        args: Vec::new(),
+        workdir: None,
         start: false,
         dry_run,
     };
@@ -595,6 +620,8 @@ pub fn status(
         config: None,
         db: None,
         jobs: None,
+        args: Vec::new(),
+        workdir: None,
         start: false,
         dry_run: true,
     };

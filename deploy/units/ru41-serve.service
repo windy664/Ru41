@@ -1,0 +1,21 @@
+[Unit]
+Description=Ru41 API + background executor + notify/QQ (single process)
+Documentation=file:///usr/share/doc/ru41/process-model.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# serve 现在同时承担 API、后台任务执行、终态通知与 QQ 网关。
+# QQ 凭证/模型密钥走 EnvironmentFile，不进命令行（ps 可见）。
+EnvironmentFile=-%h/.config/ru41/service.env
+ExecStart=%h/.local/bin/ru41 serve --listen 127.0.0.1:4141 --qq
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=60
+KillSignal=SIGTERM
+# QQ/agent 子进程需要的工作目录（runs/ 与 codex home 相对路径在这里解析）。
+WorkingDirectory=%h/.local/share/ru41
+
+[Install]
+WantedBy=default.target

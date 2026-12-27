@@ -1417,6 +1417,8 @@ fn handle_service(command: &ServiceCommand) -> Result<serde_json::Value> {
             config,
             db,
             jobs,
+            args,
+            workdir,
             no_start,
             dry_run,
         } => {
@@ -1427,6 +1429,11 @@ fn handle_service(command: &ServiceCommand) -> Result<serde_json::Value> {
             options.config = config.clone();
             options.db = db.clone();
             options.jobs = jobs.clone();
+            options.args = args
+                .as_deref()
+                .map(|raw| raw.split_whitespace().map(str::to_owned).collect())
+                .unwrap_or_default();
+            options.workdir = workdir.clone();
             options.start = !no_start;
             options.dry_run = *dry_run;
             serde_json::to_value(service::install(platform, &roots, &options, &runner)?)?

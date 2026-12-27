@@ -232,14 +232,16 @@ insert-or-ignore，用它写账本会让时间永远停在第一次（既有踩�
 
 1. **（本分支）引擎可用，但不动部署**：`compose.yaml` / `roll.sh` 原样保留，
    30 个容器照跑。引擎与旧容器共用同一个 `state.db` 也不冲突（账本是新增 kind）。
-2. **已成默认**（2026-12-28）：`deploy/compose.yaml` 里 23 个单 job 容器
+2. **已成默认**（2026-12-28）：`deploy/compose.yaml` 里 25 个单 job 容器
    （rss/papers/jobs/events、ecard/compshare/jwxt/jwxt-courses、chaoxing-work/
    chaoxing-schedule、class-remind、todo-remind、programs/research/competitions/
    projects/homework/pagewatch、youtube/youtube-review/lecture、obsidian、blog）
    已由 1 个 `engine` 服务承载；**worker / notify / qq 都已并入 `serve`**
    （同一进程跑 API + 后台任务执行器 + 终态通知派发 + QQ 网关；
-   `--no-worker` / `--no-notify` / `--qq` 控制）。其余服务：
-   serve/chaoxing/zhihuishu/boss-crawler/browser（6 个服务）。
+   `--no-worker` / `--no-notify` / `--qq` 控制）。其余服务（5 个）：
+   serve/chaoxing-notes/boss-crawler/browser。学习通的签到/作业轮询
+   （chaoxing / chaoxing-work / chaoxing-schedule / zhihuishu）也在 engine；
+   `chaoxing-notes` 只保留需要独立 HOME 与 vault 的笔记同步。
    回滚用 `deploy/rollback-engine.sh`（停 engine + 按 `schedule run <job>` 逐个拉起
    per-job 容器，无数据迁移）。
 3. **换守护**：最后几个容器换成宿主进程 + 监督层；

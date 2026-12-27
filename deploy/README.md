@@ -4,11 +4,11 @@ Ru41 使用一个镜像运行多个进程。镜像包含 Ru41、Codex CLI、Pi�
 
 ## 0. 默认部署：一进程多 job（`compose.yaml`）
 
-`deploy/compose.yaml` 已把 23 个单 job 容器（rss/papers/jobs/events、
+`deploy/compose.yaml` 已把 25 个单 job 容器（rss/papers/jobs/events、
 ecard/compshare/jwxt/jwxt-courses、chaoxing-work/chaoxing-schedule、class-remind、
 todo-remind、programs/research/competitions/projects/homework/pagewatch、
-youtube/youtube-review/lecture、obsidian、blog）换成一个 `engine` 服务，
-并把 `worker` / `notify` / `qq` 并入 `serve`；其余 5 个服务原样：
+youtube/youtube-review/lecture、obsidian、blog、chaoxing、zhihuishu）换成一个
+`engine` 服务，并把 `worker` / `notify` / `qq` 并入 `serve`；其余 4 个服务原样：
 
 ```bash
 RU41_VAULT_PATH=/path/to/vault docker compose -f deploy/compose.yaml up -d

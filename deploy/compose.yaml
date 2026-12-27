@@ -72,12 +72,12 @@ services:
       - engine
       - run
       - --jobs
-      - jobs,papers,events,rss,ecard,compshare,jwxt,jwxt-courses,chaoxing-work,chaoxing-schedule,class-remind,todo-remind,programs,research,competitions,projects,homework,pagewatch,youtube,youtube-review,lecture,obsidian,blog
+      - jobs,papers,events,rss,ecard,compshare,jwxt,jwxt-courses,chaoxing-work,chaoxing-schedule,class-remind,todo-remind,programs,research,competitions,projects,homework,pagewatch,youtube,youtube-review,lecture,obsidian,blog,chaoxing,zhihuishu
       - --concurrency
       - "5"
       - --timeout-secs
       - "1800"
-  chaoxing:
+  chaoxing-notes:
     <<: *ru41-common
     profiles: [chaoxing]
     volumes:
@@ -91,12 +91,11 @@ services:
       - >-
         trap 'kill 0' TERM INT;
         mkdir -p /data/notes-home/.config/ru41;
-        /usr/local/bin/ru41 --config /etc/ru41/ru41.toml --db /data/state.db chaoxing run &
+        # 签到/作业轮询已并入 engine；本容器只做笔记同步。
         # 首次必须先 bootstrap 出 state（避免把整库当新笔记重复上传）；没 state 就先等
         while [ ! -f /data/notes-home/.local/state/ru41-notes/state.json ]; do sleep 10; done;
-        HOME=/data/notes-home CXNOTES_KEY_FILE=/data/notes-home/.config/ru41/chaoxing-notes.key \
-          /usr/local/bin/ru41 --config /etc/ru41/ru41.toml --db /data/state.db schedule run notes &
-        wait
+        exec env HOME=/data/notes-home CXNOTES_KEY_FILE=/data/notes-home/.config/ru41/chaoxing-notes.key \
+          /usr/local/bin/ru41 --config /etc/ru41/ru41.toml --db /data/state.db schedule run notes
 
   serve:
     <<: *ru41-common
@@ -129,14 +128,6 @@ services:
 
   # 智慧树作业/考试提醒：.223 sidecar 每晚采集，报告由本地 timer 拉取到 .ru41/zhihuishu/，
   # 本服务按 interval_secs 轮询报告并在临期时 QQ 推送（2026-10-26 形势与政策考试事故后接入）。
-  zhihuishu:
-    <<: *ru41-common
-    profiles: [zhihuishu]
-    volumes: *ru41-volumes
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "schedule", "run", "zhihuishu"]
-
-  # 岗位总览：面灵职位表筛选（实习+校招、只留技术岗）→ vault 岗位总览.md，
-  # 跨轮合并状态扩窗口（面灵首页只有最新 50 条），[ru41] 自提交，需挂载 Vault。
   boss-crawler:
     build: ../sidecar/boss-crawler
     image: boss-crawler:local

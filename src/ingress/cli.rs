@@ -282,6 +282,12 @@ pub enum ServiceCommand {
         /// 传给 `engine run` 的 --jobs（逗号分隔）。
         #[arg(long)]
         jobs: Option<String>,
+        /// 显式参数（覆盖 engine 默认参数），如 `--args "serve --listen 127.0.0.1:4141"`。
+        #[arg(long)]
+        args: Option<String>,
+        /// 工作目录（Linux/macOS 服务定义里写 WorkingDirectory）。
+        #[arg(long)]
+        workdir: Option<std::path::PathBuf>,
         /// 只安装不启动。
         #[arg(long)]
         no_start: bool,

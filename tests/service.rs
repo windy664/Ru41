@@ -75,6 +75,8 @@ fn options(dir: &Path) -> ServiceOptions {
         config: Some(dir.join("ru41.toml")),
         db: Some(dir.join("state.db")),
         jobs: Some("obsidian".into()),
+        args: Vec::new(),
+        workdir: None,
         start: true,
         dry_run: false,
     }
@@ -232,6 +234,26 @@ fn status_reports_enabled_active_and_missing() {
     )
     .unwrap();
     assert!(!missing.installed);
+}
+
+#[test]
+fn explicit_args_and_workdir_replace_default_engine_command() {
+    if !linux() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut opts = options(dir.path());
+    opts.args = vec!["serve".into(), "--listen".into(), "127.0.0.1:4141".into()];
+    opts.workdir = Some(dir.path().to_path_buf());
+    let plan = plan(Platform::Linux, &roots(dir.path()), &opts).unwrap();
+    let unit = &plan.files[0].1;
+    assert!(unit.contains("ExecStart="), "{unit}");
+    assert!(
+        !unit.contains("engine run"),
+        "显式 args 不应再拼 engine run"
+    );
+    assert!(unit.contains("serve --listen 127.0.0.1:4141"), "{unit}");
+    assert!(unit.contains("WorkingDirectory="), "{unit}");
 }
 
 #[test]
