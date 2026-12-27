@@ -246,7 +246,7 @@ impl GooseAgent {
             GooseEffect,
         >::new(
             provider,
-            ModelConfig::new(model.clone()),
+            ModelConfig::new(wire_model.clone()),
         ))));
         let machine = StateMachine::new(steps, cancel.clone());
         let emit = Emitter::new(tx.clone(), cancel.clone());
@@ -547,7 +547,9 @@ pub mod tests {
     use oi_kit_provider_types::conversation::token_usage::Usage;
     use rmcp::model::{CallToolRequestParams, CallToolResult, ErrorData, Tool};
 
-    pub struct ScriptedProvider;
+    pub struct ScriptedProvider {
+        pub seen_model: Arc<Mutex<Option<String>>>,
+    }
 
     #[async_trait]
     impl Provider for ScriptedProvider {
@@ -557,7 +559,7 @@ pub mod tests {
 
         async fn stream(
             &self,
-            _model_config: &ModelConfig,
+            model_config: &ModelConfig,
             _system: &str,
             messages: &[Message],
             _tools: &[Tool],
@@ -565,6 +567,7 @@ pub mod tests {
             oi_kit_provider_types::base::MessageStream,
             oi_kit_provider_types::errors::ProviderError,
         > {
+            *self.seen_model.lock().unwrap() = Some(model_config.model_name.clone());
             let reply = if messages.last().is_some_and(Message::is_tool_response) {
                 Message::assistant().with_text("done")
             } else {
@@ -637,18 +640,27 @@ pub mod tests {
     async fn runs_one_turn_with_a_tool_and_writes_events() {
         let dir = tempfile::tempdir().unwrap();
         let tools = ToolOperation::new().with_provider(Arc::new(AddTool));
+        let seen_model = Arc::new(Mutex::new(None));
         let agent = GooseAgent::with_provider(
             GooseOptions {
-                model: Some("scripted-model".into()),
+                provider: Some("intern".into()),
+                model: Some("intern/scripted-model".into()),
                 ..Default::default()
             },
-            Arc::new(ScriptedProvider),
+            Arc::new(ScriptedProvider {
+                seen_model: seen_model.clone(),
+            }),
         )
         .with_tools(Arc::new(tools));
 
         let output = agent.run(request(dir.path().to_path_buf())).await.unwrap();
 
         assert_eq!(output.result.summary, "done");
+        // 请求里必须是剥掉供应方前缀后的裸模型名。
+        assert_eq!(
+            seen_model.lock().unwrap().as_deref(),
+            Some("scripted-model")
+        );
         assert_eq!(output.model.as_deref(), Some("scripted-model"));
         let usage = output.usage.expect("usage should be reported");
         assert_eq!(usage.input_tokens, 10);
