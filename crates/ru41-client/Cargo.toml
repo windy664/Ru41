@@ -1,0 +1,27 @@
+[package]
+name = "ru41-client"
+version = "0.1.0"
+edition = "2024"
+description = "Ru41 单进程静态客户端：插件以 rlib 编入，无 dlopen / 无 Docker / 无 HTTP"
+publish = false
+
+# 独立 Cargo 包（不在主 workspace）：插件以 rlib 静态编入本项目，
+# 与宿主 `.so` 构建互不影响。单独构建：
+#   cargo build --manifest-path crates/ru41-client/Cargo.toml --release
+[workspace]
+
+[dependencies]
+# 瘦核心：SQLite + 无 HTTP/Postgres。
+ru41 = { path = "../..", default-features = false }
+# 静态编入的插件（rlib，不经 dlopen）。加插件只需在这里加一行 + main.rs 的清单。
+ru41-plugin-obsidian = { path = "../../plugins/obsidian" }
+ru41-plugin-jobs = { path = "../../plugins/jobs" }
+ru41-plugin-events = { path = "../../plugins/events" }
+
+anyhow = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+
+[dev-dependencies]
+tempfile = "3"

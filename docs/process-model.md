@@ -55,7 +55,7 @@ tags: [Ru41, process-model, docker, scheduling, cross-platform, engine]
 
 ## 3. 已经落地的部分（2026-12-28，分支 `exp/dedocker-engine`）
 
-### 3.1 `ru41 engine`
+### 3.1 `ru41 engine` 与 `crates/ru41-client`
 
 ```bash
 # 常驻：一个进程跑多个定时任务（缺省 = 注册表里全部 enabled 的 job）
@@ -71,13 +71,27 @@ ru41 engine status
 ru41 engine list
 ```
 
+`crates/ru41-client` 是**没有 dlopen 的那一半**：同一个引擎，但插件是编译期
+rlib（`plugins::register_static`），不是 `.so`：
+
+```bash
+cargo build --manifest-path crates/ru41-client/Cargo.toml --release
+crates/ru41-client/target/release/ru41-client --config ./ru41.toml --db ./state.db --jobs obsidian,jobs --once
+crates/ru41-client/smoke.sh     # 端到端：本地 git + 真实插件 job + 账本 + 产出断言
+```
+
+加插件 = `Cargo.toml` 加一条 rlib 依赖 + `PLUGINS` 加一行；没有插件目录、
+没有 ABI 握手、没有热更。已静态编入：`obsidian`、`jobs`、`events`（各插件
+`ru41` 依赖均为 `default-features = false`，客户端不带 HTTP/Postgres）。
+
 与旧部署一一对应：
 
 | 旧 | 新 |
 |---|---|
 | `ru41 schedule run papers`（一个容器） | 同一个 `ru41 engine run` 进程里的一个 job |
 | `ru41 todo remind`（planner 容器） | 同一个引擎里的 `todo-remind` job（内建，不需要插件） |
-| `docker restart ru41-papers` | 引擎里的 job 失败不会带走别人；进程崩了由监督层重启 |
+| `docker restart ru41-obsidian` | 静态客户端里的 `obsidian` job；进程崩了由监督层重启 |
+| 插件 `.so` 热更 | 客户端按功能包重新编译（rlib 编入） |
 
 `engine run` 是**普通前台进程**：没有 daemon 化、没有端口、没有 PID 文件、
 没有特权。谁看护它是监督层的事（见 §5）。
@@ -167,11 +181,29 @@ insert-or-ignore，用它写账本会让时间永远停在第一次（既有踩�
 4. **路径与凭据**：`/etc/ru41`、`/data` 这些默认值仍是容器习惯；
    桌面/移动要换 `dirs` + `keyring`（未做，属于 M1）。
 
-## 8. 未做（明确边界）
+## 8. 已验证的「完全不用 Docker」运行路径
 
-- `crates/ru41-client` 静态客户端骨架（`plugins::register_static` 已落地并有回归，
-  但还没有把插件 crate 作为 rlib 编进一个示例客户端）。
+```bash
+cargo build --manifest-path crates/ru41-client/Cargo.toml --release   # 18MB，只依赖 libc/libm/libgcc
+crates/ru41-client/smoke.sh
+```
+
+冒烟里 `ru41-client` 在临时目录（无 `.so`、无插件目录、无端口、无 Docker）里
+跑两个真实插件 job：
+
+- `obsidian`（本地 bare git 仓库 + vault 工作副本）：同步、写库、记账本；
+- `jobs`（真实网络抓取）：渲染 `岗位总览.md` 进 vault，自提交 `[ru41] 岗位总览` 并推到远端；
+- 账本两条都是 `ok`，`--status` 能读出上次/下次时间。
+
+判据：`crates/ru41-client/tests/static_plugins.rs`（静态注册进调度表、
+tracker 可不经 dlopen 构造）、`tests/engine.rs`、`tests/plugins_static.rs`。
+
+## 9. 未做（明确边界）
+
+- 只编入 3 个「纯 HTTP / 本地 git」插件；依赖 Node/Python/ffmpeg 的
+  （lecture / youtube / course-brush 等）还没静态化，属于 M3。
 - 服务安装命令 `ru41 service install`（现在只给示例 unit）。
 - 原生 agent 替换 pi/codex（M3）。
-- 每平台后台调度器对接（S3）。
-- 配置文件默认路径按平台取（M1）。
+- 移动端目标：已证明「单进程 + 无 dlopen」可行，差 `cargo check --target`
+  与平台打包、后台调度器对接（S0 剩余 / S3）。
+- 配置文件默认路径按平台取（`dirs` + `keyring`，M1）。

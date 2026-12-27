@@ -71,8 +71,12 @@ A 类可以直接进客户端；B/C/D 是本节要解决的技术改造；E 不�
   `crates/ru41-ffi` 已经用 `ru41 = { default-features = false }` 证明可裁剪。
 - 做法：
   - 客户端构建用 `default-features = false`；`axum`/`postgres` 不参与。
-  - 新增 `crates/ru41-client`（或直接在 FFI 里加 `engine_start/stop`），负责：
-    打开 SQLite → 静态注册插件 → 启动调度循环 → 启动通知桥。
+  - ✅ 已落地（2026-12-28）：`crates/ru41-client` 单进程静态客户端。
+    依赖 `ru41(default-features = false)` + 3 个插件 rlib（obsidian/jobs/events），
+    用 `plugins::register_static` 注册、`runtime::engine::run` 起调度；
+    `crates/ru41-client/smoke.sh` 在无 Docker / 无 `.so` / 无端口的临时目录里
+    跑通两个真实插件 job（写 vault + git 提交 + SQLite 账本）。
+    各静态化插件的 `ru41` 依赖已改 `default-features = false`。
   - 插件静态注册：新增 `plugins::register_static(&[&'static ModuleDef])`，
     各插件 crate 已是 `cdylib + rlib`，`DEF` 是普通静态。
     ✅ 已落地（2026-12-28）：`register_static` + `external_defs()` 合并静态/动态，
@@ -193,7 +197,7 @@ A 类可以直接进客户端；B/C/D 是本节要解决的技术改造；E 不�
 
 | 阶段 | 技术内容 | 验收（可自动/可复现） | 估 |
 |---|---|---|---|
-| **S0 静态客户端骨架** | `crates/ru41-client` + 2 个插件（jobs/events）+ 本地 SQLite；Windows 起进程跑一轮（`register_static` 与单进程引擎已落地，剩客户端 crate 装配） | `cargo build --target x86_64-pc-windows-msvc`；空载 RSS < 80MB；job 执行写库 | 1 周 |
+| **S0 静态客户端骨架** | ✅ `crates/ru41-client`（3 个插件 rlib + `register_static` + 单进程引擎 + 本地 SQLite）已跑通；剩 Windows 交叉编译与体积/内存门槛 | `cargo build --target x86_64-pc-windows-msvc`；空载 RSS < 80MB；job 执行写库 | 1 周 |
 | **S1 单机核心闭环** | FFI 扩展（engine start/stop、todo/calendar）；Flutter 最小页；本地通知 | 飞行模式：待办/课表可见；到点本地通知弹出 | 2–3 周 |
 | **S2 校园适配器落地** | 1 所学校端到端（CAS→课表→作业→提醒）；纯 HTTP 适配器编入 | 断网重连后自动补跑；错峰刷新 | 3–4 周 |
 | **S3 平台后台** | Win 托盘自启；Android WorkManager/Alarm；iOS BGTask + 预排通知 | 关 App 后截止提醒仍准点；Android 重启后任务仍在 | 2–3 周 |
