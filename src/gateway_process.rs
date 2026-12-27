@@ -1,12 +1,14 @@
-//! 内嵌课程 AI 网关进程：`ru41 serve` 拉起 `ru41-gateway`，并把 `/v1/*`
-//! 反向代理到它（同一个端口、同一份 Ru41 token）。
+//! 内嵌课程 AI 网关：`ru41 serve` / `ru41 worker` 在本进程内起 polymas，
+//! `ru41 serve` 还会把同端口的 `/v1/*` 反向代理到它（同一个端口、同一份 Ru41 token）。
 //!
-//! - 网关代码仍是 polymas（`ru41-gateway` 三行薄壳），不在 Ru41 复制；
-//! - 子进程退出时由 [`GatewayProcess`] 的 Drop 杀掉，避免残留；
+//! - 默认**进程内嵌入**（`polymas::serve::start`），不依赖外部 `ru41-gateway` 二进制；
+//! - `[gateway].bin` 显式给了可执行文件时仍走子进程（兼容旧部署/独立网关）；
+//! - 子进程由 [`GatewayProcess`] 的 Drop 杀掉；嵌入实例 Drop 只置停止标志；
 //! - 代理层在 `ingress::http::gateway`。
 
 use anyhow::{Context, Result, bail};
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -14,9 +16,14 @@ use std::{
 
 use crate::bootstrap::config::GatewaySection;
 
-/// 一个已启动的网关子进程。
+enum Runtime {
+    Embedded(polymas::serve::ServerHandle),
+    Child(Child),
+}
+
+/// 一个已启动的网关。
 pub struct GatewayProcess {
-    child: Child,
+    runtime: Runtime,
     pub base_url: String,
     pub api_key: Option<String>,
 }
@@ -28,32 +35,48 @@ impl GatewayProcess {
             return Ok(None);
         }
         let listen = section.listen_or_default();
-        let bin = resolve_bin(section.bin.as_deref())?;
         let api_key = std::env::var(section.api_key_env_or_default())
             .ok()
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty());
 
-        let mut cmd = Command::new(&bin);
-        cmd.env("POLYMAS_RUST_HTTP", "1")
-            .env("POLYMAS_ADDR", &listen)
-            .env("POLYMAS_ALLOW_PROD_PORT", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit());
-        if let Some(key) = &api_key {
-            cmd.env("POLYMAS_API_KEY", key);
+        // 显式配置了二进制 ⇒ 保留旧的子进程模式（独立网关/测试替身）。
+        if let Some(bin) = section
+            .bin
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let bin = PathBuf::from(bin);
+            if !bin.exists() {
+                bail!("配置的网关可执行文件不存在: {}", bin.display());
+            }
+            let child = spawn_child(&bin, &listen, api_key.as_deref())?;
+            let process = Self {
+                runtime: Runtime::Child(child),
+                base_url: format!("http://{listen}"),
+                api_key,
+            };
+            process.wait_ready(section.start_timeout_secs_or_default())?;
+            return Ok(Some(process));
         }
-        let child = cmd
-            .spawn()
-            .with_context(|| format!("启动课程 AI 网关失败: {}", bin.display()))?;
-        let process = Self {
-            child,
-            base_url: format!("http://{listen}"),
+
+        // 默认：进程内嵌入。绑定同步完成，返回即已监听。
+        let mut env: BTreeMap<String, String> = std::env::vars().collect();
+        env.insert("POLYMAS_RUST_HTTP".to_owned(), "1".to_owned());
+        env.insert("POLYMAS_ADDR".to_owned(), listen.clone());
+        env.insert("POLYMAS_ALLOW_PROD_PORT".to_owned(), "1".to_owned());
+        if let Some(key) = &api_key {
+            env.insert("POLYMAS_API_KEY".to_owned(), key.clone());
+        }
+        let server = polymas::serve::start(env)
+            .map_err(|error| anyhow::anyhow!("启动内嵌课程 AI 网关失败: {error}"))?;
+        let base_url = server.base_url().to_owned();
+        Ok(Some(Self {
+            runtime: Runtime::Embedded(server),
+            base_url,
             api_key,
-        };
-        process.wait_ready(section.start_timeout_secs_or_default())?;
-        Ok(Some(process))
+        }))
     }
 
     fn wait_ready(&self, timeout_secs: u64) -> Result<()> {
@@ -79,9 +102,29 @@ impl GatewayProcess {
 
 impl Drop for GatewayProcess {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        match &mut self.runtime {
+            Runtime::Embedded(server) => server.shutdown(),
+            Runtime::Child(child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
     }
+}
+
+fn spawn_child(bin: &Path, listen: &str, api_key: Option<&str>) -> Result<Child> {
+    let mut cmd = Command::new(bin);
+    cmd.env("POLYMAS_RUST_HTTP", "1")
+        .env("POLYMAS_ADDR", listen)
+        .env("POLYMAS_ALLOW_PROD_PORT", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    if let Some(key) = api_key {
+        cmd.env("POLYMAS_API_KEY", key);
+    }
+    cmd.spawn()
+        .with_context(|| format!("启动课程 AI 网关失败: {}", bin.display()))
 }
 
 fn listen_addr(base_url: &str) -> Result<std::net::SocketAddr> {
@@ -91,29 +134,4 @@ fn listen_addr(base_url: &str) -> Result<std::net::SocketAddr> {
         .trim_end_matches('/');
     rest.parse()
         .with_context(|| format!("网关地址不是 host:port: {rest}"))
-}
-
-fn resolve_bin(configured: Option<&str>) -> Result<PathBuf> {
-    if let Some(path) = configured.filter(|s| !s.trim().is_empty()) {
-        let path = PathBuf::from(path);
-        if path.exists() {
-            return Ok(path);
-        }
-        bail!("配置的网关可执行文件不存在: {}", path.display());
-    }
-    if let Ok(path) = std::env::var("RU41_GATEWAY_BIN")
-        && !path.trim().is_empty()
-        && Path::new(&path).exists()
-    {
-        return Ok(PathBuf::from(path));
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        let sibling = dir.join("ru41-gateway");
-        if sibling.exists() {
-            return Ok(sibling);
-        }
-    }
-    Ok(PathBuf::from("ru41-gateway"))
 }

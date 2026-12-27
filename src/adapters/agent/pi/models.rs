@@ -82,13 +82,24 @@ impl PiAgent {
 
         let mut providers = serde_json::Map::new();
         for (pid, ids) in assigned {
-            let (base_url, api, api_key_env, mut input) = if pid == primary_provider_id {
-                (
-                    self.base_url.clone(),
-                    self.api.clone(),
-                    self.api_key_env.clone(),
-                    self.input.clone(),
-                )
+            let primary_spec = (pid == primary_provider_id).then(|| self.providers.get(&pid));
+            let (base_url, api, api_key_env, mut input) = if let Some(spec) = primary_spec {
+                match spec {
+                    // 顶层 [agent.pi] base_url 优先；只有它没配时才用
+                    // [agent.pi.providers.<主供应方>]（自动接入的网关走这条）。
+                    Some(spec) if self.base_url.is_none() => (
+                        spec.base_url.clone(),
+                        spec.api.clone(),
+                        spec.api_key_env.clone(),
+                        spec.input.clone(),
+                    ),
+                    _ => (
+                        self.base_url.clone(),
+                        self.api.clone(),
+                        self.api_key_env.clone(),
+                        self.input.clone(),
+                    ),
+                }
             } else {
                 match self.providers.get(&pid) {
                     Some(spec) => (

@@ -64,6 +64,10 @@ pub struct PiAgent {
     /// 额外供应方：fallback 链里 `供应方/模型` 的端点与密钥来源。
     /// 每个供应方在 models.json 里是独立条目，跨供应方切换才有的放。
     pub providers: std::collections::BTreeMap<String, PiProvider>,
+    /// 只作为「任务级可选模型」暴露的条目（`供应方/模型`），不进默认候选链。
+    /// 自动接入的网关模型走这里：前端能在 `/backends` 看到并可单任务选择，
+    /// 但不会静默改变主模型或 fallback 策略。
+    pub extra_models: Vec<String>,
     /// 底座 ID（pi / pi-session）。
     pub id: String,
 }
@@ -138,6 +142,7 @@ impl Default for PiAgent {
             extra_env: Default::default(),
             fallback_models: Vec::new(),
             providers: Default::default(),
+            extra_models: Vec::new(),
             input: vec!["text".to_owned(), "image".to_owned()],
             max_tokens: None,
             reasoning: None,
@@ -167,7 +172,20 @@ impl AgentBackend for PiAgent {
                 },
             ],
             plan_is_sandboxed: false,
-            models: self.candidates().iter().map(Candidate::label).collect(),
+            models: {
+                let mut models: Vec<String> = self
+                    .candidates()
+                    .iter()
+                    .filter(|c| !c.model.is_empty())
+                    .map(Candidate::label)
+                    .collect();
+                for extra in &self.extra_models {
+                    if !models.contains(extra) {
+                        models.push(extra.clone());
+                    }
+                }
+                models
+            },
         }
     }
     fn run(
@@ -224,17 +242,28 @@ impl PiAgent {
             Ru41Error::Config("Pi requires a model".into())
         );
         if let Some(model) = &request.model {
-            let Some(index) = candidates
+            if let Some(index) = candidates
                 .iter()
                 .position(|candidate| candidate.label() == *model || candidate.model == *model)
-            else {
+            {
+                let selected = candidates.remove(index);
+                candidates.insert(0, selected);
+            } else if let Some(extra) = self.extra_models.iter().find(|extra| {
+                *extra == model || extra.split_once('/').is_some_and(|(_, id)| id == model)
+            }) {
+                // 任务级选择了「只挂目录、不进默认链」的模型：
+                // 直接替换候选链，不把默认 fallback 混进来。
+                let (provider, id) = extra.split_once('/').unwrap_or(("", extra.as_str()));
+                candidates = vec![Candidate {
+                    model: id.to_owned(),
+                    provider: (!provider.is_empty()).then(|| provider.to_owned()),
+                }];
+            } else {
                 return Err(Ru41Error::Config(format!(
                     "model {model} is not declared by this pi backend"
                 ))
                 .into());
-            };
-            let selected = candidates.remove(index);
-            candidates.insert(0, selected);
+            }
         }
         // fallback 由 Pi 原生 virtual model 在同一个进程里处理；Ru41 不再重启候选链。
         self.run_candidate(&request, &candidates).await

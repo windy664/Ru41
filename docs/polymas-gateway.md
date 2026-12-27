@@ -6,12 +6,19 @@
 
 ```
 polymas 仓库（git branch refactor2/rs）
-  lib: upstream / envelope / server / openai ...
+  lib: upstream / envelope / server / openai / serve::start ...
         ↑
 Ru41:  - 智慧树群聊（adapters::zhihuishu，读 cookie + 上游协议）
-       - /v1 网关：ru41-gateway 薄壳（src/bin/ru41-gateway.rs）
-       - ru41 serve 可拉起子进程并把 /v1/* 反代到同一端口
+       - 进程内嵌入网关（默认）：src/gateway_process.rs 调 polymas::serve::start
+       - 独立薄壳：ru41-gateway（src/bin/ru41-gateway.rs），兼容旧部署
+       - ru41 serve 可把 /v1/* 反代到同一个内嵌网关
 ```
+
+**2026-12-27 起是自动接入**：`[gateway].enable = true` 后，Ru41 在
+`serve` 与 `worker` 进程内直接起网关，并自动把网关注册成 Pi 供应方
+（`polymas/polymas`）。不再要求手写 `[agent.pi.providers.polymas]`。
+`worker` 内嵌尤其重要：Pi 真正在 worker 里跑，指向 serve 容器的
+`127.0.0.1` 是连不上的。
 
 - `src/envelope/` 是工具调用信封的唯一入口；这里只依赖上游最新代码
   （`cargo update -p polymas` / `deploy/bump-polymas.sh`），**不要复制一份**；
@@ -49,8 +56,9 @@ listen = "127.0.0.1:18402"      # 只绑本机，不对外
 api_key_env = "POLYMAS_GATEWAY_KEY"
 ```
 
-`ru41 serve` 启动时会拉起 `ru41-gateway` 子进程（自动找同目录/PATH，可用 `bin` 覆盖），
-然后把 **同一个端口**上的 `/v1/*` 反代过去：
+`ru41 serve` / `ru41 worker` 启动时会在**本进程内**起网关（`polymas::serve::start`，
+无需外部二进制），serve 还把 **同一个端口**上的 `/v1/*` 反代过去。显式配了
+`[gateway].bin` 时才回退到子进程模式：
 
 ```bash
 curl -H "Authorization: Bearer $RU41_API_TOKEN" \
@@ -59,13 +67,25 @@ curl -H "Authorization: Bearer $RU41_API_TOKEN" \
 
 - 外部只需要 Ru41 的 Bearer token；网关自己的 `POLYMAS_API_KEY` 由代理注入；
 - SSE 流式响应按字节流转发，不整包缓冲；
-- pi 直接指向 Ru41：
+- **Pi 不再需要手写供应方**：`[gateway].enable = true` 会自动注册
+  `polymas/polymas`（base_url 由 `listen` 推导，apiKey 环境变量同
+  `api_key_env`）。默认只在 `[agent.pi]` 完全没配模型时自动当主模型；
+  显式主模型不会被覆盖，网关模型只作为任务级可选模型出现在 `/backends`
+  的 `models` 里。要强制/追加：
 
 ```toml
-[agent.pi.providers.polymas]
-base_url = "http://127.0.0.1:4141/v1"
-api = "openai-completions"
-api_key_env = "RU41_API_TOKEN"
+[gateway]
+pi_primary = true    # 强制当主模型
+# 或
+pi_fallback = true   # 追加到 fallback_models；主模型 429 时切过去
+```
+
+跨容器/远程网关（例如 worker 要用 serve 容器里的网关）用 `pi_base_url`
+显式覆盖：
+
+```toml
+[gateway]
+pi_base_url = "http://ru41-api:4141/v1"
 ```
 
 ## 独立运行
@@ -85,7 +105,24 @@ curl -s -H "Authorization: Bearer $POLYMAS_API_KEY" \
 独立使用 polymas 时同样可以 `cargo build --bin polymas`，那个二进制与
 `ru41-gateway` 共用同一份实现，行为一致（`--version` / `--help` / `log`）。
 
-## 配置到 agent
+## 配置到 agent（自动接入）
+
+```toml
+[gateway]
+enable = true
+api_key_env = "POLYMAS_GATEWAY_KEY"
+# 默认：供应方 polymas / 模型 polymas 自动注册
+# 默认：只有 [agent.pi] 完全没配 provider/model 时才自动当主模型
+# pi_primary = true   # 强制当主模型
+# pi_fallback = true  # 追加到 fallback_models
+```
+
+密钥只写环境变量名；真值进 Ru41 进程环境（容器里用
+`deploy/roll-set-env.sh` 补 `POLYMAS_GATEWAY_KEY`）。网关没设 key 时
+`POLYMAS_API_KEY` 为空、鉴权放行，自动注册也不会给 Pi 写 apiKey。
+
+手动配置仍然兼容（显式 `[agent.pi.providers.polymas]` 永远优先，自动注册
+不会覆盖同名供应方）：
 
 ```toml
 [agent.pi.providers.polymas]
@@ -93,16 +130,10 @@ base_url = "http://127.0.0.1:8402/v1"
 api = "openai-completions"
 api_key_env = "POLYMAS_GATEWAY_KEY"
 
-# 主模型
 provider = "polymas"
 model = "polymas"
-
-# 或只当 fallback
 # fallback_models = ["polymas/polymas"]
 ```
-
-密钥只写环境变量名；真值进 Ru41 进程环境（容器里用
-`deploy/roll-set-env.sh` 补 `POLYMAS_GATEWAY_KEY`）。
 
 ## 跟进上游修复（信封）
 

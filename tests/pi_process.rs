@@ -687,6 +687,36 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
 }
 
 #[test]
+fn provider_only_primary_endpoint_is_written_for_auto_gateway() {
+    // 自动接入把网关注册成「主供应方 + providers 条目」，但 [agent.pi] 顶层
+    // base_url 仍是空的。models_json 不能因此把它当成 Pi 内置 provider 跳过。
+    let mut providers = BTreeMap::new();
+    providers.insert(
+        "polymas".to_owned(),
+        PiProvider {
+            base_url: Some("http://127.0.0.1:18402/v1".into()),
+            api: Some("openai-completions".into()),
+            api_key_env: Some("POLYMAS_GATEWAY_KEY".into()),
+            input: vec!["text".into(), "image".into()],
+        },
+    );
+    let agent = PiAgent {
+        model: Some("polymas/polymas".into()),
+        provider: Some("polymas".into()),
+        providers,
+        ..Default::default()
+    };
+    let models = agent
+        .models_json("polymas/polymas", Some("polymas"))
+        .unwrap();
+    let provider = &models["providers"]["polymas"];
+    assert_eq!(provider["baseUrl"], "http://127.0.0.1:18402/v1");
+    assert_eq!(provider["api"], "openai-completions");
+    assert_eq!(provider["apiKey"], "$POLYMAS_GATEWAY_KEY");
+    assert_eq!(provider["models"][0]["id"], "polymas");
+}
+
+#[test]
 fn max_tokens_is_written_into_models_json() {
     // 2026-12-01 晚报任务 3 连败的根因：Pi 对自定义 provider 模型的输出上限
     // 默认 16384，推理模型的思考 token 与正文共用这份额度 ⇒ 思考烧光 ⇒

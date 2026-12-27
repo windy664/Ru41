@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use clap::Parser;
-use ru41::bootstrap::agents::{AgentOverrides, registry};
+use ru41::bootstrap::agents::{AgentOverrides, registry, registry_with_gateway};
 use ru41::bootstrap::assembly::{
     channel_command_handlers, default_notifier, default_notify_route, knowledge_service,
     notify_channels, qq_api, qq_image_consumers, scheduled_jobs, telegram_allowed_user_ids,
@@ -163,7 +163,11 @@ async fn main() -> Result<()> {
                 };
                 let state = ru41::ingress::http::ApiState::with_default_backend(
                     open_store(&store_config)?,
-                    Arc::new(registry(&config.agent, AgentOverrides::default())?),
+                    Arc::new(registry_with_gateway(
+                        &config.agent,
+                        gateway.as_ref().map(|_| &config.gateway),
+                        AgentOverrides::default(),
+                    )?),
                     token,
                     config.agent.default_backend().to_owned(),
                 )?
@@ -218,8 +222,14 @@ async fn main() -> Result<()> {
             no_sanitize,
             timeout_secs,
         } => {
-            let backends = registry(
+            // worker 是真正跑 Pi 的进程：网关启用时在 worker 内就地起一份，
+            // 并把自动注册的 Pi 供应方指向它。这样 `[gateway] enable = true`
+            // 就是完整接入，不要求 worker 能访问 serve 容器里的 127.0.0.1。
+            let gateway = ru41::gateway_process::GatewayProcess::start(&config.gateway)
+                .context("启动内嵌课程 AI 网关失败")?;
+            let backends = registry_with_gateway(
                 &config.agent,
+                gateway.as_ref().map(|_| &config.gateway),
                 AgentOverrides {
                     codex_bin,
                     codex_model: model,

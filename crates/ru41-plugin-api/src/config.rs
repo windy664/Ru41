@@ -77,11 +77,65 @@ pub struct GatewaySection {
     pub api_key_env: Option<String>,
     /// 启动等待网关就绪的秒数（默认 20）。
     pub start_timeout_secs: Option<u64>,
+    /// 自动把网关注册成 Pi 供应方（默认随 `enable` 开启）。
+    ///
+    /// 只注册供应方，不改模型策略：默认在 `[agent.pi]` **没配**
+    /// `provider` / `model` 时才把网关模型设为主模型；`pi_primary = true`
+    /// 强制设为主模型，`pi_fallback = true` 追加到 fallback 链，否则只作为
+    /// 可选模型出现在 `/backends` 的 `models` 里（任务级 `model` 可选用）。
+    pub pi: Option<bool>,
+    /// 自动注册的 Pi 供应方 id（默认 `polymas`）。
+    pub pi_provider: Option<String>,
+    /// 自动注册的 Pi 模型 id（默认取 polymas 的缺省模型 `polymas`）。
+    pub pi_model: Option<String>,
+    /// 自动注册时使用的 OpenAI 兼容 base_url（默认由 `listen` 推导为
+    /// `http://127.0.0.1:<port>/v1`；跨容器/远程网关用这个显式覆盖）。
+    pub pi_base_url: Option<String>,
+    /// 强制把网关模型设为主模型；缺省只在 `[agent.pi]` 未配置时自动设。
+    pub pi_primary: Option<bool>,
+    /// 把网关模型追加到 `[agent.pi].fallback_models`（默认关）。
+    pub pi_fallback: Option<bool>,
 }
 
 impl GatewaySection {
     pub fn is_enabled(&self) -> bool {
         self.enable.unwrap_or(false)
+    }
+
+    /// 是否自动注册 Pi 供应方；默认随 `enable` 开。
+    pub fn pi_enabled(&self) -> bool {
+        self.is_enabled() && self.pi.unwrap_or(true)
+    }
+
+    pub fn pi_provider_or_default(&self) -> String {
+        self.pi_provider
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "polymas".to_owned())
+    }
+
+    /// 自动注册的 base_url；缺省从监听地址推导，只绑 `0.0.0.0`/`[::]`
+    /// 时换成本机回环（Pi 子进程与网关同进程，连 0.0.0.0 在部分平台不通）。
+    pub fn pi_base_url_or_default(&self) -> String {
+        if let Some(url) = self.pi_base_url.clone().filter(|s| !s.trim().is_empty()) {
+            return url;
+        }
+        let listen = self.listen_or_default();
+        let (host, port) = listen
+            .rsplit_once(':')
+            .map(|(h, p)| (h.trim_matches(|c| c == '[' || c == ']'), p))
+            .unwrap_or((listen.as_str(), "18402"));
+        let host = match host {
+            "" | "0.0.0.0" => "127.0.0.1",
+            "::" | "[::]" => "::1",
+            other => other,
+        };
+        let host = if host.contains(':') {
+            format!("[{host}]")
+        } else {
+            host.to_owned()
+        };
+        format!("http://{host}:{port}/v1")
     }
 
     pub fn listen_or_default(&self) -> String {

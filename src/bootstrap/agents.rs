@@ -1,6 +1,7 @@
 //! 根据启动配置装配底座；入口层无需了解协议或具体构造细节。
 use crate::{
     adapters::agent::codex::{CodexAgent, SandboxMode},
+    bootstrap::config::GatewaySection,
     ports::agent::BackendRegistry,
 };
 use anyhow::Result;
@@ -62,8 +63,20 @@ fn pi_providers(
         .collect()
 }
 
+/// 不接网关的装配入口（CLI/旧调用方）。
 pub fn registry(
     agents: &super::config::AgentSection,
+    overrides: AgentOverrides,
+) -> Result<BackendRegistry> {
+    registry_with_gateway(agents, None, overrides)
+}
+
+/// 装配底座；`gateway` 传入**已启用且已启动**的网关配置时，自动把它注册成
+/// Pi 供应方（供应方 + 模型清单），不再要求手写
+/// `[agent.pi.providers.polymas]`。是否改主模型/fallback 由 `[gateway].pi_*` 决定。
+pub fn registry_with_gateway(
+    agents: &super::config::AgentSection,
+    gateway: Option<&GatewaySection>,
     overrides: AgentOverrides,
 ) -> Result<BackendRegistry> {
     let codex = codex_agent(
@@ -120,10 +133,62 @@ pub fn registry(
         } else {
             bin
         };
+        let mut model = pi.model.clone();
+        let mut provider = pi.provider.clone();
+        let mut providers = pi_providers(pi);
+        let mut fallback_models = pi.fallback_models.clone();
+        let mut extra_models = Vec::new();
+        if let Some(gateway) = gateway.filter(|gateway| gateway.pi_enabled()) {
+            let provider_id = gateway.pi_provider_or_default();
+            let model_id = gateway
+                .pi_model
+                .clone()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| polymas::openai::DEFAULT_MODEL_ID.to_owned());
+            let label = format!("{provider_id}/{model_id}");
+            let api_key_env = {
+                let name = gateway.api_key_env_or_default();
+                std::env::var(&name)
+                    .ok()
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty())
+                    .map(|_| name)
+            };
+            providers.entry(provider_id.clone()).or_insert_with(|| {
+                crate::adapters::agent::pi::PiProvider {
+                    base_url: Some(gateway.pi_base_url_or_default()),
+                    api: Some("openai-completions".to_owned()),
+                    api_key_env,
+                    input: pi.input.clone(),
+                }
+            });
+            let primary_unset = provider
+                .as_deref()
+                .is_none_or(|value| value.trim().is_empty())
+                && model.as_deref().is_none_or(|value| value.trim().is_empty());
+            // 默认只在 [agent.pi] 完全没配模型时自动当主模型；显式配置的主模型
+            // 一律不覆盖。想强制/追加分别用 pi_primary / pi_fallback。
+            let auto_primary = gateway.pi_primary.is_none() && primary_unset;
+            if gateway.pi_primary == Some(true) || auto_primary {
+                provider = Some(provider_id.clone());
+                model = Some(model_id.clone());
+            } else {
+                let already_primary = provider.as_deref() == Some(provider_id.as_str())
+                    && model.as_deref() == Some(model_id.as_str());
+                if gateway.pi_fallback.unwrap_or(false) {
+                    if !fallback_models.iter().any(|item| item == &label) {
+                        fallback_models.push(label.clone());
+                    }
+                } else if !already_primary && !extra_models.contains(&label) {
+                    // 只挂目录：任务级 model 可选，但不改默认链。
+                    extra_models.push(label.clone());
+                }
+            }
+        }
         let base = crate::adapters::agent::pi::PiAgent {
             executable,
-            model: pi.model.clone(),
-            provider: pi.provider.clone(),
+            model: model.clone(),
+            provider: provider.clone(),
             base_url: pi.base_url.clone(),
             api: pi.api.clone(),
             api_key_env: pi.api_key_env.clone(),
@@ -132,8 +197,9 @@ pub fn registry(
             tools: pi.tools.clone(),
             extensions: pi.extensions.clone(),
             extra_env: pi.extra_env.clone(),
-            fallback_models: pi.fallback_models.clone(),
-            providers: pi_providers(pi),
+            fallback_models: fallback_models.clone(),
+            providers: providers.clone(),
+            extra_models: extra_models.clone(),
             input: pi.input.clone(),
             max_tokens: pi.max_tokens,
             reasoning: pi.reasoning,
@@ -148,8 +214,8 @@ pub fn registry(
                 session: true,
                 ..crate::adapters::agent::pi::PiAgent {
                     executable: pi.bin.clone().unwrap_or_else(|| PathBuf::from("pi")),
-                    model: pi.model.clone(),
-                    provider: pi.provider.clone(),
+                    model,
+                    provider,
                     base_url: pi.base_url.clone(),
                     api: pi.api.clone(),
                     api_key_env: pi.api_key_env.clone(),
@@ -158,8 +224,9 @@ pub fn registry(
                     tools: pi.tools.clone(),
                     extensions: pi.extensions.clone(),
                     extra_env: pi.extra_env.clone(),
-                    fallback_models: pi.fallback_models.clone(),
-                    providers: pi_providers(pi),
+                    fallback_models,
+                    providers,
+                    extra_models,
                     input: pi.input.clone(),
                     max_tokens: pi.max_tokens,
                     reasoning: pi.reasoning,
@@ -189,8 +256,9 @@ pub fn chat_backend(agents: &super::config::AgentSection, requested: Option<Stri
 
 #[cfg(test)]
 mod tests {
-    use super::chat_backend;
-    use crate::bootstrap::config::AgentSection;
+    use super::{chat_backend, registry_with_gateway};
+    use crate::bootstrap::agents::AgentOverrides;
+    use crate::bootstrap::config::{AgentSection, GatewaySection};
 
     #[test]
     fn chat_uses_session_variant_only_when_session_is_enabled() {
@@ -203,5 +271,73 @@ mod tests {
             chat_backend(&agents, Some("pi-session".into())),
             "pi-session"
         );
+    }
+
+    fn pi_agents() -> AgentSection {
+        let mut agents = AgentSection::default();
+        agents.pi.enabled = true;
+        agents
+    }
+
+    fn enabled_gateway() -> GatewaySection {
+        GatewaySection {
+            enable: Some(true),
+            listen: Some("127.0.0.1:18402".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn gateway_auto_registers_pi_model_when_nothing_is_configured() {
+        let agents = pi_agents();
+        let gateway = enabled_gateway();
+        let registry =
+            registry_with_gateway(&agents, Some(&gateway), AgentOverrides::default()).unwrap();
+        let descriptor = registry.get("pi").unwrap().descriptor();
+        assert_eq!(descriptor.model.as_deref(), Some("polymas"));
+        assert!(descriptor.models.iter().any(|m| m == "polymas/polymas"));
+    }
+
+    #[test]
+    fn gateway_does_not_override_explicit_primary_but_stays_selectable() {
+        let mut agents = pi_agents();
+        agents.pi.provider = Some("intern".into());
+        agents.pi.model = Some("Sage-S2.1-Flash".into());
+        let gateway = enabled_gateway();
+        let registry =
+            registry_with_gateway(&agents, Some(&gateway), AgentOverrides::default()).unwrap();
+        let descriptor = registry.get("pi").unwrap().descriptor();
+        assert_eq!(descriptor.model.as_deref(), Some("Sage-S2.1-Flash"));
+        assert!(descriptor.models.iter().any(|m| m == "polymas/polymas"));
+    }
+
+    #[test]
+    fn disabled_gateway_does_not_touch_pi() {
+        let agents = pi_agents();
+        let mut gateway = enabled_gateway();
+        gateway.enable = Some(false);
+        let registry =
+            registry_with_gateway(&agents, Some(&gateway), AgentOverrides::default()).unwrap();
+        let descriptor = registry.get("pi").unwrap().descriptor();
+        assert_eq!(descriptor.model, None);
+        assert!(!descriptor.models.iter().any(|m| m == "polymas/polymas"));
+    }
+
+    #[test]
+    fn gateway_base_url_is_derived_from_listen_and_never_binds_wildcard() {
+        let mut gateway = enabled_gateway();
+        assert_eq!(
+            gateway.pi_base_url_or_default(),
+            "http://127.0.0.1:18402/v1"
+        );
+        gateway.listen = Some("0.0.0.0:19000".into());
+        assert_eq!(
+            gateway.pi_base_url_or_default(),
+            "http://127.0.0.1:19000/v1"
+        );
+        gateway.listen = Some("[::]:19000".into());
+        assert_eq!(gateway.pi_base_url_or_default(), "http://[::1]:19000/v1");
+        gateway.pi_base_url = Some("http://ru41-api:4141/v1".into());
+        assert_eq!(gateway.pi_base_url_or_default(), "http://ru41-api:4141/v1");
     }
 }
