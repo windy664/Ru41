@@ -388,10 +388,11 @@ fn session_id_for(
     resume_session_id: Option<&str>,
 ) -> Option<String> {
     options.session_dir.as_ref()?;
-    if let Some(id) = resume_session_id {
-        if id.starts_with("goose-") && id.len() <= 80 {
-            return Some(id.to_string());
-        }
+    if let Some(id) = resume_session_id
+        && id.starts_with("goose-")
+        && id.len() <= 80
+    {
+        return Some(id.to_string());
     }
     conversation_id.map(|id| format!("goose-{:016x}", fnv1a(id)))
 }
