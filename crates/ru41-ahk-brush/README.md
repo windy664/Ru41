@@ -36,5 +36,6 @@ docker run --rm -v "$PWD/../..:/repo" -w /repo/crates/ru41-ahk-brush rust:1.98-t
 ## 状态
 
 - 代码已对齐 `brush_ahk.py` 的登录/任务/播放流程。
-- 2026-12-27 实测：登录停在 CAS 登录页 —— **jwxt 的 CAS TGT 已过期**，Python
-  `brush_ahk.py` 同样失败；需要先 `ru41 jwxt login --captcha <答案>` 刷新 TGT 再验收。
+- 2026-12-27 实测（刷新 TGT 后）：Rust 登录成功（CASTGC → haoke-token），
+  `listTask` 拉到 15 个任务、待学视频 0 个；unit 运行成功。
+- 真实播放路径尚未验收：当前账号没有 progress<100 的 taskType=10 视频。
