@@ -124,8 +124,17 @@ crates/ru41-client/smoke.sh     # 端到端：空 HOME + 凭据库 + 真实插�
   改为跟随扩展名（wav/mp3/m4a/flac/ogg）。3 条单测（切段/重采样/坏输入）。
 - ffmpeg 只在「AMR/SILK 等 symphonia 不认识的输入」上仍是必需；常见格式
   不再需要外部二进制。
+- `plugins/youtube` 增加**纯 HTTP 采集**（`src/http.rs`）：频道列表走
+  `feeds/videos.xml`，元数据/字幕走 `watch` 页的 `ytInitialPlayerResponse`
+  + `timedtext`；默认 PATH 上的 `yt-dlp` 且无 cookies 时 **HTTP 优先、yt-dlp 兜底**，
+  显式指定其它二进制或配 cookies 时保持 yt-dlp 优先。`ffprobe` 也不再必需
+  （`audio_slice::probe_duration_secs`）。
+  本地固定页面快照回归：`plugins/youtube/tests/http_sources.rs`（列表/元数据/字幕
+  + HTTP 失败回退 yt-dlp）。实测本机 `list=5 meta=5`；数据中心 IP 上 timedtext
+  被风控返回空，按设计回退——字幕解析/流程由快照用例兜住。
 
-这是 M3「外部依赖归零」的前两项；yt-dlp / git 仍是下一步。
+这是 M3「外部依赖归零」的三项：OOXML、ffmpeg 切片、yt-dlp（常见路径）；
+`git` 仍是下一步。
 
 ### 3.2 调度语义（`runtime::engine::schedule`）
 
@@ -240,8 +249,8 @@ crates/ru41-client/smoke.sh
 - 只编入 5 个「纯 HTTP / 本地 git」插件；依赖 Node/Python/ffmpeg 的
   （lecture / youtube / course-brush 等）还没静态化，属于 M3。
   M3 已起步：Office 附件改纯 Rust 提取（`crates/ooxml-text`）、lecture 音频切片
-  改纯 Rust（`crates/audio-slice`，ffmpeg 仅作未知格式兜底），见 §3.1.1；
-  yt-dlp（youtube）与 git 仍未替换。
+  改纯 Rust（`crates/audio-slice`，ffmpeg 仅作未知格式兜底）、youtube 列表/元数据/
+  字幕改纯 HTTP（yt-dlp 降级为兜底），见 §3.1.1；`git` 仍未替换。
 - 服务安装命令 `ru41 service install`（现在只给示例 unit）。
 - 原生 agent 替换 pi/codex（M3）。
 - 移动端目标：已证明「单进程 + 无 dlopen + 平台目录 + 凭据库」可行，差

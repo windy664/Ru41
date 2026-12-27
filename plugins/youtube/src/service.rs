@@ -126,11 +126,23 @@ pub struct YoutubeTracker {
 
 impl YoutubeTracker {
     pub fn new(store: Arc<dyn TaskStore>, config: YoutubeConfig) -> Self {
-        let client = YtDlpClient::new(
-            config.ytdlp_bin.clone(),
-            config.proxy_url.clone(),
-            config.ytdlp_cookies.clone(),
-        );
+        // 装配策略：默认 PATH 上的 yt-dlp + 无 cookies ⇒ 纯 HTTP 优先、yt-dlp 兜底
+        // （客户端/无 Python 环境根本没有 yt-dlp）。显式指定了其它二进制或配了
+        // cookies（登录态/年龄限制）时保持 yt-dlp 优先，HTTP 拿不到 captionTracks。
+        let use_http = config.ytdlp_bin == "yt-dlp" && config.ytdlp_cookies.is_none();
+        let client = if use_http {
+            YtDlpClient::auto(
+                config.ytdlp_bin.clone(),
+                config.proxy_url.clone(),
+                config.ytdlp_cookies.clone(),
+            )
+        } else {
+            YtDlpClient::new(
+                config.ytdlp_bin.clone(),
+                config.proxy_url.clone(),
+                config.ytdlp_cookies.clone(),
+            )
+        };
         Self {
             store,
             client,

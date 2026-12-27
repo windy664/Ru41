@@ -131,7 +131,7 @@ A 类可以直接进客户端；B/C/D 是本节要解决的技术改造；E 不�
 | `git`×6（`src/adapters/vault.rs`） | `gitoxide`/`git2` 纯 Rust；或桌面保留 git、移动端禁用同步 | 中 |
 | `ffmpeg`（lecture 切片/转码） | ✅ `crates/audio-slice`（symphonia 解码 + 重采样 → 16k 单声道 WAV）已实现并回退；AMR/SILK 仍需 ffmpeg | 中 |
 | 本地 ASR 兜底 | 已有云端路径：OpenAI 兼容 `/audio/transcriptions`（`plugins/lecture/src/config.rs`），BYOK 直接用 | 低 |
-| `yt-dlp`（youtube 列表/字幕） | Rust HTTP 实现（频道 RSS + timedtext）；必要时桌面随包 yt-dlp | 中 |
+| `yt-dlp`（youtube 列表/字幕） | ✅ `plugins/youtube/src/http.rs`（频道 RSS + player response + timedtext）已实现并回退；数据中心 IP 的字幕风控仍可能回退 yt-dlp | 中 |
 | `pandoc`/`soffice`/`python-openpyxl`（zhihuishu 附件转 md） | ✅ `crates/ooxml-text`（`zip` + `quick-xml`）已实现并可回退；渲染交 UI | 中 |
 | `tingwu` 子进程（插件间通道） | 插件改为同进程 trait 调用（静态链接后不再有 cdylib 隔离） | 低 |
 
