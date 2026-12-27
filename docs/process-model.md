@@ -154,6 +154,11 @@ crates/ru41-client/smoke.sh     # 端到端：空 HOME + 凭据库 + 真实插�
 字段：`last_started / last_finished / next_due / last_status / last_error /
 last_duration_ms / runs / failures / missed`。
 
+**单 job 装配失败不拖垮引擎**：`--jobs` 里某个 job 的 tracker 构造失败（缺凭证、
+缺配置、插件没加载）会被记成「每轮失败」的 runner，账本标 `error`，其余 job 照常
+调度——合并部署后一个坏配置不能让整台机器停摆。`todo-remind` 保持旧 `todo`
+容器的约定：读 `RU41_TODO_NOTIFY_TARGET`（显式 `--target` 优先）。
+
 状态取值：`idle`（本次进程还没轮到）、`running`（被中断时会停在这里，
 `engine status` 标 `interrupted`）、`ok`、`error`、`timeout`、`panic`。
 
@@ -200,9 +205,12 @@ insert-or-ignore，用它写账本会让时间永远停在第一次（既有踩�
 
 1. **（本分支）引擎可用，但不动部署**：`compose.yaml` / `roll.sh` 原样保留，
    30 个容器照跑。引擎与旧容器共用同一个 `state.db` 也不冲突（账本是新增 kind）。
-2. **已成默认**（2026-12-28）：`deploy/compose.yaml` 里 `rss/papers/jobs/events`
-   已由 1 个 `engine` 服务承载，其余服务原样。回滚用 `deploy/rollback-engine.sh`
-   （停 engine + 拉起 4 个 per-job 容器，无数据迁移）。
+2. **已成默认**（2026-12-28）：`deploy/compose.yaml` 里 17 个单 job 容器
+   （rss/papers/jobs/events、ecard/compshare/jwxt/jwxt-courses、chaoxing-work/
+   chaoxing-schedule、class-remind、todo-remind、programs/research/competitions/
+   projects/homework/pagewatch）已由 1 个 `engine` 服务承载，其余服务原样。
+   回滚用 `deploy/rollback-engine.sh`（停 engine + 按 `schedule run <job>` 逐个拉起
+   per-job 容器，无数据迁移）。
 3. **换守护**：最后几个容器换成宿主进程 + 监督层；
    `deploy/compose.yaml` 退役。
 

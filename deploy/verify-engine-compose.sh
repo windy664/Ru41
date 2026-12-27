@@ -15,7 +15,17 @@ ROOT="$(cd "$HERE/.." && pwd)"
 WORK="${WORK:-$(mktemp -d /tmp/ru41-compose-engine.XXXXXX)}"
 BIN="${RU41_BIN:-$ROOT/target/release/ru41}"
 PLUGINS="${RU41_PLUGIN_DIR:-$ROOT/plugins/target-plugins/release}"
-JOBS="${JOBS:-jobs,papers,events,rss}"
+# 默认从默认部署文件里读 engine 的 --jobs，保证「验证的就是部署的」。
+if [[ -z "${JOBS:-}" ]]; then
+  JOBS="$(python3 - "$ROOT/deploy/compose.yaml" <<'PYEOF'
+import re, sys
+text = open(sys.argv[1]).read()
+match = re.search(r'^\s*- (jobs,[a-z0-9,-]+)$', text, re.M)
+print(match.group(1).strip() if match else "")
+PYEOF
+)"
+fi
+[[ -n "$JOBS" ]] || { echo "读不到 engine 的 --jobs（设置 JOBS）" >&2; exit 1; }
 
 [[ -x "$BIN" ]] || { echo "找不到二进制：$BIN（设置 RU41_BIN，先 cargo build --release --bin ru41）" >&2; exit 1; }
 [[ -d "$PLUGINS" ]] || { echo "找不到插件目录：$PLUGINS（设置 RU41_PLUGIN_DIR）" >&2; exit 1; }
@@ -129,27 +139,32 @@ snapshot() {
   done < <(find "$WORK/vault" -type f -name '*.md' -not -path '*/.git/*' | sort)
 }
 
-# --- 形态 A：engine 一个容器跑 4 个 job -----------------------------------
+# --- 形态 A：engine 一个容器跑全部 job ------------------------------------
 echo
 echo "=== A. engine 容器（1 个进程）"
+# 有未配置凭证的 job 是预期的：允许非零退出，后面逐 job 对比状态。
 compose run --rm --no-deps -e RU41_DB="$WORK/data/engine.db" engine \
-  engine run --jobs "$JOBS" --once > "$WORK/engine.json" 2> "$WORK/engine.err"
+  engine run --jobs "$JOBS" --once > "$WORK/engine.json" 2> "$WORK/engine.err" || true
 cat "$WORK/engine.json"
 snapshot "$WORK/vault-engine.txt"
 echo "--- engine 账本"
 compose run --rm --no-deps -e RU41_DB="$WORK/data/engine.db" engine engine status \
   > "$WORK/engine-status.json" 2>/dev/null
-grep -E '"name"|"last_status"|"runs"' "$WORK/engine-status.json"
+grep -E '"name"|"last_status"|"runs"' "$WORK/engine-status.json" || true
 
 # --- 形态 B：逐容器（每个 job 一个容器、一轮 poll） ------------------------
 echo
-echo "=== B. 逐容器（每个 job 一个容器）"
+echo "=== B. 逐容器（每个 job 一个容器，串行共用同一份 vault/db）"
 git -C "$WORK/vault" checkout -q -- . && git -C "$WORK/vault" clean -fdq
+: > "$WORK/containers-status.txt"
 for job in ${JOBS//,/ }; do
-  echo "--- $job"
-  compose run --rm --no-deps -e RU41_DB="$WORK/data/containers.db" engine "$job" poll \
-    > "$WORK/poll-$job.json" 2> "$WORK/poll-$job.err" \
-    && echo "$job poll ok" || { echo "$job poll FAILED"; tail -5 "$WORK/poll-$job.err"; }
+  if compose run --rm --no-deps -e RU41_DB="$WORK/data/containers.db" engine \
+      engine run --jobs "$job" --once > "$WORK/poll-$job.json" 2> "$WORK/poll-$job.err"; then
+    echo "$job ok" >> "$WORK/containers-status.txt"
+  else
+    echo "$job error" >> "$WORK/containers-status.txt"
+    echo "--- $job FAILED（与 engine 模式逐项对比）"
+  fi
 done
 snapshot "$WORK/vault-containers.txt"
 
@@ -173,9 +188,29 @@ CONTAINER_TASKS=$(count_tasks "$WORK/data/containers.db")
 echo "engine: $ENGINE_TASKS 个任务；逐容器: $CONTAINER_TASKS 个任务"
 
 echo
-echo "=== engine 报告里的状态"
-grep -c '"status": "ok"' "$WORK/engine.json" | xargs -I{} echo "ok job：{}/4"
+echo "=== 逐 job 状态对比（engine vs 每 job 一个容器）"
+python3 - "$WORK/engine.json" "$WORK/containers-status.txt" <<'PYEOF'
+import json, sys
+engine = json.load(open(sys.argv[1]))
+engine_status = {job["name"]: job["status"] for job in engine["jobs"]}
+container_status = {}
+for line in open(sys.argv[2]):
+    name, status = line.split()
+    container_status[name] = status
+mismatch = []
+for name in sorted(engine_status):
+    a = engine_status[name]
+    b = "ok" if container_status.get(name) == "ok" else "error"
+    mark = "==" if a == b else "!="
+    print(f"  {name:20} engine={a:8} container={b:8} {mark}")
+    if a != b:
+        mismatch.append(name)
+ok = sum(1 for s in engine_status.values() if s == "ok")
+print(f"engine ok: {ok}/{len(engine_status)}；不一致: {mismatch if mismatch else '无'}")
+if mismatch:
+    sys.exit(1)
+PYEOF
 
 echo
 echo "=== 保留现场：$WORK"
-echo "回滚：RU41_VAULT_PATH=... deploy/rollback-engine.sh（停 engine + 拉起 4 个 per-job 容器，无数据迁移）。"
+echo "回滚：RU41_VAULT_PATH=... deploy/rollback-engine.sh（停 engine + 按 --jobs 逐个拉起 per-job 容器，无数据迁移）。"

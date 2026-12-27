@@ -1121,15 +1121,36 @@ fn build_engine_jobs(
                     .map(|(_, interval)| *interval)
             })
             .unwrap_or(300);
-        let Some(runner) =
-            engine_runner(config, store.clone(), &name, channel, target, interval_secs)?
-        else {
-            if entry.is_none() {
-                anyhow::bail!("未知任务 {name}（`ru41 engine list` 查看注册表）");
-            }
-            eprintln!("[engine] 跳过 {name}（注册表里有条目，但没有可执行的轮询入口）");
-            continue;
-        };
+        // 单个 job 的配置/装配错误不能拖垮整个引擎（合并部署后一个坏配置
+        // 会让共享进程起不来）。这里记成「每轮立即失败」的 runner：账本里
+        // 如实标 error，其他任务照常调度。
+        let runner =
+            match engine_runner(config, store.clone(), &name, channel, target, interval_secs) {
+                Ok(Some(runner)) => runner,
+                Ok(None) => {
+                    let message = if entry.is_none() {
+                        format!("任务 {name} 不在注册表里（插件未加载或未安装？）")
+                    } else {
+                        format!("任务 {name} 没有可执行的轮询入口")
+                    };
+                    // 合并部署下「某个插件没加载」不该让整台机器停摆：记成每轮失败。
+                    eprintln!("[engine] {message}，按每轮失败处理、不阻断其他任务");
+                    engine::runner_fn(move || {
+                        let message = message.clone();
+                        async move { Err(anyhow::anyhow!("{message}")) }
+                    })
+                }
+                Err(error) => {
+                    let message = format!("{error:#}");
+                    eprintln!(
+                        "[engine] {name} 装配失败，按每轮失败处理、不阻断其他任务：{message}"
+                    );
+                    engine::runner_fn(move || {
+                        let message = message.clone();
+                        async move { Err(anyhow::anyhow!("{message}")) }
+                    })
+                }
+            };
         specs.push(JobSpec::new(name, interval_secs, runner));
     }
     Ok(specs)
@@ -1151,7 +1172,14 @@ fn engine_runner(
     }
     if name == "todo-remind" {
         let options = config.todo.options()?;
-        let route = todo_notify_route(config, channel.to_owned(), target.map(str::to_owned))?;
+        // 旧部署里 todo 容器用 `--target $RU41_TODO_NOTIFY_TARGET`；合并进 engine
+        // 之后保持这个环境变量约定（显式 --target 优先）。
+        let env_target = std::env::var("RU41_TODO_NOTIFY_TARGET")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let target = target.map(str::to_owned).or(env_target);
+        let route = todo_notify_route(config, channel.to_owned(), target)?;
         let deliverer = Arc::new(ru41::bootstrap::assembly::proactive_dispatcher(
             config,
             store.clone(),

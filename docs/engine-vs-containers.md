@@ -82,13 +82,18 @@ events/jobs/papers/rss enabled=True
 ## 5. 生产灰度步骤（可回滚）
 
 **`deploy/compose.yaml` 已是 engine 版默认部署**（2026-12-28）：
-删掉了 `rss / papers / jobs / events` 四个服务、换成一个 `engine` 服务，其余原样。
+删掉了 17 个单 job 服务（rss/papers/jobs/events、ecard/compshare/jwxt/jwxt-courses、
+chaoxing-work/chaoxing-schedule、class-remind、todo-remind、programs/research/
+competitions/projects/homework/pagewatch）、换成一个 `engine` 服务，其余原样
+（服务数 32 → 15）。
 本地已用 `docker compose` 跑过（`deploy/verify-engine-compose.sh`）：
 
-- engine 容器一轮 4/4 job `ok`，账本 4 条；
-- 与「每个 job 一个容器」的一轮 poll 对比：vault 里 3 个 markdown 文件
-  内容哈希完全一致，入队任务数一致（差异只有插件内部游标 `.jobs-state.json`，
-  它记录「哪些 JD 已补全」，两轮之间本来就会变）。
+- engine 容器一次跑 18 个 job：12 个 `ok`，6 个因缺凭证/配置 `error`
+  （ecard/compshare/chaoxing-schedule/class-remind/homework/pagewatch）；
+- 与「每个 job 一个容器」逐项对比：**18 个 job 的 ok/error 完全一致**
+  （`jobs` 有一次上游 408 抖动，重跑后一致），vault 里 8 个 markdown 文件
+  内容哈希完全一致；
+- 任务数一致；差异只有插件内部游标（不是产出）。
 
 回滚脚本：`deploy/rollback-engine.sh`（按 compose 标签停 engine，再按原挂载/命令
 拉起 4 个 per-job 容器；共用 `state.db` 安全）。

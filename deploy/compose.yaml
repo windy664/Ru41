@@ -81,6 +81,19 @@ services:
       - ../plugins.d:/etc/ru41/plugins.d:ro
       # jobs / events 写 Vault 总览；与 obsidian 容器同一路径。
       - ${RU41_VAULT_PATH:?set RU41_VAULT_PATH to the vault clone dir}:/vault
+    # 凭证仍只走环境变量；空值 = 未配置（对应 job 按「未就绪」处理）。
+    # todo-remind 的 target 与旧 todo 容器同名，engine 会读这个环境变量。
+    environment:
+      RU41_CONFIG: /etc/ru41/ru41.toml
+      RU41_DB: /data/state.db
+      RU41_TODO_NOTIFY_TARGET: ${RU41_TODO_NOTIFY_TARGET:-}
+      RU41_ECARD_USERNAME: ${RU41_ECARD_USERNAME:-}
+      RU41_ECARD_PASSWORD: ${RU41_ECARD_PASSWORD:-}
+      RU41_JWXT_USERNAME: ${RU41_JWXT_USERNAME:-}
+      RU41_JWXT_PASSWORD: ${RU41_JWXT_PASSWORD:-}
+      RU41_XXT_PHONE: ${RU41_XXT_PHONE:-}
+      RU41_XXT_PASSWORD: ${RU41_XXT_PASSWORD:-}
+      RU41_COMPSHARE_COOKIE: ${RU41_COMPSHARE_COOKIE:-}
     command:
       - --config
       - /etc/ru41/ru41.toml
@@ -89,9 +102,9 @@ services:
       - engine
       - run
       - --jobs
-      - jobs,papers,events,rss
+      - jobs,papers,events,rss,ecard,compshare,jwxt,jwxt-courses,chaoxing-work,chaoxing-schedule,class-remind,todo-remind,programs,research,competitions,projects,homework,pagewatch
       - --concurrency
-      - "3"
+      - "5"
       - --timeout-secs
       - "1800"
   notify:
@@ -106,25 +119,6 @@ services:
     volumes: *ru41-volumes
     command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "qq", "run"]
 
-  ecard:
-    <<: *ru41-common
-    profiles: [ecard]
-    volumes: *ru41-volumes
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "ecard", "run"]
-
-  compshare:
-    <<: *ru41-common
-    profiles: [compshare]
-    volumes: *ru41-volumes
-    environment:
-      RU41_CONFIG: /etc/ru41/ru41.toml
-      RU41_DB: /data/state.db
-      RU41_COMPSHARE_COOKIE: ${RU41_COMPSHARE_COOKIE:?set RU41_COMPSHARE_COOKIE}
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "compshare", "run"]
-
-  # 学习通容器：除了签到/作业，还兼任笔记同步（[notes].backend = chaoxing）。
-  # 不新增容器：同一个容器里跑两个常驻进程（chaoxing run + notes job），
-  # 两者共享 /data 下的 cookies.json 与 state.db；笔记同步需要 /vault。
   chaoxing:
     <<: *ru41-common
     profiles: [chaoxing]
@@ -146,56 +140,6 @@ services:
           /usr/local/bin/ru41 --config /etc/ru41/ru41.toml --db /data/state.db schedule run notes &
         wait
 
-  jwxt:
-    <<: *ru41-common
-    profiles: [jwxt]
-    volumes: *ru41-volumes
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "jwxt", "run"]
-
-  # 课程信息.md（课表 + 考试安排）同步：只读 state.db 里的课表/考试快照，
-  # 不需要教务凭证；必须挂 Vault 才能写学期根目录。
-  jwxt-courses:
-    <<: *ru41-common
-    profiles: [jwxt]
-    volumes:
-      - ../ru41.toml:/etc/ru41/ru41.toml:ro
-      - ../.ru41:/data
-      - ../.ru41/plugins:/etc/ru41/plugins:ro
-      - ../plugins.d:/etc/ru41/plugins.d:ro
-      - ${RU41_VAULT_PATH:?set RU41_VAULT_PATH to the vault clone dir}:/vault
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "schedule", "run", "jwxt-courses"]
-
-  chaoxing-work:
-    <<: *ru41-common
-    profiles: [chaoxing]
-    volumes: *ru41-volumes
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "schedule", "run", "chaoxing-work"]
-
-  # 本地行程/课表 → 学习通日程的单向镜像（默认 10 分钟一轮）。
-  chaoxing-schedule:
-    <<: *ru41-common
-    profiles: [chaoxing]
-    volumes: *ru41-volumes
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "schedule", "run", "chaoxing-schedule"]
-
-  todo:
-    <<: *ru41-common
-    profiles: [todo]
-    volumes: *ru41-volumes
-    command:
-      - "--config"
-      - "/etc/ru41/ru41.toml"
-      - "--db"
-      - "/data/state.db"
-      - todo
-      - remind
-      - "--channel"
-      - "qq"
-      - "--target"
-      - "${RU41_TODO_NOTIFY_TARGET:?set RU41_TODO_NOTIFY_TARGET, e.g. user:openid}"
-
-  # YouTube 英语学习闭环：频道轮询（出预习单）+ 复习闭环（词块间隔重复 + 后测）。
-  # 镜像需含 yt-dlp；两个 job 各自常驻（内部按间隔幂等轮询）。
   youtube:
     <<: *ru41-common
     profiles: [youtube]
@@ -210,23 +154,6 @@ services:
 
   # 课程提醒（课前 20 分钟）：独立的 PollJob，启动时补发停机期间错过的课。
   # 与 todo-remind 分离：todo 只管 todo，课程提醒走自己的调度。
-  class-remind:
-    <<: *ru41-common
-    profiles: [jwxt]
-    volumes: *ru41-volumes
-    command:
-      - "--config"
-      - "/etc/ru41/ru41.toml"
-      - "--db"
-      - "/data/state.db"
-      - schedule
-      - run
-      - class-remind
-
-  # 课堂录音转写：ffmpeg 切片 → ASR 转写 → 入队 agent 整理笔记。
-  # ⚠️ **必须挂载 Vault**：入队前要解析课表课程名对应的真实课程目录
-  # （2026-12-01 实测：没挂 /vault ⇒ 解析读不到目录 ⇒ prompt 里留
-  #  <课程目录> 占位符 ⇒ agent 仍要自己 ls/grep 找目录，多跑 2~4 轮）。
   lecture:
     <<: *ru41-common
     profiles: [lecture]
@@ -292,80 +219,6 @@ services:
 
   # 岗位总览：面灵职位表筛选（实习+校招、只留技术岗）→ vault 岗位总览.md，
   # 跨轮合并状态扩窗口（面灵首页只有最新 50 条），[ru41] 自提交，需挂载 Vault。
-  programs:
-    <<: *ru41-common
-    profiles: [programs]
-    volumes:
-      - ../ru41.toml:/etc/ru41/ru41.toml:ro
-      - ../.ru41:/data
-      - ${RU41_VAULT_PATH:?set RU41_VAULT_PATH to the vault clone dir}:/vault
-      - ../.ru41/plugins:/etc/ru41/plugins:ro
-      - ../plugins.d:/etc/ru41/plugins.d:ro
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "programs", "run"]
-
-  # 科研机会总览：Mitacs/港校暑研/中科院科创等窗口倒计时 → vault 科研总览.md。
-  # 纯本地渲染（无网络依赖），[ru41] 自提交，需挂载 Vault。
-  research:
-    <<: *ru41-common
-    profiles: [research]
-    volumes:
-      - ../ru41.toml:/etc/ru41/ru41.toml:ro
-      - ../.ru41:/data
-      - ../.ru41/plugins:/etc/ru41/plugins:ro
-      - ../plugins.d:/etc/ru41/plugins.d:ro
-      - ${RU41_VAULT_PATH:?set RU41_VAULT_PATH to the vault clone dir}:/vault
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "research", "run"]
-
-  # 活动日程总览：茶思屋会议日历 → 科技向筛选 → vault 活动总览.md，
-  # [ru41] 自提交，需挂载 Vault；只沉淀 Obsidian，不推送通知。
-  competitions:
-    <<: *ru41-common
-    profiles: [competitions]
-    volumes:
-      - ../ru41.toml:/etc/ru41/ru41.toml:ro
-      - ../.ru41:/data
-      - ../.ru41/plugins:/etc/ru41/plugins:ro
-      - ../plugins.d:/etc/ru41/plugins.d:ro
-      - ${RU41_VAULT_PATH:?set RU41_VAULT_PATH to the vault clone dir}:/vault
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "competitions", "run"]
-
-  # 出站审计（P3+ observe-only）已拆除：域名级审计对「防信息穿越」主目标
-  # 无实质贡献（内容在 TLS 内不可见），代码留存于 git 历史（5a29ec0~39fecb7），
-  # 需要时按历史恢复。相关容器/采集器/env 注入已下线。
-
-  # GitHub 项目卡片：拉 README 生成项目笔记，超期未动自动归档 → vault，需挂载 Vault。
-  projects:
-    <<: *ru41-common
-    profiles: [projects]
-    volumes:
-      - ../ru41.toml:/etc/ru41/ru41.toml:ro
-      - ../.ru41:/data
-      - ../.ru41/plugins:/etc/ru41/plugins:ro
-      - ../plugins.d:/etc/ru41/plugins.d:ro
-      - ${RU41_VAULT_PATH:?set RU41_VAULT_PATH to the vault clone dir}:/vault
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "projects", "run"]
-
-
-  # 作业聚合：汇总各课程平台（超星/智慧树/微助教）作业状态，QQ 命令与提醒。
-  homework:
-    <<: *ru41-common
-    profiles: [homework]
-    volumes: *ru41-volumes
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "homework", "run"]
-
-  # 页面监控：盯没有 RSS 的机会源头页面（赛事官网/公告页），内容变更即通知。
-  pagewatch:
-    <<: *ru41-common
-    profiles: [pagewatch]
-    volumes: *ru41-volumes
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "pagewatch", "run"]
-
-  # BOSS 直聘爬取 sidecar：独立 Python 镜像（DrissionPage + chromium），
-  # 结果写 /data/boss_jobs.json 供 jobs 模块读取（[sources.jobs] boss_path）。
-  # restart: no —— 由宿主机 cron/systemd timer 触发（每天 9 点 / 21 点）：
-  #   docker compose -f deploy/compose.yaml run --rm boss-crawler
-  # 首次登录：docker compose run --rm boss-crawler python login.py，
-  # 二维码截图落在数据目录 boss_login_needed.png。
   boss-crawler:
     build: ../sidecar/boss-crawler
     image: boss-crawler:local
