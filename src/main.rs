@@ -107,7 +107,12 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     let output = match cli.command {
-        Command::Serve { listen, no_worker } => {
+        Command::Serve {
+            listen,
+            no_worker,
+            qq,
+            no_notify,
+        } => {
             #[cfg(feature = "http")]
             {
                 // 令牌优先级：环境变量 > 配置文件。
@@ -221,6 +226,48 @@ async fn main() -> Result<()> {
                 let worker_store = store.clone();
                 let worker_backends = backends.clone();
                 let worker_run_events = run_events.clone();
+                // 终态通知派发：QQ 模式由 bot 自带的 dispatcher 负责（要带 QQ 序号器），
+                // 否则在 serve 里跑一份独立循环（原 notify 容器）。
+                let notify_dispatcher: Option<NotifyDispatcher> = if qq || no_notify {
+                    None
+                } else {
+                    match notify_channels(&config, store.clone(), None, None) {
+                        Ok(channels) if !channels.is_empty() => Some(NotifyDispatcher {
+                            store: store.clone(),
+                            channels,
+                            batch: 20,
+                            interval: Duration::from_secs(2),
+                            silent_sources: config
+                                .notify
+                                .silent_sources
+                                .clone()
+                                .unwrap_or_default(),
+                            fanout: config.notify.fanout.clone().unwrap_or_default(),
+                        }),
+                        Ok(_) => {
+                            eprintln!(
+                                "[serve] 未配置通知渠道，跳过终态通知派发（--qq 或 [notify] 配置后启用）"
+                            );
+                            None
+                        }
+                        Err(error) => {
+                            eprintln!("[serve] 通知渠道装配失败，跳过派发：{error:#}");
+                            None
+                        }
+                    }
+                };
+                // QQ 网关（原 qq 容器）：装配失败只记日志，不拖垮 API。
+                let qq_runtime = if qq {
+                    match build_qq_runtime(&config, store.clone()) {
+                        Ok(bot) => Some(bot),
+                        Err(error) => {
+                            eprintln!("[serve] QQ 网关装配失败，仅提供 API：{error:#}");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
                 let state = ru41::ingress::http::ApiState::with_default_backend(
                     store,
                     backends,
@@ -291,6 +338,33 @@ async fn main() -> Result<()> {
                                 Err(error) => {
                                     eprintln!("[serve.worker] run_once 失败：{error:#}");
                                     tokio::time::sleep(Duration::from_secs(5)).await;
+                                }
+                            }
+                        }
+                    });
+                }
+                if let Some(dispatcher) = notify_dispatcher {
+                    let rx = shutdown.clone();
+                    tokio::spawn(async move {
+                        eprintln!("[serve] 终态通知派发已合并启动");
+                        if let Err(error) = dispatcher.run_loop(rx).await {
+                            eprintln!("[serve] 通知派发退出：{error:#}");
+                        }
+                    });
+                }
+                if let Some((bot, dispatcher)) = qq_runtime {
+                    let rx = shutdown.clone();
+                    tokio::spawn(async move {
+                        eprintln!("[serve] QQ 网关已合并启动（后台）");
+                        tokio::select! {
+                            result = bot.run(rx.clone()) => {
+                                if let Err(error) = result {
+                                    eprintln!("[serve] QQ 网关退出：{error:#}");
+                                }
+                            }
+                            result = dispatcher.run_loop(rx) => {
+                                if let Err(error) = result {
+                                    eprintln!("[serve] QQ 通知派发退出：{error:#}");
                                 }
                             }
                         }
@@ -1263,6 +1337,70 @@ fn engine_runner(
         ))));
     }
     Ok(None)
+}
+
+/// serve 内嵌 QQ 网关所需的装配（与 `ru41 qq run` 同构，单测不触网）。
+fn build_qq_runtime(
+    config: &Config,
+    store: Arc<dyn ru41::ports::storage::TaskStore>,
+) -> Result<(Arc<QqBot>, NotifyDispatcher)> {
+    let base_backend = config.agent.default_backend().to_owned();
+    let backend = ru41::bootstrap::agents::chat_backend(&config.agent, Some(base_backend.clone()));
+    // `ru41 qq run` 的凭证由 clap 从 env 读取；serve --qq 不走 clap，
+    // 这里补同样的环境变量兜底，容器里换 serve 后行为不变。
+    let env = |key: &str| std::env::var(key).ok().filter(|v| !v.trim().is_empty());
+    let api = Arc::new(qq_api(
+        &ru41::ingress::cli::QqCredentials {
+            app_id: config
+                .channel
+                .qq
+                .app_id
+                .clone()
+                .or_else(|| env("RU41_QQ_APP_ID")),
+            app_secret: config
+                .channel
+                .qq
+                .app_secret
+                .clone()
+                .or_else(|| env("RU41_QQ_APP_SECRET")),
+        },
+        config,
+    )?);
+    let command_handlers = channel_command_handlers(config, &base_backend)?;
+    let image_consumers = qq_image_consumers(config)?;
+    let sequencer = Arc::new(ReplySequencer::default());
+    let pricing = ru41::app::usage_report::Pricing::from_config(&config.pricing);
+    let ingress: Arc<dyn ru41::ports::ingress::ChatIngress> = Arc::new(
+        ru41::app::chat_ingress::TaskIngress::new(store.clone(), backend),
+    );
+    let bot = Arc::new(QqBot {
+        api: api.clone(),
+        store: store.clone(),
+        ingress,
+        bind_secret: config
+            .channel
+            .qq
+            .bind_secret
+            .clone()
+            .or_else(|| env("RU41_QQ_BIND_SECRET")),
+        command_handlers,
+        image_consumers,
+        sequencer: sequencer.clone(),
+        typing_sent_at: Mutex::new(HashMap::new()),
+        coalesce: Arc::new(Mutex::new(CoalesceState::default())),
+        pricing,
+    });
+    // QQ 模式的通知派发要带 QQ 序号器，保证被动回复 seq 不撞车。
+    let channels = notify_channels(config, store.clone(), Some(api), Some(sequencer))?;
+    let dispatcher = NotifyDispatcher {
+        store,
+        channels,
+        batch: 20,
+        interval: Duration::from_secs(2),
+        silent_sources: config.notify.silent_sources.clone().unwrap_or_default(),
+        fanout: config.notify.fanout.clone().unwrap_or_default(),
+    };
+    Ok((bot, dispatcher))
 }
 
 /// `ru41 service ...`：用户级服务安装/卸载/状态（不读配置、不加载插件）。

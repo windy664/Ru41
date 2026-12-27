@@ -228,9 +228,10 @@ insert-or-ignore，用它写账本会让时间永远停在第一次（既有踩�
    （rss/papers/jobs/events、ecard/compshare/jwxt/jwxt-courses、chaoxing-work/
    chaoxing-schedule、class-remind、todo-remind、programs/research/competitions/
    projects/homework/pagewatch、youtube/youtube-review/lecture、obsidian、blog）
-   已由 1 个 `engine` 服务承载；**worker 也已并入 `serve`**（同一进程跑 API +
-   后台任务执行器，`--no-worker` 可关闭）。其余服务：
-   serve/qq/notify/chaoxing/zhihuishu/boss-crawler/browser（8 个服务）。
+   已由 1 个 `engine` 服务承载；**worker / notify / qq 都已并入 `serve`**
+   （同一进程跑 API + 后台任务执行器 + 终态通知派发 + QQ 网关；
+   `--no-worker` / `--no-notify` / `--qq` 控制）。其余服务：
+   serve/chaoxing/zhihuishu/boss-crawler/browser（6 个服务）。
    回滚用 `deploy/rollback-engine.sh`（停 engine + 按 `schedule run <job>` 逐个拉起
    per-job 容器，无数据迁移）。
 3. **换守护**：最后几个容器换成宿主进程 + 监督层；

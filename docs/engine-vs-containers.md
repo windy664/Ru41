@@ -85,8 +85,8 @@ events/jobs/papers/rss enabled=True
 删掉了 23 个单 job 服务（rss/papers/jobs/events、ecard/compshare/jwxt/
 jwxt-courses、chaoxing-work/chaoxing-schedule、class-remind、todo-remind、
 programs/research/competitions/projects/homework/pagewatch、youtube/
-youtube-review/lecture、obsidian、blog），并把 `worker` 并入 `serve`，
-换成一个 `engine` 服务（服务数 32 → 8，不含网络）。
+youtube-review/lecture、obsidian、blog），并把 `worker` / `notify` / `qq` 并入 `serve`，
+换成一个 `engine` 服务（服务数 32 → 6，不含网络）。
 本地已用 `docker compose` 跑过（`deploy/verify-engine-compose.sh`）：
 
 - engine 容器一次跑 23 个 job：16 个 `ok`，7 个因缺凭证/配置 `error`

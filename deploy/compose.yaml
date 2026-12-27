@@ -77,18 +77,6 @@ services:
       - "5"
       - --timeout-secs
       - "1800"
-  notify:
-    <<: *ru41-common
-    profiles: [notify]
-    volumes: *ru41-volumes
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "notify"]
-
-  qq:
-    <<: *ru41-common
-    profiles: [qq]
-    volumes: *ru41-volumes
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "qq", "run"]
-
   chaoxing:
     <<: *ru41-common
     profiles: [chaoxing]
@@ -130,7 +118,12 @@ services:
       POLYMAS_COOKIE_FILE: /home/node/.local/share/polymas-openai/cookies.json
       MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
       INTERN_API_KEY: ${INTERN_API_KEY:-}
-    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "serve", "--listen", "0.0.0.0:4141"]
+      RU41_STREAM_THINKING: "1"
+      # QQ 网关（原 qq 容器）凭证；空值 = 不启用（serve 只提供 API/worker）。
+      RU41_QQ_APP_ID: ${RU41_QQ_APP_ID:-}
+      RU41_QQ_APP_SECRET: ${RU41_QQ_APP_SECRET:-}
+      RU41_QQ_BIND_SECRET: ${RU41_QQ_BIND_SECRET:-}
+    command: ["--config", "/etc/ru41/ru41.toml", "--db", "/data/state.db", "serve", "--listen", "0.0.0.0:4141", "--qq"]
     ports:
       - "127.0.0.1:4141:4141"
 

@@ -38,6 +38,12 @@ pub enum Command {
         /// 不在本进程里跑后台任务执行器（默认跑；用于把 worker 合并进 serve）。
         #[arg(long)]
         no_worker: bool,
+        /// 同时启动 QQ 机器人网关与终态通知派发（原 qq 容器）。
+        #[arg(long)]
+        qq: bool,
+        /// 不起独立的终态通知派发循环（QQ 模式自带）。
+        #[arg(long)]
+        no_notify: bool,
     },
     /// 检查配置与本地运行环境；--deep 才会调用模型。
     Doctor {
