@@ -1,21 +1,31 @@
-//! Ru41 单进程静态客户端。
+//! Ru41 单进程静态客户端（M1：平台路径 + OS 凭据库）。
 //!
-//! 这是「去 Docker 化」的运行形态实样：一个普通可执行文件，插件在**编译期**
+//! 「去 Docker 化」的运行形态实样：一个普通可执行文件，插件在**编译期**
 //! 以 rlib 编进来（`register_static`，不经 `dlopen`），调度用
 //! `runtime::engine::run`，数据落本地 SQLite。
 //!
-//! 无 daemon、无端口、无 `.so` 目录、无环境变量凭据要求。桌面托盘 / systemd /
-//! launchd / 计划任务只是外面那层监督（见 `deploy/units/`），与本程序无关。
+//! 与容器部署的差异（M1 已落地）：
+//! - 配置/数据默认走**平台目录**（`dirs`：XDG / Application Support / AppData），
+//!   不再默认 `/etc/ru41` 与 `/data`；`$RU41_HOME` 仍可用于裸机部署；
+//! - 凭据默认走 **OS 凭据库**（Keychain / Credential Manager / Secret Service /
+//!   内核 keyutils），环境变量保留为显式覆盖与容器兼容；
+//! - 无 daemon、无端口、无 `.so` 目录；平台自启/托盘是 `deploy/units/` 的事。
 //!
 //! ```bash
-//! ru41-client --config ./ru41.toml --db ./state.db --list
-//! ru41-client --config ./ru41.toml --db ./state.db --jobs obsidian --once
-//! ru41-client --config ./ru41.toml --db ./state.db --status
+//! ru41-client --list
+//! ru41-client --jobs obsidian,jobs,papers --once
+//! ru41-client --status
+//! printf '%s' "$S" | ru41-client credentials set RU41_ECARD_PASSWORD
+//! ru41-client --credential RU41_ECARD_PASSWORD --jobs ecard --once
 //! ```
+
+mod credentials;
+mod paths;
 
 use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result};
+use credentials::{CredentialStore, Source};
 use ru41::runtime::engine::{self, EngineConfig, JobSpec};
 
 /// 编译期编入的插件清单。加插件 = 这里加一行 + Cargo.toml 加一条 rlib 依赖，
@@ -24,13 +34,13 @@ static PLUGINS: &[&ru41::modules::ModuleDef] = &[
     &ru41_plugin_obsidian::DEF,
     &ru41_plugin_jobs::DEF,
     &ru41_plugin_events::DEF,
+    &ru41_plugin_papers::DEF,
 ];
 
 /// 客户端内建（非插件）任务：与宿主 `ru41 engine` 一致。
 const BUILTIN_JOBS: &[(&str, u64)] = &[("todo-remind", 60)];
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let args = Args::parse()?;
     if args.help {
         print_help();
@@ -48,17 +58,74 @@ async fn main() -> Result<()> {
             .join(", ")
     );
 
-    let (config, config_path) = ru41::bootstrap::config::Config::load(args.config.as_deref())?;
+    // 布局与凭据：都在 runtime 启动前的单线程阶段完成。
+    let roots = paths::Roots::from_env()?;
+    let layout = paths::resolve(&roots, args.config.as_deref(), args.db.as_deref())?;
+    if args.print_paths {
+        println!("{}", serde_json::to_string_pretty(&layout.as_json())?);
+        return Ok(());
+    }
     eprintln!(
-        "[client] 配置 {}",
-        config_path
-            .as_deref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "<none>".into())
+        "[client] 布局 {}",
+        serde_json::to_string(&layout.as_json())?
     );
 
+    let creds = CredentialStore::init();
+    eprintln!(
+        "[client] 凭据后端：{}（环境变量优先）",
+        creds.backend().as_str()
+    );
+
+    if let Some(command) = &args.credentials {
+        return run_credentials_command(command, &creds);
+    }
+
+    if !args.credential.is_empty() {
+        let hydrated = creds.hydrate(&args.credential)?;
+        for (name, source) in &hydrated {
+            eprintln!(
+                "[client] 凭据 {name} ← {}",
+                match source {
+                    Source::Env => "环境变量（已设置，不覆盖）",
+                    Source::Keyring => "OS 凭据库（已注入环境）",
+                }
+            );
+        }
+    }
+    // 自检用：要求这些环境变量在 hydration 之后必须存在（不打印值）。
+    for name in &args.require_env {
+        anyhow::ensure!(
+            std::env::var_os(name).is_some_and(|v| !v.is_empty()),
+            "环境变量 {name} 未设置（凭据库也没有该条目）"
+        );
+    }
+
+    let config = load_config(&layout)?;
+    eprintln!(
+        "[client] 配置 {}",
+        layout
+            .config
+            .as_deref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "<默认>".into())
+    );
+    paths::ensure_data_dir(&layout)?;
+
+    // hydrate 已完成；从这里开始是多线程 runtime。
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(run(args, config, layout.db, creds.backend().as_str()))
+}
+
+async fn run(
+    args: Args,
+    config: ru41::bootstrap::config::Config,
+    db: PathBuf,
+    credential_backend: &'static str,
+) -> Result<()> {
     let store_config =
-        ru41::bootstrap::store::resolve(Some("sqlite".to_owned()), args.db.clone(), None, &config);
+        ru41::bootstrap::store::resolve(Some("sqlite".to_owned()), Some(db), None, &config);
     let store = ru41::bootstrap::store::open_store(&store_config)?;
 
     if args.status {
@@ -111,11 +178,12 @@ async fn main() -> Result<()> {
         max_runs_per_job: args.max_runs,
     };
     eprintln!(
-        "[client] 启动 {} 个任务（once={}，并发 {}，超时 {}s）",
+        "[client] 启动 {} 个任务（once={}，并发 {}，超时 {}s，凭据 {}）",
         specs.len(),
         args.once,
         args.concurrency,
-        args.timeout_secs
+        args.timeout_secs,
+        credential_backend
     );
 
     let report = engine::run(specs, store, engine_config, shutdown_channel()?).await?;
@@ -124,6 +192,92 @@ async fn main() -> Result<()> {
         std::process::exit(1);
     }
     Ok(())
+}
+
+fn load_config(layout: &paths::ClientPaths) -> Result<ru41::bootstrap::config::Config> {
+    let cwd = std::env::current_dir()?;
+    let home = dirs::home_dir();
+    match &layout.config {
+        Some(path) => Ok(ru41::bootstrap::config::Config::load_from_with_plugin_root(
+            Some(path),
+            &cwd,
+            home.as_deref(),
+            Some(&layout.plugin_root),
+        )?
+        .0),
+        None => {
+            let mut config = ru41::bootstrap::config::Config::default();
+            config.load_plugin_config_root(&layout.plugin_root)?;
+            Ok(config)
+        }
+    }
+}
+
+fn run_credentials_command(command: &CredentialsCommand, creds: &CredentialStore) -> Result<()> {
+    match command {
+        CredentialsCommand::Status => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "backend": creds.backend().as_str(),
+                    "available": creds.available(),
+                    "precedence": ["env", "keyring"],
+                    "service": "ru41-client",
+                }))?
+            );
+        }
+        CredentialsCommand::Check(name) => {
+            let resolved = creds.resolve(name).with_context(|| {
+                format!(
+                    "{name} 在环境变量和凭据库（{}）里都没有",
+                    creds.backend().as_str()
+                )
+            })?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "name": resolved.name,
+                    "source": resolved.source,
+                    "backend": creds.backend().as_str(),
+                    "value": "<hidden>",
+                }))?
+            );
+        }
+        CredentialsCommand::Set(name) => {
+            let value = read_secret_from_stdin()?;
+            creds.keyring_set(name, &value)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "name": name,
+                    "stored": true,
+                    "backend": creds.backend().as_str(),
+                }))?
+            );
+        }
+        CredentialsCommand::Delete(name) => {
+            let removed = creds.keyring_delete(name)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "name": name,
+                    "removed": removed,
+                    "backend": creds.backend().as_str(),
+                }))?
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 值是秘密：只从 stdin 读，不进 argv / shell history。
+fn read_secret_from_stdin() -> Result<String> {
+    use std::io::Read;
+    let mut value = String::new();
+    std::io::stdin().read_to_string(&mut value)?;
+    let value = value.trim_end_matches(['\n', '\r']).to_owned();
+    anyhow::ensure!(!value.is_empty(), "stdin 没有内容（值不能为空）");
+    Ok(value)
 }
 
 fn build_jobs(
@@ -192,6 +346,14 @@ fn shutdown_channel() -> Result<tokio::sync::watch::Receiver<bool>> {
     Ok(receiver)
 }
 
+#[derive(Debug)]
+enum CredentialsCommand {
+    Status,
+    Check(String),
+    Set(String),
+    Delete(String),
+}
+
 #[derive(Debug, Default)]
 struct Args {
     config: Option<PathBuf>,
@@ -206,6 +368,10 @@ struct Args {
     list: bool,
     status: bool,
     help: bool,
+    print_paths: bool,
+    credential: Vec<String>,
+    require_env: Vec<String>,
+    credentials: Option<CredentialsCommand>,
 }
 
 impl Args {
@@ -215,7 +381,7 @@ impl Args {
             timeout_secs: 1_800,
             ..Self::default()
         };
-        let mut raw = std::env::args().skip(1);
+        let mut raw = std::env::args().skip(1).peekable();
         while let Some(arg) = raw.next() {
             let mut value = |name: &str| -> Result<String> {
                 raw.next().with_context(|| format!("{name} 需要一个参数值"))
@@ -225,13 +391,10 @@ impl Args {
                 "--db" => args.db = Some(PathBuf::from(value("--db")?)),
                 "--jobs" | "-j" => {
                     let raw = value("--jobs")?;
-                    args.jobs.extend(
-                        raw.split(',')
-                            .map(str::trim)
-                            .filter(|name| !name.is_empty())
-                            .map(str::to_owned),
-                    );
+                    args.jobs.extend(split_list(&raw));
                 }
+                "--credential" => args.credential.push(value("--credential")?),
+                "--require-env" => args.require_env.push(value("--require-env")?),
                 "--once" => args.once = true,
                 "--watch" => args.once = false,
                 "--max-runs" => args.max_runs = Some(value("--max-runs")?.parse()?),
@@ -241,7 +404,11 @@ impl Args {
                 "--no-jitter" => args.no_jitter = true,
                 "--list" => args.list = true,
                 "--status" => args.status = true,
+                "--print-paths" => args.print_paths = true,
                 "--help" | "-h" => args.help = true,
+                "credentials" => {
+                    args.credentials = Some(parse_credentials(&mut raw)?);
+                }
                 other => anyhow::bail!("未知参数 {other}（--help 查看用法）"),
             }
         }
@@ -249,10 +416,36 @@ impl Args {
     }
 }
 
+fn parse_credentials(raw: &mut impl Iterator<Item = String>) -> Result<CredentialsCommand> {
+    let action = raw
+        .next()
+        .context("用法：credentials status|set|check|delete [NAME]")?;
+    let mut name = || -> Result<String> {
+        raw.next()
+            .context("credentials 子命令需要 NAME（环境变量名）")
+    };
+    Ok(match action.as_str() {
+        "status" => CredentialsCommand::Status,
+        "check" => CredentialsCommand::Check(name()?),
+        "set" => CredentialsCommand::Set(name()?),
+        "delete" => CredentialsCommand::Delete(name()?),
+        other => anyhow::bail!("未知 credentials 子命令 {other}"),
+    })
+}
+
+fn split_list(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 fn print_help() {
     println!(
         "ru41-client — 单进程静态客户端（插件编译期内编，无 Docker / 无 dlopen / 无 HTTP）\n\n\
-         用法：ru41-client [--config PATH] [--db PATH] [选项]\n\n\
+         用法：ru41-client [--config PATH] [--db PATH] [选项]\n\
+               ru41-client credentials status|set NAME|check NAME|delete NAME\n\n\
          选项：\n\
            --jobs a,b          要运行的任务（缺省 = 注册表里全部 enabled）\n\
            --once              每个任务跑一轮后退出（默认是常驻 --watch）\n\
@@ -261,8 +454,14 @@ fn print_help() {
            --timeout-secs N    单轮超时（默认 1800）\n\
            --interval-secs N   覆盖轮询间隔（调试用）\n\
            --no-jitter         关闭首次运行抖动\n\
+           --credential NAME   启动前从 OS 凭据库把 NAME 注入环境（环境变量优先）\n\
+           --require-env NAME  hydration 之后断言该环境变量存在（不打印值）\n\
            --list              列出注册表里的任务\n\
            --status            打印调度账本（上次/下次/成败）\n\
-           --help              本帮助"
+           --print-paths       打印解析出的配置/数据/数据库路径后退出\n\
+           --help              本帮助\n\n\
+         配置查找顺序：--config → $RU41_CONFIG → $RU41_HOME/ru41.toml →\n\
+           <config_dir>/ru41/ru41.toml → <config_dir>/ru41/config.toml → ./ru41.toml\n\
+         数据目录：$RU41_HOME/data → <data_dir>/ru41（dirs 平台目录）"
     );
 }

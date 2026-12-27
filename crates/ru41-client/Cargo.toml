@@ -17,11 +17,27 @@ ru41 = { path = "../..", default-features = false }
 ru41-plugin-obsidian = { path = "../../plugins/obsidian" }
 ru41-plugin-jobs = { path = "../../plugins/jobs" }
 ru41-plugin-events = { path = "../../plugins/events" }
+ru41-plugin-papers = { path = "../../plugins/papers" }
 
 anyhow = "1"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 平台配置/数据目录（XDG / macOS Application Support / Windows AppData）。
+dirs = "6"
+# OS 凭据库（Keychain / Credential Manager / Secret Service / 内核 keyutils）。
+keyring-core = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
+linux-keyutils-keyring-store = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = "1"
 
 [dev-dependencies]
 tempfile = "3"

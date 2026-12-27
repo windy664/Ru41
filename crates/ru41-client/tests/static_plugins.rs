@@ -12,6 +12,7 @@ static PLUGINS: &[&ru41::modules::ModuleDef] = &[
     &ru41_plugin_obsidian::DEF,
     &ru41_plugin_jobs::DEF,
     &ru41_plugin_events::DEF,
+    &ru41_plugin_papers::DEF,
 ];
 
 fn config_with_vault(dir: &std::path::Path) -> Config {
@@ -31,7 +32,7 @@ fn config_with_vault(dir: &std::path::Path) -> Config {
 #[test]
 fn static_plugins_are_in_the_schedule_registry() {
     let count = ru41::plugins::register_static(PLUGINS);
-    assert!(count >= 3, "三个插件都要注册上，实际={count}");
+    assert!(count >= 4, "四个插件都要注册上，实际={count}");
 
     let dir = tempfile::tempdir().unwrap();
     let config = config_with_vault(dir.path());
@@ -43,6 +44,13 @@ fn static_plugins_are_in_the_schedule_registry() {
             .unwrap_or_else(|| panic!("静态插件的 job {name} 必须进注册表"));
         assert!(job.enabled, "{name} 在 vault 就绪时应启用");
     }
+    // papers 不看 vault，看自己的 [arxiv] 配置段（缺省未配置 → 出现在表里但未启用）。
+    let papers = jobs
+        .iter()
+        .find(|job| job.name == "papers")
+        .expect("papers 必须在注册表里");
+    assert!(!papers.enabled, "缺 [arxiv].categories 时不应启用");
+    assert!(papers.notes.as_deref().unwrap_or("").contains("categories"));
 }
 
 #[test]

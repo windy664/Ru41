@@ -76,13 +76,23 @@ rlib（`plugins::register_static`），不是 `.so`：
 
 ```bash
 cargo build --manifest-path crates/ru41-client/Cargo.toml --release
-crates/ru41-client/target/release/ru41-client --config ./ru41.toml --db ./state.db --jobs obsidian,jobs --once
-crates/ru41-client/smoke.sh     # 端到端：本地 git + 真实插件 job + 账本 + 产出断言
+crates/ru41-client/target/release/ru41-client --jobs obsidian,jobs,papers --once
+crates/ru41-client/smoke.sh     # 端到端：空 HOME + 凭据库 + 真实插件 job + 账本 + 产出断言
 ```
 
 加插件 = `Cargo.toml` 加一条 rlib 依赖 + `PLUGINS` 加一行；没有插件目录、
-没有 ABI 握手、没有热更。已静态编入：`obsidian`、`jobs`、`events`（各插件
-`ru41` 依赖均为 `default-features = false`，客户端不带 HTTP/Postgres）。
+没有 ABI 握手、没有热更。已静态编入：`obsidian`、`jobs`、`events`、`papers`
+（各插件 `ru41` 依赖均为 `default-features = false`，客户端不带 HTTP/Postgres）。
+
+**M1（平台可移植）也在客户端落地**（2026-12-28）：
+
+- **路径**：配置/数据默认走 `dirs` 平台目录（XDG / Application Support /
+  AppData），不再是 `/etc/ru41`、`/data`；`--config` / `$RU41_CONFIG` /
+  `$RU41_HOME` 仍可覆盖。`--print-paths` 打印解析结果。
+- **凭据**：`keyring-core`（Keychain / Credential Manager / Secret Service，
+  Linux 无桌面回退内核 keyutils），**环境变量优先**保留为覆盖与容器兼容。
+  名字就是环境变量名，`--credential NAME` 在启动时注入环境，插件不改代码。
+  值只从 stdin 写入，`credentials check` 只报来源不打印明文。
 
 与旧部署一一对应：
 
@@ -92,6 +102,7 @@ crates/ru41-client/smoke.sh     # 端到端：本地 git + 真实插件 job + �
 | `ru41 todo remind`（planner 容器） | 同一个引擎里的 `todo-remind` job（内建，不需要插件） |
 | `docker restart ru41-obsidian` | 静态客户端里的 `obsidian` job；进程崩了由监督层重启 |
 | 插件 `.so` 热更 | 客户端按功能包重新编译（rlib 编入） |
+| `/etc/ru41` + `/data` + 环境变量凭据 | `dirs` 平台目录 + OS 凭据库（env 仍可覆盖） |
 
 `engine run` 是**普通前台进程**：没有 daemon 化、没有端口、没有 PID 文件、
 没有特权。谁看护它是监督层的事（见 §5）。
@@ -172,14 +183,14 @@ insert-or-ignore，用它写账本会让时间永远停在第一次（既有踩�
 
 1. **`.so` + dlopen** 在 iOS 不允许、Android 要 16KB 页对齐。引擎本身
    与插件加载解耦（插件没加载时内建 job 仍可跑），但「移动端跑插件」
-   必须走 `register_static` + rlib（S0 spike，未做实）。
+   必须走 `register_static` + rlib —— ✅ `crates/ru41-client` 已证明可行。
 2. **后台唤醒**：iOS `BGTask` 不保证次数 ⇒ 所有时效性必须转成预排本地通知；
    Android 是 WorkManager（≥15min）+ AlarmManager。`JobClock::due` 是纯函数，
    可以直接导给平台调度器，这是它的存在理由。
 3. **休眠**：笔记本合盖/手机 doze 期间进程不跑，`last_finished` 落库才能补上
    相位（本分支已做）。
-4. **路径与凭据**：`/etc/ru41`、`/data` 这些默认值仍是容器习惯；
-   桌面/移动要换 `dirs` + `keyring`（未做，属于 M1）。
+4. **路径与凭据**：✅ 客户端已改用 `dirs` 平台目录 + `keyring` OS 凭据库
+   （环境变量仍可覆盖）；宿主二进制的容器默认值不动（生产部署未改）。
 
 ## 8. 已验证的「完全不用 Docker」运行路径
 
@@ -188,22 +199,29 @@ cargo build --manifest-path crates/ru41-client/Cargo.toml --release   # 18MB，�
 crates/ru41-client/smoke.sh
 ```
 
-冒烟里 `ru41-client` 在临时目录（无 `.so`、无插件目录、无端口、无 Docker）里
-跑两个真实插件 job：
+冒烟在**空 HOME + 空 XDG** 的临时目录（无 `.so`、无插件目录、无端口、无 Docker）
+里验证 M1 与真实 job：
 
-- `obsidian`（本地 bare git 仓库 + vault 工作副本）：同步、写库、记账本；
-- `jobs`（真实网络抓取）：渲染 `岗位总览.md` 进 vault，自提交 `[ru41] 岗位总览` 并推到远端；
-- 账本两条都是 `ok`，`--status` 能读出上次/下次时间。
+- 配置只写在 `<config_dir>/ru41/ru41.toml`，不传 `--config`；
+- 凭据只写进 OS 凭据库，环境变量全程 unset，`credentials check` 断言
+  `source = keyring`（本机桌面走 Secret Service；剥掉 D-Bus 时回退 keyutils）；
+- 三个真实插件 job：
+  - `obsidian`（本地 bare git 仓库 + vault）：同步、写库、记账本；
+  - `jobs`（真实网络抓取）：渲染 `岗位总览.md`，自提交 `[ru41] 岗位总览` 并推远端；
+  - `papers`（真实 arXiv 抓取）：按 `plugins.d/papers/config.toml` 的 `[arxiv]` 分类拉取；
+- 账本三条都是 `ok`，数据库落在 `<data_dir>/ru41/state.db`。
 
-判据：`crates/ru41-client/tests/static_plugins.rs`（静态注册进调度表、
-tracker 可不经 dlopen 构造）、`tests/engine.rs`、`tests/plugins_static.rs`。
+判据：`crates/ru41-client` 的 10 条单测/集成测试（路径解析纯函数、env 优先、
+无凭据库不 panic、静态注册进调度表、tracker 可不经 dlopen 构造）
++ `tests/engine.rs` + `tests/plugins_static.rs`。
 
 ## 9. 未做（明确边界）
 
-- 只编入 3 个「纯 HTTP / 本地 git」插件；依赖 Node/Python/ffmpeg 的
+- 只编入 4 个「纯 HTTP / 本地 git」插件；依赖 Node/Python/ffmpeg 的
   （lecture / youtube / course-brush 等）还没静态化，属于 M3。
 - 服务安装命令 `ru41 service install`（现在只给示例 unit）。
 - 原生 agent 替换 pi/codex（M3）。
-- 移动端目标：已证明「单进程 + 无 dlopen」可行，差 `cargo check --target`
-  与平台打包、后台调度器对接（S0 剩余 / S3）。
-- 配置文件默认路径按平台取（`dirs` + `keyring`，M1）。
+- 移动端目标：已证明「单进程 + 无 dlopen + 平台目录 + 凭据库」可行，差
+  `cargo check --target` 与平台打包、后台调度器对接（S0 剩余 / S3）。
+- 宿主二进制（`ru41 serve/worker`）仍用容器默认路径与 `/data`：容器部署没动，
+  只有静态客户端切换到了平台目录。

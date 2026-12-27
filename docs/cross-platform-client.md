@@ -156,14 +156,19 @@ A 类可以直接进客户端；B/C/D 是本节要解决的技术改造；E 不�
 
 - 通知：本地通知（五端）；无自建推送（APNs/FCM 需要后端，技术上可选择
   「不使用」或后续接入用户自己的推送渠道）。
-- 凭据：`keyring` crate（Credential Manager / Keychain / Secret Service /
-  Keystore）；配置只存引用名；首次登录用 UI 输入（CAS 账号密码、cookies 导入）。
-- 估：1 周。
+- 凭据：`keyring-core` + 平台 store（Credential Manager / Keychain /
+  Secret Service / Linux 内核 keyutils 兜底）；环境变量保留为覆盖。
+  ✅ 已在 `crates/ru41-client` 落地：`credentials set/check/delete/status`，
+  `--credential NAME` 启动时注入环境（插件不改代码）；值只从 stdin 写入。
+- 剩余：移动端 Keystore 适配与「首次登录 UI 输入」。
+- 估：桌面部分已完成；移动端 2–3 天。
 
 ### 4.7 存储与数据（P0）
 
 - SQLite bundled + WAL（`rusqlite` 已 bundled，五端可编）；单写者串行；
   启动迁移；备份=导出加密文件（用户自选目录/iCloud/OneDrive）。
+- ✅ 客户端路径已走 `dirs`（XDG / Application Support / AppData），
+  `$RU41_HOME` 仍可用于裸机部署；`--print-paths` 可核对。
 - 可选 SQLCipher 加密（移动端沙箱 + 系统加密已足够时可后置）。
 - 估：3 天（迁移与备份）。
 
@@ -198,7 +203,7 @@ A 类可以直接进客户端；B/C/D 是本节要解决的技术改造；E 不�
 | 阶段 | 技术内容 | 验收（可自动/可复现） | 估 |
 |---|---|---|---|
 | **S0 静态客户端骨架** | ✅ `crates/ru41-client`（3 个插件 rlib + `register_static` + 单进程引擎 + 本地 SQLite）已跑通；剩 Windows 交叉编译与体积/内存门槛 | `cargo build --target x86_64-pc-windows-msvc`；空载 RSS < 80MB；job 执行写库 | 1 周 |
-| **S1 单机核心闭环** | FFI 扩展（engine start/stop、todo/calendar）；Flutter 最小页；本地通知 | 飞行模式：待办/课表可见；到点本地通知弹出 | 2–3 周 |
+| **S1 单机核心闭环** | ✅ 桌面侧已具备（静态客户端 + 平台路径 + OS 凭据库）；剩 FFI 扩展（engine start/stop、todo/calendar）、Flutter 最小页、本地通知 | 飞行模式：待办/课表可见；到点本地通知弹出 | 2–3 周 |
 | **S2 校园适配器落地** | 1 所学校端到端（CAS→课表→作业→提醒）；纯 HTTP 适配器编入 | 断网重连后自动补跑；错峰刷新 | 3–4 周 |
 | **S3 平台后台** | Win 托盘自启；Android WorkManager/Alarm；iOS BGTask + 预排通知 | 关 App 后截止提醒仍准点；Android 重启后任务仍在 | 2–3 周 |
 | **S4 浏览器/自动化** | `BrowserPort`（三端 WebView + 桌面 chromium 可选）；B/D 类功能改造 | 讯飞页渲染成功；智慧树冷启动登录；WebView 自动化脚本可回归 | 4–6 周 |
