@@ -1,20 +1,22 @@
 name: CI
 
-# 一次 push = 一条运行记录。点进去是一张连起来的图：检查 → 构建 → 发布。
+# 一次 push = 一条运行记录。点进去是一张图：7 个节点全部**一开始就可见**，
+# 检查 / 镜像 / 三平台产物并行跑，最后汇进 release 收口。
 #
 #   check ───────────┐
-#   check / ffi ─────┼─→ image / ghcr ─→ release / latest   （:sha 全绿才重打成 :latest）
-#   check / gateway ─┘
-#                      └─→ cli / linux-x86_64
-#                          cli / macos-universal
-#                          cli / windows-x86_64               （三平台安装包 = 终端产物）
+#   check / ffi ─────┤
+#   check / gateway ─┤  （非阻塞，只作为 release 的上游哨兵）
+#   image ───────────┼─→ release / latest   （全绿才把 :sha 重打成 :latest）
+#                    │
+#   cli / linux-x86_64 ─┐
+#   cli / macos-universal ├ 终端产物（三平台安装包），不等任何人
+#   cli / windows-x86_64 ─┘
 #
-# 依赖为什么这么连：
-#   · 构建（image / cli）**等检查绿了再开始** —— 不给红代码出产物，图上也看得懂先后；
-#   · gateway 是**非阻塞**的（polymas 上游挂了不连累发版），所以它只当「上游节点」，
-#     下游的 if 用 `always() && needs.check/ffi == success` 显式放行，不用 needs 的默认语义
-#     （默认语义是「上游失败 ⇒ 下游跳过」，那 gateway 一红就什么都不出了）；
-#   · release 只等 image + check/ffi —— 三平台矩阵跑多久都不拖 :latest。
+# ⚠️ 为什么构建不挂 `needs: check`（2026-12-27 实测）：GitHub 的 `needs`
+#   会把下游 job 藏起来——上游没跑完，运行页的 job 列表里**看不到**这些节点
+#   （check 完成、ffi 还在跑时，cli 三格就是不出现的）。要「所有节点一眼看全」，
+#   并行是唯一选项。构建失败本身没有副作用（`:sha` 没人拉，`:latest` 只在 release 动），
+#   所以闸门放在 release，不放在构建前面。
 #
 # 写法约定（对齐 uv / tokio 这类成熟仓库，见 2026-12-27 调研）：
 #   · job 名一律 `区域 / 主题` 小写短语 —— 图上不会被截断，也不用读中文长句；
@@ -138,14 +140,7 @@ jobs:
   # 与 check 并行；盯部署进度时只等这个节点即可，不必等 cli。
   image:
     name: image
-    needs: [check, ffi, gateway]
-    # 检查绿了才构建；gateway 非阻塞 ⇒ 用 always() 放行，不用 needs 的默认「上游失败即跳过」。
-    if: >-
-      always() && !cancelled()
-      && github.event_name != 'pull_request'
-      && !startsWith(github.ref, 'refs/tags/')
-      && needs.check.result == 'success'
-      && needs.ffi.result == 'success'
+    if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/')
     permissions:
       contents: read
       packages: write
@@ -156,15 +151,10 @@ jobs:
       ref: ${{ github.sha }}
 
   # 跨平台 CLI 产物（宿主本体 + 网关薄壳，不含插件）。PR 不打包（矩阵太贵）。
-  # 与 image 同层：检查绿了才开跑；三平台矩阵不参与 release 的闸门。
+  # 与 image 同层、并行起跑：三平台安装包是终端产物，不参与 release 的闸门。
   cli:
     name: cli / ${{ matrix.asset }}
-    needs: [check, ffi, gateway]
-    if: >-
-      always() && !cancelled()
-      && github.event_name != 'pull_request'
-      && needs.check.result == 'success'
-      && needs.ffi.result == 'success'
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
