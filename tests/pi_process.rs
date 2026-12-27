@@ -490,6 +490,7 @@ fn cross_provider_fallback_gets_its_own_endpoint() {
                 base_url: Some("https://discovery-api.intern-ai.org.cn".into()),
                 api: Some("anthropic-messages".into()),
                 api_key_env: Some("INTERN_API_KEY".into()),
+                api_key_value: None,
                 input: vec!["text".to_owned(), "image".to_owned()],
             },
         )]),
@@ -697,6 +698,7 @@ fn provider_only_primary_endpoint_is_written_for_auto_gateway() {
             base_url: Some("http://127.0.0.1:18402/v1".into()),
             api: Some("openai-completions".into()),
             api_key_env: Some("POLYMAS_GATEWAY_KEY".into()),
+            api_key_value: None,
             input: vec!["text".into(), "image".into()],
         },
     );
@@ -714,6 +716,36 @@ fn provider_only_primary_endpoint_is_written_for_auto_gateway() {
     assert_eq!(provider["api"], "openai-completions");
     assert_eq!(provider["apiKey"], "$POLYMAS_GATEWAY_KEY");
     assert_eq!(provider["models"][0]["id"], "polymas");
+}
+
+#[test]
+fn keyless_gateway_provider_gets_a_placeholder_api_key() {
+    // Pi 强制要求 provider 有 apiKey；网关未设 POLYMAS_GATEWAY_KEY 时鉴权关闭，
+    // 用固定占位值既满足 Pi 又不会泄露/伪造真实密钥。
+    let mut providers = BTreeMap::new();
+    providers.insert(
+        "polymas".to_owned(),
+        PiProvider {
+            base_url: Some("http://127.0.0.1:18402/v1".into()),
+            api: Some("openai-completions".into()),
+            api_key_env: None,
+            api_key_value: Some("ru41-local-gateway".into()),
+            input: vec!["text".into()],
+        },
+    );
+    let agent = PiAgent {
+        model: Some("polymas/kimi-k3.1-pro".into()),
+        provider: Some("polymas".into()),
+        providers,
+        ..Default::default()
+    };
+    let models = agent
+        .models_json("polymas/kimi-k3.1-pro", Some("polymas"))
+        .unwrap();
+    assert_eq!(
+        models["providers"]["polymas"]["apiKey"],
+        "ru41-local-gateway"
+    );
 }
 
 #[test]

@@ -83,7 +83,9 @@ impl PiAgent {
         let mut providers = serde_json::Map::new();
         for (pid, ids) in assigned {
             let primary_spec = (pid == primary_provider_id).then(|| self.providers.get(&pid));
-            let (base_url, api, api_key_env, mut input) = if let Some(spec) = primary_spec {
+            let (base_url, api, api_key_env, api_key_value, mut input) = if let Some(spec) =
+                primary_spec
+            {
                 match spec {
                     // 顶层 [agent.pi] base_url 优先；只有它没配时才用
                     // [agent.pi.providers.<主供应方>]（自动接入的网关走这条）。
@@ -91,12 +93,14 @@ impl PiAgent {
                         spec.base_url.clone(),
                         spec.api.clone(),
                         spec.api_key_env.clone(),
+                        spec.api_key_value.clone(),
                         spec.input.clone(),
                     ),
                     _ => (
                         self.base_url.clone(),
                         self.api.clone(),
                         self.api_key_env.clone(),
+                        None,
                         self.input.clone(),
                     ),
                 }
@@ -106,6 +110,7 @@ impl PiAgent {
                         spec.base_url.clone(),
                         spec.api.clone(),
                         spec.api_key_env.clone(),
+                        spec.api_key_value.clone(),
                         spec.input.clone(),
                     ),
                     None => {
@@ -137,7 +142,9 @@ impl PiAgent {
                 Value::String(base_url.unwrap_or_default()),
             );
             provider.insert("api".into(), Value::String(api));
-            if let Some(env_name) = api_key_env {
+            if let Some(value) = api_key_value {
+                provider.insert("apiKey".into(), Value::String(value));
+            } else if let Some(env_name) = api_key_env {
                 provider.insert("apiKey".into(), Value::String(format!("${env_name}")));
             }
             let mut entries = Vec::new();

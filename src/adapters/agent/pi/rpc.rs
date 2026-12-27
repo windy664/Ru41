@@ -104,6 +104,9 @@ pub struct PiProvider {
     pub base_url: Option<String>,
     pub api: Option<String>,
     pub api_key_env: Option<String>,
+    /// 非密钥场景的占位 token（如内嵌网关未设 `POLYMAS_GATEWAY_KEY`）。
+    /// Pi 强制要求 providers 有 apiKey；网关鉴权关闭时任意非空值都放行。
+    pub api_key_value: Option<String>,
     pub input: Vec<String>,
 }
 impl PiAgent {

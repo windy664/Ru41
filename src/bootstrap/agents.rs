@@ -56,6 +56,7 @@ fn pi_providers(
                     base_url: spec.base_url.clone(),
                     api: spec.api.clone(),
                     api_key_env: spec.api_key_env.clone(),
+                    api_key_value: None,
                     input: spec.input.clone(),
                 },
             )
@@ -147,19 +148,27 @@ pub fn registry_with_gateway(
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or_else(|| polymas::openai::DEFAULT_MODEL_ID.to_owned());
             let selected_label = format!("{provider_id}/{selected_model}");
-            let api_key_env = {
+            let (api_key_env, api_key_value) = {
                 let name = gateway.api_key_env_or_default();
-                std::env::var(&name)
+                let has_key = std::env::var(&name)
                     .ok()
                     .map(|value| value.trim().to_owned())
                     .filter(|value| !value.is_empty())
-                    .map(|_| name)
+                    .is_some();
+                if has_key {
+                    (Some(name), None)
+                } else {
+                    // Pi 强制要求 provider 有 apiKey；网关未设 key 时鉴权关闭，
+                    // 任意非空占位值都能过。这里不写真实密钥。
+                    (None, Some("ru41-local-gateway".to_owned()))
+                }
             };
             providers.entry(provider_id.clone()).or_insert_with(|| {
                 crate::adapters::agent::pi::PiProvider {
                     base_url: Some(gateway.pi_base_url_or_default()),
                     api: Some("openai-completions".to_owned()),
                     api_key_env,
+                    api_key_value,
                     input: pi.input.clone(),
                 }
             });
