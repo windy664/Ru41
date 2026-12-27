@@ -1,19 +1,23 @@
 name: CI
 
-# 一次 push = 一条运行记录。点进去就是这张图（从左到右 = 检查 → 产物 → 总状态）：
+# 一次 push = 一条运行记录。点进去就是这张图 —— 末端永远是产物，不是绿勾：
 #
-#   check           ┐
-#   check / ffi     │
-#   check / gateway │
-#   image / ghcr    ├─→ status       总状态 + 摘要表（分支保护只认这一个）
-#   cli / <平台> ×3 ┘
-#   release / latest                 仅 main 且 check/ffi/image 全绿 → 重打 :latest
+#   check  ┐
+#   check / ffi  ├──────────┐
+#   check / gateway（非阻塞）│          │
+#   image / ghcr ───────────┼─→ release / latest   （:sha 已验证 → 重打成 :latest）
+#   cli / linux-x86_64      │
+#   cli / macos-universal   │   ← 三平台安装包本身就是终端产物
+#   cli / windows-x86_64    ┘
+#
+# 产物 = `:sha` 镜像（+ main 上的 `:latest`）与三平台 `ru41-*.tar.gz|zip`。
+# 构建与检查**并行**是刻意的：构建失败不产生任何副作用（:sha 没人拉、:latest 只在
+# release 里才动），串行只会让每次推送多等一轮依赖编译。真正的闸门在 release。
 #
 # 写法约定（对齐 uv / tokio 这类成熟仓库，见 2026-12-27 调研）：
 #   · job 名一律 `区域 / 主题` 小写短语 —— 图上不会被截断，也不用读中文长句；
 #   · 唯一可变项（Rust 版本）集中在 env:，不在二十处重复 1.99；
-#   · step 名只写动作（fmt / clippy / test），不写「Run cargo clippy on Ubuntu」；
-#   · 长输出走 step 级折叠（UI 自带），跨 step 的结论写 status 的摘要表。
+#   · step 名只写动作（fmt / clippy / test / pack），不写「Run cargo clippy on Ubuntu」。
 #
 # 触发口径：文档类提交整体跳过；PR 不推镜像、不打包三平台；
 # sidecar 镜像不在这里（只由 sidecar/** 改动触发，见 sidecar-image.yml）。
@@ -111,7 +115,7 @@ jobs:
           LD_LIBRARY_PATH=crates/ru41-ffi/target/release /tmp/ru41-ffi-smoke
 
   # 课程 AI 网关薄壳：单独编 polymas 依赖。非阻塞——上游信封修复把分支弄挂时，
-  # 不能连累核心的 check 与镜像（也正因为非阻塞，status 不拿它当闸门）。
+  # 不能连累核心的 check 与镜像（所以 release 也不等它）。
   gateway:
     name: check / gateway
     runs-on: ubuntu-latest
@@ -283,58 +287,3 @@ jobs:
           docker buildx imagetools create \
             --tag ghcr.io/windy664/ru41:latest \
             "ghcr.io/windy664/ru41:${{ github.sha }}"
-
-  # 总状态：把各 job 的结论收成一张表写进运行摘要，并给出唯一的红/绿结论。
-  # 分支保护只需要勾这一个检查，新增 job 时不用去改保护规则。
-  # gateway 非阻塞、release 只是发标签，都不当闸门。
-  status:
-    name: status
-    needs: [check, ffi, gateway, image, cli, release]
-    if: always() && !cancelled()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: summary
-        env:
-          CHECK: ${{ needs.check.result }}
-          FFI: ${{ needs.ffi.result }}
-          GATEWAY: ${{ needs.gateway.result }}
-          IMAGE: ${{ needs.image.result }}
-          CLI: ${{ needs.cli.result }}
-          RELEASE: ${{ needs.release.result }}
-        run: |
-          set -euo pipefail
-          icon() {
-            case "$1" in
-              success) printf '✅ %s' "$1" ;;
-              failure) printf '❌ %s' "$1" ;;
-              cancelled) printf '⛔ %s' "$1" ;;
-              skipped) printf '⏭ %s' "$1" ;;
-              *) printf '— %s' "${1:-unknown}" ;;
-            esac
-          }
-          {
-            printf '## CI `%s`\n\n' "${GITHUB_SHA::12}"
-            printf '| job | 结果 |\n'
-            printf '| :-- | :-- |\n'
-            printf '| `check` | %s |\n' "$(icon "$CHECK")"
-            printf '| `check / ffi` | %s |\n' "$(icon "$FFI")"
-            printf '| `check / gateway` | %s（非阻塞） |\n' "$(icon "$GATEWAY")"
-            printf '| `image` | %s |\n' "$(icon "$IMAGE")"
-            printf '| `cli` | %s |\n' "$(icon "$CLI")"
-            printf '| `release / latest` | %s |\n' "$(icon "$RELEASE")"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          # 闸门：check 与 ffi 必须成功；image / cli 允许 skipped（PR、tag）。
-          fail=0
-          for r in "$CHECK" "$FFI"; do
-            [[ "$r" == success ]] || fail=1
-          done
-          for r in "$IMAGE" "$CLI"; do
-            [[ "$r" == success || "$r" == skipped ]] || fail=1
-          done
-          if [[ "$fail" != 0 ]]; then
-            echo "::error::CI 未通过（见下方摘要表）"
-            exit 1
-          fi
-          echo "CI 通过"
