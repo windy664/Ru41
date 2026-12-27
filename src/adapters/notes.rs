@@ -13,12 +13,8 @@ use std::pin::Pin;
 pub struct ChaoxingNotes {
     pub folder: String,
     pub depth: u32,
-    pub cdp: String,
-    pub spawn_browser: bool,
-    pub headless: bool,
-    pub profile_dir: Option<PathBuf>,
-    /// cookies.json 路径：给了就纯 HTTP，不启动浏览器。
-    pub cookies: Option<PathBuf>,
+    /// cookies / 自拉浏览器 / 外部 CDP 的选择逻辑在引擎里，宿主不再复制。
+    pub session: chaoxing_notes::Session,
 }
 
 impl NotesBackend for ChaoxingNotes {
@@ -35,18 +31,6 @@ impl NotesBackend for ChaoxingNotes {
                 !self.folder.trim().is_empty(),
                 "学习通笔记后端缺少 [notes].folder（Vault 笔记本 cid）"
             );
-            let guard = if self.cookies.is_none() && self.spawn_browser {
-                Some(chaoxing_notes::browser::spawn(
-                    self.headless,
-                    self.profile_dir.clone(),
-                )?)
-            } else {
-                None
-            };
-            let cdp = guard
-                .as_ref()
-                .map(|g| g.cdp.clone())
-                .unwrap_or_else(|| self.cdp.clone());
             let command = chaoxing_notes::Command::Run {
                 folder: self.folder.clone(),
                 vault: request.vault.clone(),
@@ -54,11 +38,7 @@ impl NotesBackend for ChaoxingNotes {
                 images_only: false,
                 full: request.full,
             };
-            let value = match self.cookies.as_deref() {
-                Some(path) => chaoxing_notes::cli_run_with_cookies(&cdp, path, &command).await?,
-                None => chaoxing_notes::cli_run(&cdp, &command).await?,
-            };
-            drop(guard);
+            let value = self.session.run(&command).await?;
             let num = |key: &str| value.get(key).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
             let conflicts = value
                 .get("conflicts")

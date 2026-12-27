@@ -45,15 +45,17 @@ pub(crate) fn build(config: &Config) -> Result<Box<dyn NotesBackend>> {
                 .trim()
                 .to_string(),
             depth: config.notes.depth.unwrap_or(NotesSection::DEFAULT_DEPTH),
-            cdp: config
-                .notes
-                .cdp
-                .clone()
-                .unwrap_or_else(|| NotesSection::DEFAULT_CDP.to_string()),
-            spawn_browser: config.notes.spawn_browser.unwrap_or(false),
-            headless: config.notes.headless.unwrap_or(true),
-            profile_dir: config.notes.profile_dir.as_ref().map(PathBuf::from),
-            cookies: config.notes.cookies.as_ref().map(PathBuf::from),
+            session: chaoxing_notes::Session {
+                cdp: config
+                    .notes
+                    .cdp
+                    .clone()
+                    .unwrap_or_else(|| NotesSection::DEFAULT_CDP.to_string()),
+                spawn_browser: config.notes.spawn_browser.unwrap_or(false),
+                headless: config.notes.headless.unwrap_or(true),
+                profile_dir: config.notes.profile_dir.as_ref().map(PathBuf::from),
+                cookies: config.notes.cookies.as_ref().map(PathBuf::from),
+            },
         }),
         "git" => Box::new(GitNotes {
             vault: vault_path(config)?,
