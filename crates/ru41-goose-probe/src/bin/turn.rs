@@ -15,7 +15,6 @@ use std::{
 use anyhow::{ensure, Result};
 use async_trait::async_trait;
 use oi_kit_agent::{
-    events::AgentEvent,
     inference::{InferenceEffect, InferenceRunner},
     machine::{EffectHandler, MachineSession, SessionLoader, StateMachine, Step},
     operation::{Emitter, MachineEffect},
@@ -224,20 +223,12 @@ impl EffectHandler<Session, Effect> for Runtime {
 
 fn tool_result(conversation: &Conversation, call_id: &str) -> Value {
     let messages = conversation.messages();
-    let tool_message = messages
+    let response = messages
         .iter()
-        .find(|message| {
-            message.content.iter().any(|c| {
-                c.as_tool_response()
-                    .is_some_and(|response| response.id == call_id)
-            })
-        })
-        .expect("tool response message");
-    let response = tool_message
-        .content
-        .iter()
-        .find_map(MessageContent::as_tool_response)
-        .expect("tool response content");
+        .flat_map(|message| message.content.iter())
+        .filter_map(MessageContent::as_tool_response)
+        .find(|response| response.id == call_id)
+        .unwrap_or_else(|| panic!("tool response for {call_id}"));
     response
         .tool_result
         .as_ref()

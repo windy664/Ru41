@@ -23,6 +23,28 @@ env:
   PROBE: crates/ru41-goose-probe
 
 jobs:
+  backend:
+    name: backend / ru41 + goose feature
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
+          rustup default "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ru41-goose-${{ env.GOOSE_REV }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+      - name: check
+        run: cargo check --locked --features goose
+      - name: clippy
+        run: cargo clippy --locked --features goose --all-targets -- -D warnings
+
   desktop:
     name: probe / linux
     runs-on: ubuntu-latest

@@ -60,6 +60,14 @@ thiserror = "2"
 toml = "0.9"
 futures-util = "0.3"
 
+# 可选底座：goose / oi-kit（纯 Rust agent runtime）。
+# 默认不启用；`--features goose` 才进依赖图，不影响默认构建、
+# 根 Cargo.lock 的默认解析与插件 ABI stamp。
+# 锁定 rev：alpha 阶段 main 每天变化，工作级构建必须可复现。
+oi-kit-agent = { git = "https://github.com/aaif-goose/goose", rev = "250d77def390b48065d22aa8841e1404361b69d8", package = "oi-kit-agent", default-features = false, features = ["rustls-tls"], optional = true }
+oi-kit-providers = { git = "https://github.com/aaif-goose/goose", rev = "250d77def390b48065d22aa8841e1404361b69d8", package = "oi-kit-providers", default-features = false, features = ["rustls-tls"], optional = true }
+oi-kit-provider-types = { git = "https://github.com/aaif-goose/goose", rev = "250d77def390b48065d22aa8841e1404361b69d8", package = "oi-kit-provider-types", default-features = false, optional = true }
+
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "time", "signal", "sync", "fs"] }
 tempfile = "3"
 axum = { version = "0.8", features = ["json", "tokio", "http1", "multipart"], optional = true }
@@ -83,6 +91,9 @@ local-embed = ["dep:fastembed"]
 # 兼容旧构建参数（`cargo build --bin ru41-gateway --features gateway`）；
 # polymas 现在是常驻库依赖，本开关不再控制依赖是否编译。
 gateway = []
+# goose / oi-kit 底座（可选）。默认关；打开后多出 "goose" 路由，
+# 由 RU41_GOOSE_MODEL 触发注册（配置段 [agent.goose] 待完整链发版时再加）。
+goose = ["dep:oi-kit-agent", "dep:oi-kit-providers", "dep:oi-kit-provider-types"]
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

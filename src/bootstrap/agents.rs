@@ -252,6 +252,12 @@ pub fn registry_with_gateway(
             })?;
         }
     }
+    // 可选底座：只有编入 feature 且显式配置了模型才注册。
+    // 未接线前 run() 会明确报错，不会静默产出假结果。
+    #[cfg(feature = "goose")]
+    if let Some(goose) = crate::adapters::agent::goose::GooseAgent::from_env() {
+        backends.register(goose)?;
+    }
     Ok(backends)
 }
 
