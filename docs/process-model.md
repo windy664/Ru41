@@ -152,8 +152,16 @@ ru41 service uninstall
   `tests/vault_gix.rs` 在同一仓库逐项比较两个实现（新增/修改/删除/重命名/
   中文路径、空 prefix、祖先判断、委托写+提交）。
 
-这是 M3「外部依赖归零」的四项：OOXML、ffmpeg 切片、yt-dlp（常见路径）、
-git（只读子集 + 本地提交）。剩下的 git fetch/push/rebase/merge 仍是下一步。
+- **原生 agent 第一刀（2026-12-28）**：`src/adapters/agent/native.rs` 实现
+  **单轮 BYOK**（OpenAI `/chat/completions` 与 Anthropic `/v1/messages`），
+  无工具、无会话；环境变量齐备时注册成后端 `native`
+  （`RU41_NATIVE_BASE_URL` / `RU41_NATIVE_MODEL` / `RU41_NATIVE_API` /
+  `RU41_NATIVE_API_KEY_ENV`）。5 条 mock 上游测试（协议/鉴权/用量/错误/空文本）。
+  工具循环、会话与沙箱是后续；这是把「agent 必须是 Node CLI」拆开的第一步。
+
+这是 M3「外部依赖归零」的五项：OOXML、ffmpeg 切片、yt-dlp（常见路径）、
+git（只读 + 提交 + fetch）、原生 agent（单轮）。剩下的 git push/rebase/merge
+与 agent 工具循环仍是下一步。
 
 ### 3.2 调度语义（`runtime::engine::schedule`）
 

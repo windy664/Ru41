@@ -100,6 +100,10 @@ pub fn registry_with_gateway(
         agents.skills.roots.clone()
     };
     backends.skills = crate::skills::load_roots(&skill_roots)?;
+    // 原生 agent（单轮 BYOK）：仅在环境变量齐备时注册，不影响默认底座清单。
+    if let Some(native) = crate::adapters::agent::native::NativeAgent::from_env() {
+        backends.register(native)?;
+    }
     backends.register(CodexAgent {
         executable: codex.executable.clone(),
         model: codex.model.clone(),

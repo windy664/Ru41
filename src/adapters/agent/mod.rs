@@ -2,5 +2,6 @@
 pub mod codex;
 #[cfg(feature = "goose")]
 pub mod goose;
+pub mod native;
 pub mod pi;
 mod process;
