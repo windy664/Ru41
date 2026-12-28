@@ -30,6 +30,11 @@ utc_offset_minutes = 480
 recent_days = 7
 long_term_days = 14
 
+[agent]
+# 默认底座：goose（纯 Rust 运行时，无 Node/子进程依赖）。
+# 显式写 pi / codex 可切回旧底座；精简构建（SDK/FFI）需在这里写死。
+# default_backend = "goose"
+
 [agent.codex]
 bin = "codex"
 # model = "gpt-5.2-codex"

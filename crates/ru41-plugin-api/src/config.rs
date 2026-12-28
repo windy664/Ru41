@@ -357,8 +357,10 @@ pub struct AgentSection {
 }
 
 impl AgentSection {
-    /// 默认底座 id。
-    pub const DEFAULT_BACKEND: &'static str = "pi";
+    /// 默认底座 id：goose（纯 Rust 运行时，无需 Node/pi 子进程）。
+    /// 精简构建（`--no-default-features`，如 SDK/FFI）没有 goose feature，
+    /// 需要在配置里显式写 `default_backend` 或传 `--backend`。
+    pub const DEFAULT_BACKEND: &'static str = "goose";
 
     /// 生效的默认底座：配置优先，空值回落默认。
     pub fn default_backend(&self) -> &str {

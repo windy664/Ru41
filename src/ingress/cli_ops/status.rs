@@ -43,6 +43,7 @@ fn snapshot(cli: &Cli, dump: bool) -> Result<Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "config_path": config_path,
         "store": {"kind": options.0, "sqlite_path": options.1},
+        "default_backend": config.agent.default_backend(),
         "backends": backends.descriptors(),
         "tasks": counts,
         "components": components,

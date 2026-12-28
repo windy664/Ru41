@@ -13,6 +13,10 @@ on:
     branches: [exp/goose-mobile]
     paths:
       - 'crates/ru41-goose-probe/**'
+      - 'crates/ru41-plugin-api/**'
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - '.github/workflows/goose-mobile.yml'
   workflow_dispatch:
 
@@ -42,6 +46,8 @@ jobs:
           key: ru41-goose-${{ env.GOOSE_REV }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
       - name: check
         run: cargo check --locked --features goose
+      - name: test goose backend
+        run: cargo test --locked --lib goose::tests
       - name: clippy
         run: cargo clippy --locked --features goose --all-targets -- -D warnings
 

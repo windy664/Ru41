@@ -77,7 +77,7 @@ impl ApiState {
         backends: Arc<BackendRegistry>,
         token: String,
     ) -> anyhow::Result<Self> {
-        Self::with_default_backend(store, backends, token, "pi".to_owned())
+        Self::with_default_backend(store, backends, token, "goose".to_owned())
     }
 
     /// 同上，但显式给出默认底座。
