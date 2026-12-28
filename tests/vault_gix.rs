@@ -328,6 +328,11 @@ fn remote_fixture() -> (
     // 直接 init + 配 origin 也等价。
     for dir in [gix_dir.path(), cli_dir.path()] {
         git(dir, &["init", "-q", "-b", "main"]);
+        // gix 的 fetch/commit 会写 reflog 与提交对象，必须有 committer/author。
+        // CI 上没有全局 git 身份，仓库内必须显式配置（本地开发环境通常有全局身份，
+        // 所以这个缺口只在 CI 暴露）。
+        git(dir, &["config", "user.name", "Vault Test"]);
+        git(dir, &["config", "user.email", "vault@test.local"]);
         git(
             dir,
             &["remote", "add", "origin", bare.path().to_str().unwrap()],
