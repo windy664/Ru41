@@ -56,7 +56,7 @@ qrcode = "0.14"
 toml_edit = "0.23"
 serde = { version = "1", features = ["derive"] }
 schemars = { version = "0.8", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "raw_value"] }
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-native-roots"] }
 flate2 = "1"
 encoding_rs = "0.8"
