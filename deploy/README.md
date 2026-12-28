@@ -2,6 +2,31 @@
 
 Ru41 使用一个镜像运行多个进程。镜像包含 Ru41、Codex CLI、Pi、全部插件、技能包和 sqlite3/git/ffmpeg 等基础工具；**不包含你的配置、密钥、业务数据、vault、博客仓库或 ASR 模型**。这些重依赖按独立边车或专用镜像增加，不影响主镜像。
 
+## 0. 默认部署：一进程多 job（`compose.yaml`）
+
+`deploy/compose.yaml` 已把 25 个单 job 容器（rss/papers/jobs/events、
+ecard/compshare/jwxt/jwxt-courses、chaoxing-work/chaoxing-schedule、class-remind、
+todo-remind、programs/research/competitions/projects/homework/pagewatch、
+youtube/youtube-review/lecture、obsidian、blog、chaoxing、zhihuishu）换成一个
+`engine` 服务，并把 `worker` / `notify` / `qq` 并入 `serve`；其余 4 个服务原样：
+
+```bash
+RU41_VAULT_PATH=/path/to/vault docker compose -f deploy/compose.yaml up -d
+docker logs -f ru41-engine-1
+```
+
+本地验证（不重建镜像，挂本分支二进制与插件，并与逐容器比对产出）：
+
+```bash
+RU41_BIN=target/release/ru41 RU41_PLUGIN_DIR=plugins/target-plugins/release \
+  deploy/verify-engine-compose.sh
+```
+
+回滚：`RU41_VAULT_PATH=... deploy/rollback-engine.sh`（停 engine、按 `--jobs`
+逐个拉起 per-job 容器）；共用 `state.db` 安全，无数据迁移。
+worker/qq/notify 不是 job：回滚需要把对应容器加回来（或在 serve 上保留
+`--no-worker`/`--no-notify` 并单独起旧进程）。设计见 `docs/engine-vs-containers.md`。
+
 ## 1. 准备配置与数据目录
 
 在项目根目录执行：
@@ -84,7 +109,7 @@ docker run --rm -e RU41_JWXT_USERNAME -e RU41_JWXT_PASSWORD ...
 
 ```bash
 export RU41_CODEX_HOME="$HOME/.codex"
-docker compose -f deploy/compose.yaml up -d worker
+docker compose -f deploy/compose.yaml up -d serve
 ```
 
 该目录以可写方式挂载，因为 CLI 可能刷新认证信息；其中含有敏感凭据，应按私密数据管理。
@@ -92,8 +117,8 @@ docker compose -f deploy/compose.yaml up -d worker
 也可以不设置 `RU41_CODEX_HOME`，使用容器专用目录登录：
 
 ```bash
-docker compose -f deploy/compose.yaml run --rm --entrypoint codex worker login
-docker compose -f deploy/compose.yaml up -d worker
+docker compose -f deploy/compose.yaml run --rm --entrypoint codex serve login
+docker compose -f deploy/compose.yaml up -d serve
 ```
 
 不调用模型的检查：
@@ -252,7 +277,7 @@ cp .ru41/state.db .ru41/state.db.before-restore
 cp .ru41/backups/state-<timestamp>.db .ru41/state.db
 rm -f .ru41/state.db-wal .ru41/state.db-shm
 # 按原 profile 组合重新启动
-docker compose -f deploy/compose.yaml up -d worker
+docker compose -f deploy/compose.yaml up -d serve
 ```
 
 不要在任何 Ru41 服务仍写数据库时替换文件。Docker 的 restart 与 Worker 的租约恢复只能恢复进程和任务执行，不能替代 UPS、文件系统落盘、在线备份和异地副本。
@@ -311,7 +336,6 @@ ru41 doctor
 
 | Sidecar | 运行时 | 产出 |
 |---|---|---|
-| [`sidecar/boss-crawler/`](../sidecar/boss-crawler/) | Python + DrissionPage + Chromium | `boss_jobs.json` → jobs 插件 |
 | [`sidecar/zhihuishu-sidecar/`](../sidecar/zhihuishu-sidecar/) | 上游 Autovisor（Playwright + Xvfb） | `report.json` → zhihuishu 插件；另含**视频挂机**（刷课）与作业采集器 |
 | compose `browser` profile | ru41-browserd（Rust+CDP，复用 sidecar 镜像的 chromium） | JS 重度页面的统一渲染出口（按需拉起、空闲回收） |
 

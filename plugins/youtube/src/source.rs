@@ -9,6 +9,8 @@ use serde::Deserialize;
 use std::path::Path;
 use tokio::process::Command;
 
+use crate::http::YoutubeHttp;
+
 /// 列表条目（flat playlist，无网络外的额外请求）。
 #[derive(Debug, Clone, Deserialize)]
 pub struct VideoEntry {
@@ -42,9 +44,12 @@ pub struct YtDlpClient {
     bin: String,
     proxy_url: Option<String>,
     ytdlp_cookies: Option<String>,
+    /// 纯 HTTP 采集器；`None` 时只走 yt-dlp（测试与「显式只用 yt-dlp」场景）。
+    http: Option<YoutubeHttp>,
 }
 
 impl YtDlpClient {
+    /// 只用 yt-dlp（测试夹具、或用户显式 `ytdlp_bin` 时）。
     pub fn new(
         bin: impl Into<String>,
         proxy_url: Option<String>,
@@ -54,6 +59,44 @@ impl YtDlpClient {
             bin: bin.into(),
             proxy_url,
             ytdlp_cookies,
+            http: None,
+        }
+    }
+
+    /// 纯 HTTP 优先、yt-dlp 兜底：客户端/无 Python 环境的默认装配。
+    ///
+    /// 配了 cookies（登录态/年龄限制）时仍以 yt-dlp 为主：HTTP 直连拿不到
+    /// captionTracks，硬试只会多一轮失败。
+    pub fn auto(
+        bin: impl Into<String>,
+        proxy_url: Option<String>,
+        ytdlp_cookies: Option<String>,
+    ) -> Self {
+        let http = if ytdlp_cookies.is_none() {
+            Some(YoutubeHttp::default())
+        } else {
+            None
+        };
+        Self {
+            bin: bin.into(),
+            proxy_url,
+            ytdlp_cookies,
+            http,
+        }
+    }
+
+    /// 测试用：HTTP 优先但指向本地固定页面快照。
+    pub fn with_http_base(
+        bin: impl Into<String>,
+        proxy_url: Option<String>,
+        ytdlp_cookies: Option<String>,
+        base: impl Into<String>,
+    ) -> Self {
+        Self {
+            bin: bin.into(),
+            proxy_url,
+            ytdlp_cookies,
+            http: Some(YoutubeHttp::new(base)),
         }
     }
 
@@ -90,6 +133,25 @@ impl YtDlpClient {
 
     /// 频道最新视频列表（newest first）。失败返回错误，由调用方记入本轮 errors。
     pub async fn list_videos(
+        &self,
+        channel_videos_url: &str,
+        limit: u32,
+    ) -> Result<Vec<VideoEntry>> {
+        if let Some(http) = &self.http {
+            match http.list_videos(channel_videos_url, limit).await {
+                Ok(entries) if !entries.is_empty() => return Ok(entries),
+                Ok(_) => eprintln!("[youtube] RSS 没有视频，回退 yt-dlp（{channel_videos_url}）"),
+                Err(error) => {
+                    eprintln!(
+                        "[youtube] HTTP 列表失败，回退 yt-dlp（{channel_videos_url}）：{error:#}"
+                    )
+                }
+            }
+        }
+        self.list_videos_ytdlp(channel_videos_url, limit).await
+    }
+
+    async fn list_videos_ytdlp(
         &self,
         channel_videos_url: &str,
         limit: u32,
@@ -142,6 +204,18 @@ impl YtDlpClient {
 
     /// 单视频元数据（标题/时长/发布时间），手动点播与轮询新鲜度兜底共用。
     pub async fn video_meta(&self, video_id: &str) -> Result<VideoMeta> {
+        if let Some(http) = &self.http {
+            match http.video_meta(video_id).await {
+                Ok(meta) => return Ok(meta),
+                Err(error) => {
+                    eprintln!("[youtube] HTTP 元数据失败，回退 yt-dlp（{video_id}）：{error:#}")
+                }
+            }
+        }
+        self.video_meta_ytdlp(video_id).await
+    }
+
+    async fn video_meta_ytdlp(&self, video_id: &str) -> Result<VideoMeta> {
         let url = format!("https://www.youtube.com/watch?v={video_id}");
         let output = Self::spawn_output(self.command().args([
             "--skip-download",
@@ -174,6 +248,18 @@ impl YtDlpClient {
 
     /// 拉取英文字幕并解析为转写段；优先创作者手动字幕，缺省退回 ASR 自动字幕。
     pub async fn transcript(&self, video_id: &str) -> Result<Vec<TranscriptSegment>> {
+        if let Some(http) = &self.http {
+            match http.transcript(video_id).await {
+                Ok(segments) => return Ok(segments),
+                Err(error) => {
+                    eprintln!("[youtube] HTTP 字幕失败，回退 yt-dlp（{video_id}）：{error:#}")
+                }
+            }
+        }
+        self.transcript_ytdlp(video_id).await
+    }
+
+    async fn transcript_ytdlp(&self, video_id: &str) -> Result<Vec<TranscriptSegment>> {
         let dir = tempfile::tempdir().context("create subtitle tempdir")?;
         let stem = dir.path().join("sub");
         let url = format!("https://www.youtube.com/watch?v={video_id}");

@@ -65,7 +65,12 @@ impl ChaoxingGroupService {
         let cookie_path = section
             .cookie_path
             .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| ".ru41/chaoxing/cookies.json".to_owned());
+            .unwrap_or_else(|| {
+                crate::bootstrap::config::Config::resolve_data_dir()
+                    .join("chaoxing/cookies.json")
+                    .to_string_lossy()
+                    .into_owned()
+            });
         let client = ChaoxingGroupClient::new(phone, password, cookie_path);
         if !client.can_open() {
             return Ok(None);

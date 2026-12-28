@@ -14,6 +14,7 @@ pub mod messages;
 pub mod obsidian;
 pub mod schedule;
 pub mod secret;
+pub mod service;
 pub mod task;
 pub mod todo;
 pub mod usage;

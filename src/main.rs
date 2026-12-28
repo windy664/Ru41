@@ -20,12 +20,14 @@ use ru41::{
     domain::schedule::{EventInput, EventSource, parse_event_when},
     domain::todo::{TodoInput, parse_due},
     ingress::cli::{
-        Cli, Command, EventCommand, KnowledgeCommand, QqCommand, ScheduleCommand, SecretCommand,
-        TaskCommand, TelegramCommand, TodoCommand, TrackerCommand,
+        Cli, Command, EngineCommand, EventCommand, KnowledgeCommand, QqCommand, ScheduleCommand,
+        SecretCommand, ServiceCommand, TaskCommand, TelegramCommand, TodoCommand, TrackerCommand,
     },
     ingress::cli_ops,
     privacy::{NoopSanitizer, RandomSanitizer, Sanitizer},
     runtime::dispatcher::NotifyDispatcher,
+    runtime::engine::{self, EngineConfig, JobSpec},
+    runtime::remind::TodoRemindJob,
     runtime::worker::{Worker, WorkerConfig},
 };
 use std::collections::HashMap;
@@ -41,6 +43,12 @@ async fn main() -> Result<()> {
         if !outcome.success {
             std::process::exit(1);
         }
+        return Ok(());
+    }
+    // 服务安装不需要读配置/插件：先处理，避免配置坏了就装不了服务。
+    if let Command::Service { command } = &cli.command {
+        let value = handle_service(command)?;
+        println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
     }
     let (config, config_path) = Config::load(cli.config.as_deref())?;
@@ -99,7 +107,12 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     let output = match cli.command {
-        Command::Serve { listen } => {
+        Command::Serve {
+            listen,
+            no_worker,
+            qq,
+            no_notify,
+        } => {
             #[cfg(feature = "http")]
             {
                 // 令牌优先级：环境变量 > 配置文件。
@@ -179,6 +192,9 @@ async fn main() -> Result<()> {
                 } else {
                     Arc::new(NoopSanitizer)
                 };
+                // serve 内置 worker 复用同一份依赖（构造 DirectChat/state 前先克隆）。
+                let worker_knowledge = knowledge.clone();
+                let worker_sanitizer = sanitizer.clone();
                 let direct_chat = Arc::new(ru41::runtime::worker::DirectChat {
                     store: store.clone(),
                     backends: backends.clone(),
@@ -207,6 +223,51 @@ async fn main() -> Result<()> {
                     let direct_chat = direct_chat.clone();
                     tokio::spawn(async move { direct_chat.resume_pending().await });
                 }
+                let worker_store = store.clone();
+                let worker_backends = backends.clone();
+                let worker_run_events = run_events.clone();
+                // 终态通知派发：QQ 模式由 bot 自带的 dispatcher 负责（要带 QQ 序号器），
+                // 否则在 serve 里跑一份独立循环（原 notify 容器）。
+                let notify_dispatcher: Option<NotifyDispatcher> = if qq || no_notify {
+                    None
+                } else {
+                    match notify_channels(&config, store.clone(), None, None) {
+                        Ok(channels) if !channels.is_empty() => Some(NotifyDispatcher {
+                            store: store.clone(),
+                            channels,
+                            batch: 20,
+                            interval: Duration::from_secs(2),
+                            silent_sources: config
+                                .notify
+                                .silent_sources
+                                .clone()
+                                .unwrap_or_default(),
+                            fanout: config.notify.fanout.clone().unwrap_or_default(),
+                        }),
+                        Ok(_) => {
+                            eprintln!(
+                                "[serve] 未配置通知渠道，跳过终态通知派发（--qq 或 [notify] 配置后启用）"
+                            );
+                            None
+                        }
+                        Err(error) => {
+                            eprintln!("[serve] 通知渠道装配失败，跳过派发：{error:#}");
+                            None
+                        }
+                    }
+                };
+                // QQ 网关（原 qq 容器）：装配失败只记日志，不拖垮 API。
+                let qq_runtime = if qq {
+                    match build_qq_runtime(&config, store.clone()) {
+                        Ok(bot) => Some(bot),
+                        Err(error) => {
+                            eprintln!("[serve] QQ 网关装配失败，仅提供 API：{error:#}");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
                 let state = ru41::ingress::http::ApiState::with_default_backend(
                     store,
                     backends,
@@ -228,8 +289,88 @@ async fn main() -> Result<()> {
                 .with_run_events(run_events)
                 .with_affairs(affairs)
                 .with_direct_chat(Some(direct_chat));
-                let listener = tokio::net::TcpListener::bind(listen).await?;
+                // 后台任务执行器并入 serve：一个进程同时提供 API 与跑 agent 任务，
+                // 省掉独立的 worker 容器。任务认领是数据库原子的，旧 worker 容器
+                // 并存时也安全（回滚期间可两边同时跑）。
                 let mut shutdown = shutdown_channel()?;
+                if !no_worker {
+                    let mut worker = Worker {
+                        store: worker_store,
+                        backends: worker_backends,
+                        sanitizer: worker_sanitizer,
+                        knowledge: worker_knowledge,
+                        silent_sources: config.notify.silent_sources.clone().unwrap_or_default(),
+                        run_events: worker_run_events,
+                        config: WorkerConfig {
+                            worker_id: format!("api-worker-{}", std::process::id()),
+                            runs_dir: config
+                                .worker
+                                .runs_dir
+                                .clone()
+                                .unwrap_or_else(|| Config::default_data_dir().join("runs")),
+                            timeout: Duration::from_secs(config.worker.timeout_secs.unwrap_or(300)),
+                            lease_secs: 30,
+                            retry_delay_secs: config.worker.retry_delay_secs.unwrap_or(10) as i64,
+                            deferred_retry_delay_secs: config
+                                .worker
+                                .deferred_retry_delay_secs
+                                .unwrap_or(600)
+                                as i64,
+                        },
+                    };
+                    let worker_shutdown = shutdown.clone();
+                    tokio::spawn(async move {
+                        eprintln!("[serve] 内置任务执行器已启动（--no-worker 可关闭）");
+                        loop {
+                            if *worker_shutdown.borrow() {
+                                break;
+                            }
+                            match worker.run_once(worker_shutdown.clone()).await {
+                                Ok(Some(report)) => {
+                                    eprintln!(
+                                        "[serve.worker] {}",
+                                        serde_json::to_string(&report).unwrap_or_default()
+                                    );
+                                }
+                                Ok(None) => {
+                                    tokio::time::sleep(Duration::from_secs(1)).await;
+                                }
+                                Err(error) => {
+                                    eprintln!("[serve.worker] run_once 失败：{error:#}");
+                                    tokio::time::sleep(Duration::from_secs(5)).await;
+                                }
+                            }
+                        }
+                    });
+                }
+                if let Some(dispatcher) = notify_dispatcher {
+                    let rx = shutdown.clone();
+                    tokio::spawn(async move {
+                        eprintln!("[serve] 终态通知派发已合并启动");
+                        if let Err(error) = dispatcher.run_loop(rx).await {
+                            eprintln!("[serve] 通知派发退出：{error:#}");
+                        }
+                    });
+                }
+                if let Some((bot, dispatcher)) = qq_runtime {
+                    let rx = shutdown.clone();
+                    tokio::spawn(async move {
+                        eprintln!("[serve] QQ 网关已合并启动（后台）");
+                        tokio::select! {
+                            result = bot.run(rx.clone()) => {
+                                if let Err(error) = result {
+                                    eprintln!("[serve] QQ 网关退出：{error:#}");
+                                }
+                            }
+                            result = dispatcher.run_loop(rx) => {
+                                if let Err(error) = result {
+                                    eprintln!("[serve] QQ 通知派发退出：{error:#}");
+                                }
+                            }
+                        }
+                    });
+                }
+                let listener = tokio::net::TcpListener::bind(listen).await?;
                 axum::serve(listener, ru41::ingress::http::router(state))
                     .with_graceful_shutdown(async move {
                         let _ = shutdown.changed().await;
@@ -859,6 +1000,117 @@ async fn main() -> Result<()> {
                 }
             }
         }
+        Command::Engine { command } => match command {
+            EngineCommand::Run {
+                jobs,
+                once,
+                concurrency,
+                timeout_secs,
+                interval_secs,
+                no_jitter,
+                max_runs,
+                channel,
+                target,
+            } => {
+                let store = open_store(&store_config)?;
+                let specs = build_engine_jobs(
+                    &config,
+                    store.clone(),
+                    &jobs,
+                    &channel,
+                    target.as_deref(),
+                    interval_secs,
+                )?;
+                anyhow::ensure!(
+                    !specs.is_empty(),
+                    "没有可运行的任务（`ru41 engine list` 查看注册表；无插件时只有 notes）"
+                );
+                if !once {
+                    eprintln!(
+                        "[engine] 启动 {} 个任务，并发上限 {}，单轮超时 {}s（Ctrl-C 退出）",
+                        specs.len(),
+                        concurrency,
+                        timeout_secs.unwrap_or(1_800)
+                    );
+                }
+                let engine_config = EngineConfig {
+                    concurrency,
+                    timeout: Duration::from_secs(timeout_secs.unwrap_or(1_800)),
+                    min_interval_secs: if max_runs.is_some() || once {
+                        // 自检/单轮模式允许把间隔压到 1 秒，生产下限仍是 30 秒。
+                        1
+                    } else {
+                        engine::MIN_INTERVAL_SECS
+                    },
+                    jitter: !no_jitter && !once,
+                    once,
+                    max_runs_per_job: max_runs,
+                };
+                let report = engine::run(specs, store, engine_config, shutdown_channel()?).await?;
+                let healthy = report.all_ok();
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if once && !healthy {
+                    std::process::exit(1);
+                }
+                return Ok(());
+            }
+            EngineCommand::Status => {
+                let store = open_store(&store_config)?;
+                let jobs = scheduled_jobs(&config);
+                let mut registered: Vec<(String, u64)> = jobs
+                    .iter()
+                    .map(|job| (job.name.clone(), job.interval_secs.unwrap_or(300)))
+                    .collect();
+                for (name, interval_secs) in ENGINE_BUILTIN_JOBS {
+                    if !registered.iter().any(|(known, _)| known == name) {
+                        registered.push(((*name).to_owned(), *interval_secs));
+                    }
+                }
+                serde_json::to_value(engine::status(
+                    store.as_ref(),
+                    &registered,
+                    engine::unix_now(),
+                )?)?
+            }
+            EngineCommand::List => {
+                let registered = scheduled_jobs(&config);
+                let mut rows: Vec<serde_json::Value> = registered
+                    .iter()
+                    .map(|job| {
+                        serde_json::json!({
+                            "name": job.name,
+                            "interval_secs": job.interval_secs,
+                            "enabled": job.enabled,
+                            "source": "registry",
+                            "notes": job.notes,
+                            "poll_command": job.poll_command,
+                            "run_command": job.run_command,
+                        })
+                    })
+                    .collect();
+                // 宿主内建 job 不依赖插件注册表；插件没加载时也要看得见。
+                for (name, interval_secs) in ENGINE_BUILTIN_JOBS {
+                    if registered.iter().any(|job| job.name == *name) {
+                        continue;
+                    }
+                    rows.push(serde_json::json!({
+                        "name": name,
+                        "interval_secs": interval_secs,
+                        "enabled": true,
+                        "source": "builtin",
+                        "notes": "宿主内建；不需要插件",
+                        "poll_command": null,
+                        "run_command": format!("engine run --jobs {name}"),
+                    }));
+                }
+                serde_json::json!({
+                    "jobs": rows,
+                    "hint": "`ru41 engine run --jobs a,b` 在同一个进程里跑这些任务；缺省跑全部 enabled",
+                })
+            }
+        },
+        // 已在读配置之前处理（见 handle_service）。
+        Command::Service { .. } => unreachable!("service 命令在读配置前已处理"),
         Command::Schedule { command } => match command {
             ScheduleCommand::List => serde_json::to_value(scheduled_jobs(&config))?,
             ScheduleCommand::Run {
@@ -940,6 +1192,264 @@ async fn run_tracker_periodic(
         shutdown_channel()?,
     )
     .await
+}
+
+/// 引擎里不由插件注册表提供的任务：名字 + 缺省间隔。
+/// 插件加载失败/未安装时，这些任务仍然可用（这也是「宿主原生能力」的一部分）。
+const ENGINE_BUILTIN_JOBS: &[(&str, u64)] = &[("todo-remind", 60)];
+
+/// 引擎的任务清单：从注册表挑出要跑的任务，逐个实例化成可执行 runner。
+///
+/// runner 解析顺序：注册表 tracker（插件的 poll_json）→ 内建 `todo-remind`。
+/// 都解析不到就跳过并告警——注册表里可能有只提供 CLI、没有轮询入口的条目。
+fn build_engine_jobs(
+    config: &Config,
+    store: Arc<dyn ru41::ports::storage::TaskStore>,
+    selected: &[String],
+    channel: &str,
+    target: Option<&str>,
+    interval_override: Option<u64>,
+) -> Result<Vec<JobSpec>> {
+    let registered = scheduled_jobs(config);
+    let mut specs = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+
+    if selected.is_empty() {
+        for job in &registered {
+            if job.interval_secs.is_none() {
+                // 没有轮询间隔 = 由外部 cron 驱动（如 notes 之外的 CLI 型任务），
+                // 引擎只跑「自己会循环」的任务。
+                eprintln!("[engine] 跳过 {}（注册表未声明轮询间隔）", job.name);
+                continue;
+            }
+            if !job.enabled {
+                eprintln!(
+                    "[engine] 跳过 {}（未启用：{}）",
+                    job.name,
+                    job.notes.as_deref().unwrap_or("配置未就绪")
+                );
+                continue;
+            }
+            names.push(job.name.clone());
+        }
+    } else {
+        for name in selected {
+            match registered.iter().find(|job| &job.name == name) {
+                Some(job) => {
+                    if !job.enabled {
+                        eprintln!(
+                            "[engine] {name} 未标记为启用（{}），按显式指定强行尝试",
+                            job.notes.as_deref().unwrap_or("配置未就绪")
+                        );
+                    }
+                }
+                // 插件没加载时注册表里没有它，但仍可能是宿主内建 job
+                // （`todo-remind` 就属于这种）；能否实例化在下面判断。
+                None => eprintln!("[engine] {name} 不在注册表里，尝试按内建 job 解析"),
+            }
+            names.push(name.clone());
+        }
+    }
+
+    for name in names {
+        let entry = registered.iter().find(|job| job.name == name);
+        let interval_secs = interval_override
+            .or_else(|| entry.and_then(|job| job.interval_secs))
+            .or_else(|| {
+                ENGINE_BUILTIN_JOBS
+                    .iter()
+                    .find(|(builtin, _)| *builtin == name)
+                    .map(|(_, interval)| *interval)
+            })
+            .unwrap_or(300);
+        // 单个 job 的配置/装配错误不能拖垮整个引擎（合并部署后一个坏配置
+        // 会让共享进程起不来）。这里记成「每轮立即失败」的 runner：账本里
+        // 如实标 error，其他任务照常调度。
+        let runner =
+            match engine_runner(config, store.clone(), &name, channel, target, interval_secs) {
+                Ok(Some(runner)) => runner,
+                Ok(None) => {
+                    let message = if entry.is_none() {
+                        format!("任务 {name} 不在注册表里（插件未加载或未安装？）")
+                    } else {
+                        format!("任务 {name} 没有可执行的轮询入口")
+                    };
+                    // 合并部署下「某个插件没加载」不该让整台机器停摆：记成每轮失败。
+                    eprintln!("[engine] {message}，按每轮失败处理、不阻断其他任务");
+                    engine::runner_fn(move || {
+                        let message = message.clone();
+                        async move { Err(anyhow::anyhow!("{message}")) }
+                    })
+                }
+                Err(error) => {
+                    let message = format!("{error:#}");
+                    eprintln!(
+                        "[engine] {name} 装配失败，按每轮失败处理、不阻断其他任务：{message}"
+                    );
+                    engine::runner_fn(move || {
+                        let message = message.clone();
+                        async move { Err(anyhow::anyhow!("{message}")) }
+                    })
+                }
+            };
+        specs.push(JobSpec::new(name, interval_secs, runner));
+    }
+    Ok(specs)
+}
+
+/// 单个任务的 runner：插件 tracker 优先，其次宿主内建 job。
+fn engine_runner(
+    config: &Config,
+    store: Arc<dyn ru41::ports::storage::TaskStore>,
+    name: &str,
+    channel: &str,
+    target: Option<&str>,
+    interval_secs: u64,
+) -> Result<Option<Arc<dyn engine::JobRunner>>> {
+    if let Some(tracker) = tracker_job(config, store.clone(), name)? {
+        return Ok(Some(Arc::new(ru41::ingress::schedule::PollJobRunner(
+            tracker,
+        ))));
+    }
+    if name == "todo-remind" {
+        let options = config.todo.options()?;
+        // 旧部署里 todo 容器用 `--target $RU41_TODO_NOTIFY_TARGET`；合并进 engine
+        // 之后保持这个环境变量约定（显式 --target 优先）。
+        let env_target = std::env::var("RU41_TODO_NOTIFY_TARGET")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let target = target.map(str::to_owned).or(env_target);
+        let route = todo_notify_route(config, channel.to_owned(), target)?;
+        let deliverer = Arc::new(ru41::bootstrap::assembly::proactive_dispatcher(
+            config,
+            store.clone(),
+        )?);
+        let service = TodoService::new(store, options);
+        return Ok(Some(Arc::new(ru41::ingress::schedule::PollJobRunner(
+            Box::new(TodoRemindJob::new(
+                service,
+                deliverer,
+                route,
+                options,
+                interval_secs,
+            )),
+        ))));
+    }
+    Ok(None)
+}
+
+/// serve 内嵌 QQ 网关所需的装配（与 `ru41 qq run` 同构，单测不触网）。
+fn build_qq_runtime(
+    config: &Config,
+    store: Arc<dyn ru41::ports::storage::TaskStore>,
+) -> Result<(Arc<QqBot>, NotifyDispatcher)> {
+    let base_backend = config.agent.default_backend().to_owned();
+    let backend = ru41::bootstrap::agents::chat_backend(&config.agent, Some(base_backend.clone()));
+    // `ru41 qq run` 的凭证由 clap 从 env 读取；serve --qq 不走 clap，
+    // 这里补同样的环境变量兜底，容器里换 serve 后行为不变。
+    let env = |key: &str| std::env::var(key).ok().filter(|v| !v.trim().is_empty());
+    let api = Arc::new(qq_api(
+        &ru41::ingress::cli::QqCredentials {
+            app_id: config
+                .channel
+                .qq
+                .app_id
+                .clone()
+                .or_else(|| env("RU41_QQ_APP_ID")),
+            app_secret: config
+                .channel
+                .qq
+                .app_secret
+                .clone()
+                .or_else(|| env("RU41_QQ_APP_SECRET")),
+        },
+        config,
+    )?);
+    let command_handlers = channel_command_handlers(config, &base_backend)?;
+    let image_consumers = qq_image_consumers(config)?;
+    let sequencer = Arc::new(ReplySequencer::default());
+    let pricing = ru41::app::usage_report::Pricing::from_config(&config.pricing);
+    let ingress: Arc<dyn ru41::ports::ingress::ChatIngress> = Arc::new(
+        ru41::app::chat_ingress::TaskIngress::new(store.clone(), backend),
+    );
+    let bot = Arc::new(QqBot {
+        api: api.clone(),
+        store: store.clone(),
+        ingress,
+        bind_secret: config
+            .channel
+            .qq
+            .bind_secret
+            .clone()
+            .or_else(|| env("RU41_QQ_BIND_SECRET")),
+        command_handlers,
+        image_consumers,
+        sequencer: sequencer.clone(),
+        typing_sent_at: Mutex::new(HashMap::new()),
+        coalesce: Arc::new(Mutex::new(CoalesceState::default())),
+        pricing,
+    });
+    // QQ 模式的通知派发要带 QQ 序号器，保证被动回复 seq 不撞车。
+    let channels = notify_channels(config, store.clone(), Some(api), Some(sequencer))?;
+    let dispatcher = NotifyDispatcher {
+        store,
+        channels,
+        batch: 20,
+        interval: Duration::from_secs(2),
+        silent_sources: config.notify.silent_sources.clone().unwrap_or_default(),
+        fanout: config.notify.fanout.clone().unwrap_or_default(),
+    };
+    Ok((bot, dispatcher))
+}
+
+/// `ru41 service ...`：用户级服务安装/卸载/状态（不读配置、不加载插件）。
+fn handle_service(command: &ServiceCommand) -> Result<serde_json::Value> {
+    use ru41::app::service::{self, Roots, ServiceOptions, SystemRunner};
+    let platform = service::current_platform()
+        .context("当前平台不支持 service 安装（支持 Linux/macOS/Windows）")?;
+    let roots = Roots::from_env()?;
+    let runner = SystemRunner;
+    let value = match command {
+        ServiceCommand::Install {
+            name,
+            exe,
+            config,
+            db,
+            jobs,
+            args,
+            workdir,
+            no_start,
+            dry_run,
+        } => {
+            let mut options = ServiceOptions::with_defaults(name.clone())?;
+            if let Some(exe) = exe {
+                options.exe = exe.clone();
+            }
+            options.config = config.clone();
+            options.db = db.clone();
+            options.jobs = jobs.clone();
+            options.args = args
+                .as_deref()
+                .map(|raw| raw.split_whitespace().map(str::to_owned).collect())
+                .unwrap_or_default();
+            options.workdir = workdir.clone();
+            options.start = !no_start;
+            options.dry_run = *dry_run;
+            serde_json::to_value(service::install(platform, &roots, &options, &runner)?)?
+        }
+        ServiceCommand::Uninstall { name, dry_run } => {
+            let name = name.clone().unwrap_or_else(|| "ru41-engine".into());
+            serde_json::to_value(service::uninstall(
+                platform, &roots, &name, *dry_run, &runner,
+            )?)?
+        }
+        ServiceCommand::Status { name } => {
+            let name = name.clone().unwrap_or_else(|| "ru41-engine".into());
+            serde_json::to_value(service::status(platform, &roots, &name, &runner)?)?
+        }
+    };
+    Ok(value)
 }
 
 /// 附属追踪器的统一 CLI 执行：Poll 跑一轮并返回报告，Run 常驻至收到退出信号。

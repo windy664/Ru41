@@ -73,7 +73,7 @@ fn output_dir(config: &ru41::bootstrap::config::Config, section: &TingwuSection)
             .path
             .as_ref()
             .and_then(|path| path.parent().map(Path::to_path_buf))
-            .unwrap_or_else(|| PathBuf::from("/data"))
+            .unwrap_or_else(ru41::bootstrap::config::Config::resolve_data_dir)
             .join("tingwu")
     })
 }

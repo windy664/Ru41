@@ -12,7 +12,9 @@ plugin-entry = []
 
 [dependencies]
 # 必须与宿主同一版本（ABI 握手校验 crate 版本 + deps stamp）。
-ru41 = { path = "../.." }
+ru41 = { path = "../..", default-features = false }
+# 纯 Rust 音频时长探测（ffprobe 不可用时兜底）。
+audio-slice = { path = "../../crates/audio-slice" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

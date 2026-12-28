@@ -4,6 +4,7 @@
 
 use anyhow::Result;
 use serde::Deserialize;
+use std::path::PathBuf;
 
 /// `[sources.lecture]` 配置段；解析出的运行时配置只在 `resolved()` 里给默认值。
 #[derive(Debug, Default, Deserialize)]
@@ -28,7 +29,8 @@ pub struct LectureSection {
     pub asr_model: Option<String>,
     /// 切片时长（秒），默认 600；转写按片顺序执行后拼接。
     pub slice_secs: Option<u64>,
-    /// 工作目录（原始文件/切片落盘处），默认 /data/lecture。
+    /// 工作目录（原始文件/切片落盘处）；缺省用跨平台数据根下的 `lecture/`
+    /// （容器里是 `/data/lecture`）。
     pub workspace: Option<String>,
     /// Vault 内课程根目录（相对路径），默认 01-Courses-课程；
     /// 整理笔记存 `{vault_dir}/{课程}/课堂笔记.md`（转写是临时产物，不入 Vault）。
@@ -62,7 +64,13 @@ impl LectureSection {
     pub const DEFAULT_TRANSCRIBER: &str = "tingwu";
     /// 听悟 cookie 在凭据托管库里的默认名字。
     pub const DEFAULT_TINGWU_CREDENTIAL: &str = "tingwu-cookie";
-    pub const DEFAULT_WORKSPACE: &str = "/data/lecture";
+    /// 工作目录缺省值：跨平台数据根（容器 `/data`、桌面 XDG/AppData）。
+    pub fn default_workspace() -> String {
+        ru41::bootstrap::config::Config::resolve_data_dir()
+            .join("lecture")
+            .to_string_lossy()
+            .into_owned()
+    }
     pub const DEFAULT_VAULT_DIR: &str = "01-Courses-课程";
     pub const DEFAULT_VAULT_ROOT: &str = "/vault";
     pub const DEFAULT_INBOX_DIR: &str = "00-Inbox-收件箱";
@@ -137,7 +145,7 @@ impl LectureSection {
             .workspace
             .clone()
             .filter(|p| !p.trim().is_empty())
-            .unwrap_or_else(|| Self::DEFAULT_WORKSPACE.into());
+            .unwrap_or_else(Self::default_workspace);
         Ok(LectureConfig {
             api_key,
             api: self

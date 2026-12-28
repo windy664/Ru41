@@ -178,7 +178,12 @@ impl ChaoxingSection {
             enc_sample_path: Some(
                 self.enc_sample_path
                     .clone()
-                    .unwrap_or_else(|| "/data/chaoxing/enc-samples.jsonl".into())
+                    .unwrap_or_else(|| {
+                        ru41::bootstrap::config::Config::resolve_data_dir()
+                            .join("chaoxing/enc-samples.jsonl")
+                            .to_string_lossy()
+                            .into_owned()
+                    })
                     .into(),
             ),
             schedule_sync: self.schedule_sync.unwrap_or(true),

@@ -1,0 +1,17 @@
+[Unit]
+Description=Ru41 engine (scheduled jobs, single process)
+Documentation=file:///usr/share/doc/ru41/process-model.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/ru41 engine run --config %h/.config/ru41/ru41.toml --db %h/.local/share/ru41/state.db
+Restart=on-failure
+RestartSec=10
+# 引擎单轮超时默认 1800s；退出时先给它把在跑的一轮收尾的时间。
+TimeoutStopSec=60
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=default.target

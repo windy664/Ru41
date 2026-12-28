@@ -65,8 +65,8 @@ impl EhallConfig {
         let jwxt_session_path = jwxt
             .session_path
             .map(PathBuf::from)
-            .unwrap_or_else(|| Config::default_data_dir().join("jwxt/session.json"));
-        let session_path = Config::default_data_dir().join("ehall/session.json");
+            .unwrap_or_else(|| Config::resolve_data_dir().join("jwxt/session.json"));
+        let session_path = Config::resolve_data_dir().join("ehall/session.json");
         let service =
             std::env::var("RU41_EHALL_SERVICE").unwrap_or_else(|_| EHALL_SERVICE.to_owned());
         let base = std::env::var("RU41_EHALL_BASE").unwrap_or_else(|_| EHALL_BASE.to_owned());

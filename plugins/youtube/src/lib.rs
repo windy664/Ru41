@@ -5,6 +5,7 @@
 //! 每个 video 独立入队一个预习任务（而非合并 digest），终态由任务通知出口推送。
 
 pub mod config;
+pub mod http;
 pub mod qq_command;
 pub mod review;
 pub mod service;
@@ -19,7 +20,7 @@ pub fn ytdlp_client(config: &ru41::bootstrap::config::Config) -> source::YtDlpCl
     let youtube = config
         .sources
         .get_or_default::<crate::YoutubeSection>("youtube");
-    source::YtDlpClient::new(
+    source::YtDlpClient::auto(
         youtube.ytdlp_bin.clone().unwrap_or_else(|| "yt-dlp".into()),
         youtube.proxy_url.clone(),
         youtube.ytdlp_cookies.clone(),

@@ -95,7 +95,9 @@ impl CalendarCloudOptions {
             .cookie_path
             .filter(|v| !v.trim().is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| ".ru41/chaoxing/cookies.json".into());
+            .unwrap_or_else(|| {
+                crate::bootstrap::config::Config::resolve_data_dir().join("chaoxing/cookies.json")
+            });
         // 不在这里构造阻塞 HTTP client（异步上下文会 panic）。
         if !cookie_path.exists() && (phone.is_none() || password.is_none()) {
             return Ok(None);

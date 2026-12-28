@@ -58,9 +58,52 @@ struct LoadedPlugins {
 
 static LOADED: OnceLock<LoadedPlugins> = OnceLock::new();
 
-/// 已加载插件的 DEF 列表；未初始化（未跑 load_all）视为空。
-pub fn external_defs() -> &'static [&'static ModuleDef] {
-    LOADED.get().map(|l| l.defs.as_slice()).unwrap_or(&[])
+/// 编译期静态注册的插件（rlib，不经 dlopen）。
+static STATIC_DEFS: OnceLock<Vec<&'static ModuleDef>> = OnceLock::new();
+
+/// 静态注册插件：**移动端 / 单进程客户端**的插件入口（iOS 不允许 dlopen，
+/// Android 还有 16KB 页对齐与打包问题）。
+///
+/// 与 [`load_all`] 的区别：
+/// - 不扫描目录、不做 ABI 握手（同一次编译，布局在编译期已保证）；
+/// - defs 由调用方（`crates/ru41-client` 之类的装配层）显式传入，
+///   顺序按 [`crate::modules::sorted`] 的 `(priority, name)` 重排；
+/// - 与动态插件可以共存（桌面既装 `.so` 又静态编入基础插件）。
+///
+/// **幂等**：同一进程重复调用只保留第一次的名单（与 `load_all` 一致），
+/// 返回注册后的静态插件总数。名字与已注册条目重复的会被忽略并告警。
+pub fn register_static(defs: &[&'static ModuleDef]) -> usize {
+    let registered = STATIC_DEFS.get_or_init(|| {
+        let mut unique: Vec<&'static ModuleDef> = Vec::new();
+        for def in defs {
+            if unique.iter().any(|existing| existing.name == def.name) {
+                eprintln!("[plugins] 静态插件 {} 重复注册，已忽略", def.name);
+                continue;
+            }
+            unique.push(*def);
+        }
+        unique
+    });
+    registered.len()
+}
+
+/// 已加载插件的 DEF 列表：静态注册（若有）+ 动态 `.so`。
+/// 同一模块名只保留先出现的一份（静态优先，便于客户端覆盖同名 .so）。
+pub fn external_defs() -> Vec<&'static ModuleDef> {
+    let mut defs: Vec<&'static ModuleDef> = Vec::new();
+    if let Some(static_defs) = STATIC_DEFS.get() {
+        defs.extend(static_defs.iter().copied());
+    }
+    if let Some(loaded) = LOADED.get() {
+        for def in &loaded.defs {
+            if defs.iter().any(|existing| existing.name == def.name) {
+                eprintln!("[plugins] {} 已静态注册，跳过同名动态插件", def.name);
+                continue;
+            }
+            defs.push(*def);
+        }
+    }
+    defs
 }
 
 /// 扫描目录加载全部 `.so` 插件；单个失败记日志跳过，不挡其他插件与宿主启动。
@@ -188,6 +231,7 @@ mod tests {
         let dir = std::env::temp_dir().join("ru41-no-such-plugin-dir");
         let loaded = load_all(&dir).unwrap();
         assert_eq!(loaded, 0);
-        assert!(external_defs().is_empty());
+        // 静态注册是进程级全局状态，单测里不假设它为空；只验证 dlopen 这一侧。
+        assert!(!external_defs().iter().any(|def| def.name == "never-loaded"));
     }
 }

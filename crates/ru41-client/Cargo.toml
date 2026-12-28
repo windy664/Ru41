@@ -1,0 +1,44 @@
+[package]
+name = "ru41-client"
+version = "0.1.0"
+edition = "2024"
+description = "Ru41 单进程静态客户端：插件以 rlib 编入，无 dlopen / 无 Docker / 无 HTTP"
+publish = false
+
+# 独立 Cargo 包（不在主 workspace）：插件以 rlib 静态编入本项目，
+# 与宿主 `.so` 构建互不影响。单独构建：
+#   cargo build --manifest-path crates/ru41-client/Cargo.toml --release
+[workspace]
+
+[dependencies]
+# 瘦核心：SQLite + 无 HTTP/Postgres。
+ru41 = { path = "../..", default-features = false }
+# 静态编入的插件（rlib，不经 dlopen）。加插件只需在这里加一行 + main.rs 的清单。
+ru41-plugin-obsidian = { path = "../../plugins/obsidian" }
+ru41-plugin-jobs = { path = "../../plugins/jobs" }
+ru41-plugin-events = { path = "../../plugins/events" }
+ru41-plugin-papers = { path = "../../plugins/papers" }
+ru41-plugin-rss = { path = "../../plugins/rss" }
+
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 平台配置/数据目录（XDG / macOS Application Support / Windows AppData）。
+dirs = "6"
+# OS 凭据库（Keychain / Credential Manager / Secret Service / 内核 keyutils）。
+keyring-core = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
+linux-keyutils-keyring-store = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = "1"
+
+[dev-dependencies]
+tempfile = "3"

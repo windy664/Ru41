@@ -309,9 +309,19 @@ pub fn knowledge_service(
 }
 
 /// Vault git 客户端：渠道无关的写通道，QQ 命令与核心服务共用同一实现配置。
+///
+/// `RU41_VAULT_BACKEND=gix` 时启用 gix 只读/历史子集（写与远端仍走 git CLI）；
+/// 默认仍用 CLI 实现，等对照回归跑饱再切默认。
 pub fn vault_client(
     config: &crate::app::obsidian::ObsidianConfig,
 ) -> Arc<dyn crate::ports::vault::Vault> {
+    if std::env::var("RU41_VAULT_BACKEND").as_deref() == Ok("gix") {
+        return Arc::new(crate::adapters::vault_gix::GixVault::new(
+            config.vault_path.clone(),
+            config.remote.clone(),
+            config.branch.clone(),
+        ));
+    }
     Arc::new(GitVault::new(
         config.vault_path.clone(),
         config.remote.clone(),

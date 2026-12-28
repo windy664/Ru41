@@ -1,0 +1,15 @@
+[package]
+name = "audio-slice"
+version = "0.1.0"
+edition = "2024"
+description = "纯 Rust 音频切片（symphonia 解码 + 单声道 16k WAV），替代 lecture 的 ffmpeg 子进程"
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+symphonia = { version = "0.5", features = ["mp3", "aac", "isomp4", "wav", "flac", "ogg", "vorbis"] }
+
+[dev-dependencies]
+tempfile = "3"

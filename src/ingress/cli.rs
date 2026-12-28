@@ -35,6 +35,15 @@ pub enum Command {
         /// 监听地址；缺省取配置 [api].listen 或 127.0.0.1:4141。
         #[arg(long)]
         listen: Option<std::net::SocketAddr>,
+        /// 不在本进程里跑后台任务执行器（默认跑；用于把 worker 合并进 serve）。
+        #[arg(long)]
+        no_worker: bool,
+        /// 同时启动 QQ 机器人网关与终态通知派发（原 qq 容器）。
+        #[arg(long)]
+        qq: bool,
+        /// 不起独立的终态通知派发循环（QQ 模式自带）。
+        #[arg(long)]
+        no_notify: bool,
     },
     /// 检查配置与本地运行环境；--deep 才会调用模型。
     Doctor {
@@ -105,6 +114,20 @@ pub enum Command {
     Schedule {
         #[command(subcommand)]
         command: ScheduleCommand,
+    },
+    /// 单进程引擎：一个进程里按调度跑多个定时任务（去容器化的运行形态）。
+    ///
+    /// 替代「一个功能一个 compose 容器」：进程只在后台跑，谁看护它
+    /// （systemd / launchd / 托盘 / 移动端后台）是平台监督层的事。
+    Engine {
+        #[command(subcommand)]
+        command: EngineCommand,
+    },
+    /// 安装/卸载/查看用户级常驻服务（Linux systemd user / macOS launchd /
+    /// Windows 计划任务），把 `ru41 engine run` 交给系统管理。
+    Service {
+        #[command(subcommand)]
+        command: ServiceCommand,
     },
     /// 笔记同步：本地 Vault ↔ 配置的笔记后端（默认学习通；加密、分片、附件）。
     Notes {
@@ -199,6 +222,90 @@ pub enum ScheduleCommand {
         /// 通知目标，仅 todo-remind 使用；缺省取 [notify] 默认出口。
         #[arg(long)]
         target: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum EngineCommand {
+    /// 常驻运行任务；`--once` 时每个任务只跑一轮就退出（cron / CI / 自检用）。
+    Run {
+        /// 任务名，逗号分隔（见 `engine list`）；缺省 = 全部已启用任务。
+        #[arg(long, value_delimiter = ',')]
+        jobs: Vec<String>,
+        /// 每个任务只跑一轮后退出；退出码反映这一轮是否有任务失败。
+        #[arg(long)]
+        once: bool,
+        /// 同时执行的任务上限（不是任务总数）。
+        #[arg(long, default_value_t = 4)]
+        concurrency: usize,
+        /// 单轮执行超时（秒）；超时只中断这一轮，不拖垮进程。
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=86400))]
+        timeout_secs: Option<u64>,
+        /// 覆盖所有任务的轮询间隔（秒，调试用）。
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=86400))]
+        interval_secs: Option<u64>,
+        /// 关闭首次运行的确定性抖动（自检 / 对时用）。
+        #[arg(long)]
+        no_jitter: bool,
+        /// 每个任务最多跑多少轮后退出（自检 / 冒烟用）。
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+        max_runs: Option<u64>,
+        /// 通知渠道，仅 todo-remind 使用；缺省取 [notify] 默认出口。
+        #[arg(long, default_value = "qq")]
+        channel: String,
+        /// 通知目标，仅 todo-remind 使用；缺省取 [notify] 默认出口。
+        #[arg(long)]
+        target: Option<String>,
+    },
+    /// 查看账本：上次跑没跑、成功没有、下次什么时候跑。
+    Status,
+    /// 列出可被引擎调度的任务（名字、间隔、能否实例化）。
+    List,
+}
+
+#[derive(Subcommand)]
+pub enum ServiceCommand {
+    /// 安装为当前用户的常驻服务并启动（幂等，可重复执行）。
+    Install {
+        /// 服务名；缺省 ru41-engine。测试可用独立名字，避免碰真实服务。
+        #[arg(long)]
+        name: Option<String>,
+        /// 可执行文件路径；缺省用当前进程。
+        #[arg(long)]
+        exe: Option<std::path::PathBuf>,
+        /// 传给 `engine run` 的 --config。
+        #[arg(long)]
+        config: Option<std::path::PathBuf>,
+        /// 传给 `engine run` 的 --db。
+        #[arg(long)]
+        db: Option<std::path::PathBuf>,
+        /// 传给 `engine run` 的 --jobs（逗号分隔）。
+        #[arg(long)]
+        jobs: Option<String>,
+        /// 显式参数（覆盖 engine 默认参数），如 `--args "serve --listen 127.0.0.1:4141"`。
+        #[arg(long)]
+        args: Option<String>,
+        /// 工作目录（Linux/macOS 服务定义里写 WorkingDirectory）。
+        #[arg(long)]
+        workdir: Option<std::path::PathBuf>,
+        /// 只安装不启动。
+        #[arg(long)]
+        no_start: bool,
+        /// 只打印计划，不写文件、不执行命令。
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// 停止并移除服务（幂等：没装也不报错）。
+    Uninstall {
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// 查看是否已安装/在运行。
+    Status {
+        #[arg(long)]
+        name: Option<String>,
     },
 }
 
