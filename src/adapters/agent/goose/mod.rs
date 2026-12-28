@@ -21,6 +21,7 @@ use oi_kit_agent::{
     inference::{InferenceEffect, InferenceRunner},
     machine::{EffectHandler, MachineSession, SessionLoader, StateMachine, Step},
     operation::{Emitter, MachineEffect, Operation},
+    tool::{ToolOperation, ToolProvider},
 };
 use oi_kit_provider_types::{
     base::Provider,
@@ -36,12 +37,13 @@ use oi_kit_providers::{
     api_client::{ApiClient, AuthMethod},
     openai_compatible::OpenAiCompatibleProvider,
 };
-use rmcp::model::Role;
+use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock, ErrorData, Role, Tool};
 use serde_json::json;
 use std::{
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
+    process::Stdio,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -195,6 +197,16 @@ impl GooseAgent {
             .clone()
             .context("goose 未配置模型（[agent.pi] model）")?;
         let provider = self.build_provider()?;
+        let skills = request
+            .context
+            .as_ref()
+            .map(|context| context.skills.clone())
+            .unwrap_or_default();
+        crate::skills::materialize(&request.run_dir, &skills)?;
+        let system_prompt = format!(
+            "{SYSTEM_PROMPT}\n\n{}",
+            compact_skills_index(&skills, &request.prompt)
+        );
         let wire_model = wire_model(&model, self.options.provider.as_deref()).to_string();
         let session_id = session_id_for(
             &self.options,
@@ -234,13 +246,16 @@ impl GooseAgent {
         let runtime = GooseRuntime {
             conversation: Mutex::new(conversation),
             usage: Mutex::new(None),
+            run_dir: request.run_dir.clone(),
         };
 
         let mut steps: Vec<Step<GooseSession, GooseEffect>> =
-            vec![Step::Operation(Arc::new(SystemPrompt))];
-        if let Some(tools) = &self.tools {
-            steps.push(Step::Operation(tools.clone()));
-        }
+            vec![Step::Operation(Arc::new(SystemPrompt(system_prompt)))];
+        let tools: Arc<dyn Operation<GooseSession, GooseEffect>> = match &self.tools {
+            Some(tools) => tools.clone(),
+            None => Arc::new(ToolOperation::new().with_provider(Arc::new(HostTools))),
+        };
+        steps.push(Step::Operation(tools));
         steps.push(Step::Inference(Arc::new(InferenceRunner::<
             GooseSession,
             GooseEffect,
@@ -292,6 +307,7 @@ impl GooseAgent {
 
 pub struct GooseSession {
     conversation: Conversation,
+    run_dir: PathBuf,
 }
 
 impl MachineSession for GooseSession {
@@ -328,6 +344,7 @@ impl MachineEffect for GooseEffect {
 struct GooseRuntime {
     conversation: Mutex<Conversation>,
     usage: Mutex<Option<ProviderUsage>>,
+    run_dir: PathBuf,
 }
 
 #[async_trait]
@@ -335,6 +352,7 @@ impl SessionLoader<GooseSession> for GooseRuntime {
     async fn load(&self, _session_id: &str) -> Result<GooseSession> {
         Ok(GooseSession {
             conversation: self.conversation.lock().unwrap().clone(),
+            run_dir: self.run_dir.clone(),
         })
     }
 }
@@ -361,7 +379,7 @@ impl EffectHandler<GooseSession, GooseEffect> for GooseRuntime {
     }
 }
 
-struct SystemPrompt;
+struct SystemPrompt(String);
 
 #[async_trait]
 impl Operation<GooseSession, GooseEffect> for SystemPrompt {
@@ -374,7 +392,333 @@ impl Operation<GooseSession, GooseEffect> for SystemPrompt {
         _session: &GooseSession,
         _conversation: &Conversation,
     ) -> Result<Vec<(String, String)>> {
-        Ok(vec![("system".into(), SYSTEM_PROMPT.into())])
+        Ok(vec![("system".into(), self.0.clone())])
+    }
+}
+
+/// 只把与当前请求相关的少量技能列进系统提示。
+///
+/// 全量索引会把用户请求挤出上下文（Pi 2026-12-25 的教训：索引占 prompt 90%）。
+/// 按 2-gram 命中排序，最多 6 条；没有命中就不列，避免干扰。
+fn compact_skills_index(skills: &[crate::skills::SkillPackage], prompt: &str) -> String {
+    if skills.is_empty() {
+        return String::new();
+    }
+    let prompt = prompt.to_lowercase();
+    let mut scored: Vec<(usize, &crate::skills::SkillPackage)> = skills
+        .iter()
+        .map(|skill| {
+            let hay = format!("{}{}", skill.name, skill.description).to_lowercase();
+            let chars: Vec<char> = hay.chars().collect();
+            let hits = chars
+                .windows(2)
+                .filter(|pair| {
+                    let token: String = pair.iter().collect();
+                    !token.trim().is_empty() && prompt.contains(&token)
+                })
+                .count();
+            (hits, skill)
+        })
+        .filter(|(hits, _)| *hits > 0)
+        .collect();
+    if scored.is_empty() {
+        return String::new();
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    let mut out = String::from(
+        "可用技能（在工作目录 .agents/skills/ 下；需要时先 read 对应 SKILL.md，只读最匹配的一份）：\n",
+    );
+    for (_, skill) in scored.iter().take(6) {
+        let description: String = skill.description.chars().take(60).collect();
+        out.push_str(&format!(
+            "- {}（.agents/skills/{}/SKILL.md）：{}\n",
+            skill.name, skill.name, description
+        ));
+    }
+    out.push('\n');
+    out
+}
+
+struct HostTools;
+
+fn tool_schema(value: serde_json::Value) -> Arc<serde_json::Map<String, serde_json::Value>> {
+    Arc::new(serde_json::from_value(value).expect("tool schema must be a JSON object"))
+}
+
+fn define_tool(name: &'static str, description: &'static str, schema: serde_json::Value) -> Tool {
+    Tool::new(name, description, tool_schema(schema))
+}
+
+fn resolve_path(run_dir: &Path, path: &str) -> PathBuf {
+    let path = Path::new(path);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        run_dir.join(path)
+    }
+}
+
+fn truncate_text(mut text: String, max: usize) -> String {
+    if text.len() > max {
+        let mut cut = max;
+        while cut > 0 && !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+        text.push_str("\n…[truncated]");
+    }
+    text
+}
+
+async fn tool_read(
+    session: &GooseSession,
+    args: &serde_json::Map<String, serde_json::Value>,
+) -> Result<String, String> {
+    let path = args
+        .get("path")
+        .and_then(|value| value.as_str())
+        .ok_or("missing path")?;
+    let path = resolve_path(&session.run_dir, path);
+    let text = tokio::fs::read_to_string(&path)
+        .await
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    let offset = args
+        .get("offset")
+        .and_then(|value| value.as_u64())
+        .unwrap_or(0) as usize;
+    let limit = args
+        .get("limit")
+        .and_then(|value| value.as_u64())
+        .unwrap_or(0) as usize;
+    if offset == 0 && limit == 0 {
+        return Ok(truncate_text(text, 200_000));
+    }
+    let start = offset.saturating_sub(1);
+    let selected: Vec<&str> = text
+        .lines()
+        .skip(start)
+        .take(if limit == 0 { usize::MAX } else { limit })
+        .collect();
+    Ok(truncate_text(selected.join("\n"), 200_000))
+}
+
+async fn tool_write(
+    session: &GooseSession,
+    args: &serde_json::Map<String, serde_json::Value>,
+) -> Result<String, String> {
+    let path = args
+        .get("path")
+        .and_then(|value| value.as_str())
+        .ok_or("missing path")?;
+    let content = args
+        .get("content")
+        .and_then(|value| value.as_str())
+        .ok_or("missing content")?;
+    let path = resolve_path(&session.run_dir, path);
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|error| format!("{}: {error}", parent.display()))?;
+    }
+    tokio::fs::write(&path, content)
+        .await
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(format!(
+        "wrote {} bytes to {}",
+        content.len(),
+        path.display()
+    ))
+}
+
+async fn tool_edit(
+    session: &GooseSession,
+    args: &serde_json::Map<String, serde_json::Value>,
+) -> Result<String, String> {
+    let path = args
+        .get("path")
+        .and_then(|value| value.as_str())
+        .ok_or("missing path")?;
+    let old = args
+        .get("old")
+        .and_then(|value| value.as_str())
+        .ok_or("missing old")?;
+    let new = args
+        .get("new")
+        .and_then(|value| value.as_str())
+        .ok_or("missing new")?;
+    let path = resolve_path(&session.run_dir, path);
+    let text = tokio::fs::read_to_string(&path)
+        .await
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    match text.matches(old).count() {
+        0 => return Err(format!("old text not found in {}", path.display())),
+        count if count > 1 => {
+            return Err(format!(
+                "old text occurs {count} times in {}; provide more context",
+                path.display()
+            ));
+        }
+        _ => {}
+    }
+    tokio::fs::write(&path, text.replacen(old, new, 1))
+        .await
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(format!("edited {}", path.display()))
+}
+
+async fn tool_bash(
+    session: &GooseSession,
+    args: &serde_json::Map<String, serde_json::Value>,
+) -> Result<String, String> {
+    let command = args
+        .get("command")
+        .and_then(|value| value.as_str())
+        .ok_or("missing command")?;
+    let timeout = args
+        .get("timeout_secs")
+        .and_then(|value| value.as_u64())
+        .unwrap_or(120)
+        .clamp(1, 600);
+    #[cfg(windows)]
+    let mut child = {
+        let mut child = tokio::process::Command::new("cmd");
+        child.arg("/C").arg(command);
+        child
+    };
+    #[cfg(not(windows))]
+    let mut child = {
+        let mut child = tokio::process::Command::new("sh");
+        child.arg("-c").arg(command);
+        child
+    };
+    child
+        .current_dir(&session.run_dir)
+        .kill_on_drop(true)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = tokio::time::timeout(Duration::from_secs(timeout), child.output())
+        .await
+        .map_err(|_| format!("command timed out after {timeout}s"))?
+        .map_err(|error| format!("spawn failed: {error}"))?;
+    let mut text = format!("exit={}\n", output.status.code().unwrap_or(-1));
+    text.push_str(&String::from_utf8_lossy(&output.stdout));
+    if !output.stderr.is_empty() {
+        text.push_str("\n[stderr]\n");
+        text.push_str(&String::from_utf8_lossy(&output.stderr));
+    }
+    Ok(truncate_text(text, 200_000))
+}
+
+async fn tool_web_fetch(
+    args: &serde_json::Map<String, serde_json::Value>,
+) -> Result<String, String> {
+    let url = args
+        .get("url")
+        .and_then(|value| value.as_str())
+        .ok_or("missing url")?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|error| format!("http client: {error}"))?;
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|error| format!("GET {url}: {error}"))?;
+    let status = response.status();
+    let body = response
+        .text()
+        .await
+        .map_err(|error| format!("read {url}: {error}"))?;
+    Ok(truncate_text(format!("HTTP {status}\n{body}"), 200_000))
+}
+
+#[async_trait]
+impl ToolProvider<GooseSession> for HostTools {
+    async fn tools(&self, _session: &GooseSession) -> Result<Vec<Tool>> {
+        Ok(vec![
+            define_tool(
+                "read",
+                "读取 UTF-8 文本文件；offset/limit 按行（1-based）。路径相对工作目录或绝对路径。",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "offset": {"type": "integer", "minimum": 1},
+                        "limit": {"type": "integer", "minimum": 1}
+                    },
+                    "required": ["path"]
+                }),
+            ),
+            define_tool(
+                "write",
+                "写入文件（覆盖），自动创建父目录。",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "content": {"type": "string"}
+                    },
+                    "required": ["path", "content"]
+                }),
+            ),
+            define_tool(
+                "edit",
+                "把文件里唯一的 old 文本替换成 new；old 必须恰好出现一次。",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "old": {"type": "string"},
+                        "new": {"type": "string"}
+                    },
+                    "required": ["path", "old", "new"]
+                }),
+            ),
+            define_tool(
+                "bash",
+                "在工作目录执行 shell 命令（sh -c），返回 exit/stdout/stderr。",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string"},
+                        "timeout_secs": {"type": "integer", "minimum": 1, "maximum": 600}
+                    },
+                    "required": ["command"]
+                }),
+            ),
+            define_tool(
+                "web_fetch",
+                "GET 一个 URL，返回状态码与文本（截断到 200KB）。",
+                json!({
+                    "type": "object",
+                    "properties": {"url": {"type": "string"}},
+                    "required": ["url"]
+                }),
+            ),
+        ])
+    }
+
+    async fn call(
+        &self,
+        session: &GooseSession,
+        _request_id: &str,
+        call: CallToolRequestParams,
+        _emit: &Emitter,
+    ) -> Result<CallToolResult, ErrorData> {
+        let args = call.arguments.unwrap_or_default();
+        let result = match call.name.to_string().as_str() {
+            "read" => tool_read(session, &args).await,
+            "write" => tool_write(session, &args).await,
+            "edit" => tool_edit(session, &args).await,
+            "bash" => tool_bash(session, &args).await,
+            "web_fetch" => tool_web_fetch(&args).await,
+            other => Err(format!("unknown tool: {other}")),
+        };
+        Ok(match result {
+            Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
+            Err(error) => CallToolResult::error(vec![ContentBlock::text(error)]),
+        })
     }
 }
 
@@ -673,6 +1017,74 @@ pub mod tests {
         assert!(events.contains("\"agent_message\""), "events: {events}");
         assert!(events.contains("\"function_call\""), "events: {events}");
         assert!(events.contains("\"type\":\"usage\""), "events: {events}");
+    }
+
+    fn tool_call(name: &str, args: serde_json::Value) -> CallToolRequestParams {
+        CallToolRequestParams::new(name.to_string())
+            .with_arguments(args.as_object().expect("tool args").clone())
+    }
+
+    #[tokio::test]
+    async fn host_tools_read_write_edit_bash() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = GooseSession {
+            conversation: Conversation::new_unvalidated([Message::user().with_text("x")]),
+            run_dir: dir.path().to_path_buf(),
+        };
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let emit = Emitter::new(tx, CancellationToken::new());
+
+        let write = HostTools
+            .call(
+                &session,
+                "1",
+                tool_call("write", json!({"path": "a.txt", "content": "hello\nworld"})),
+                &emit,
+            )
+            .await
+            .unwrap();
+        assert!(!write.is_error.unwrap_or(false), "{write:?}");
+
+        let read = HostTools
+            .call(
+                &session,
+                "2",
+                tool_call("read", json!({"path": "a.txt"})),
+                &emit,
+            )
+            .await
+            .unwrap();
+        let text = format!("{:?}", read.content);
+        assert!(text.contains("hello"), "{text}");
+
+        let edit = HostTools
+            .call(
+                &session,
+                "3",
+                tool_call(
+                    "edit",
+                    json!({"path": "a.txt", "old": "hello", "new": "HELLO"}),
+                ),
+                &emit,
+            )
+            .await
+            .unwrap();
+        assert!(!edit.is_error.unwrap_or(false), "{edit:?}");
+
+        let bash = HostTools
+            .call(
+                &session,
+                "4",
+                tool_call("bash", json!({"command": "echo GOOSE_TOOL_OK"})),
+                &emit,
+            )
+            .await
+            .unwrap();
+        let text = format!("{:?}", bash.content);
+        assert!(text.contains("GOOSE_TOOL_OK"), "{text}");
+
+        let content = std::fs::read_to_string(dir.path().join("a.txt")).unwrap();
+        assert_eq!(content, "HELLO\nworld");
     }
 
     #[test]
