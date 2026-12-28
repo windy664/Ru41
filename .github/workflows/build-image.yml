@@ -40,7 +40,7 @@ jobs:
   image:
     name: ghcr
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     # 放 job 级而不是 workflow 级：reusable workflow 里这样最稳。
     # 组名带 sha：两次 CI 运行（不同 commit）的镜像构建互不取消 —— 少了这段，
     # 连着推两次会把前一次的 image 节点直接标成 cancelled。
@@ -86,7 +86,9 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          build-args: RU41_GIT_HASH_OVERRIDE=${{ steps.tags.outputs.sha }}
+          build-args: |
+            RU41_GIT_HASH_OVERRIDE=${{ steps.tags.outputs.sha }}
+            APT_MIRROR=deb.debian.org
           tags: ${{ steps.tags.outputs.tags }}
           push: true
           cache-from: type=gha

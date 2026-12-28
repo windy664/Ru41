@@ -69,11 +69,15 @@ ARG PI_VERSION=1.5.0
 # Pi 扩展：真浏览器（CDP）。默认不加载——只有配置里写死 extensions 才启用，
 # 见 docs/browser-automation.md。
 ARG PI_CHROME_USE_VERSION=1.1.1
-# 容器出国际方向不稳定（宿主机代理不覆盖 docker 桥接），apt 统一走阿里云镜像。
-RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g; s|security.debian.org|mirrors.aliyun.com|g' \
+# 容器出国际方向不稳定（宿主机代理不覆盖 docker 桥接），生产/本地构建默认走阿里云镜像；
+# CI（GitHub US runner）通过 APT_MIRROR=deb.debian.org 覆盖，否则 apt 要 30+ 分钟。
+ARG APT_MIRROR=mirrors.aliyun.com
+RUN if [ "$APT_MIRROR" != "deb.debian.org" ]; then \
+      sed -i "s|deb.debian.org|$APT_MIRROR|g; s|security.debian.org|$APT_MIRROR|g" \
         /etc/apt/sources.list.d/debian.sources 2>/dev/null \
-    || sed -i 's|deb.debian.org|mirrors.aliyun.com|g; s|security.debian.org|mirrors.aliyun.com|g' \
-        /etc/apt/sources.list
+      || sed -i "s|deb.debian.org|$APT_MIRROR|g; s|security.debian.org|$APT_MIRROR|g" \
+        /etc/apt/sources.list; \
+    fi
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates sqlite3 git openssh-client \
         python3 python3-pip curl jq \
