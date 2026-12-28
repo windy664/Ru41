@@ -686,6 +686,8 @@ mod tests {
             config: Some(root.join("ru41.toml")),
             db: Some(root.join("state.db")),
             jobs: Some("jobs,papers".into()),
+            args: Vec::new(),
+            workdir: None,
             start: true,
             dry_run: false,
         }

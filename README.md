@@ -56,7 +56,6 @@ Rust 编写的个人自动化宿主，接入 Codex / Pi，串联消息、信息�
 
 | Sidecar | 职责 | 产出 |
 | :--- | :--- | :--- |
-| [`sidecar/boss-crawler/`](sidecar/boss-crawler/) | BOSS 直聘实习岗爬取（DrissionPage + 持久化登录态） | `boss_jobs.json` → jobs 插件 |
 | [`sidecar/zhihuishu-sidecar/`](sidecar/zhihuishu-sidecar/) | 智慧树作业只读采集（上游 Autovisor 镜像） | `report.json` → zhihuishu 插件 |
 
 ## 快速开始

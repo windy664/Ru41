@@ -336,7 +336,6 @@ ru41 doctor
 
 | Sidecar | 运行时 | 产出 |
 |---|---|---|
-| [`sidecar/boss-crawler/`](../sidecar/boss-crawler/) | Python + DrissionPage + Chromium | `boss_jobs.json` → jobs 插件 |
 | [`sidecar/zhihuishu-sidecar/`](../sidecar/zhihuishu-sidecar/) | 上游 Autovisor（Playwright + Xvfb） | `report.json` → zhihuishu 插件；另含**视频挂机**（刷课）与作业采集器 |
 | compose `browser` profile | ru41-browserd（Rust+CDP，复用 sidecar 镜像的 chromium） | JS 重度页面的统一渲染出口（按需拉起、空闲回收） |
 

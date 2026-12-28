@@ -41,9 +41,7 @@ pub struct PluginsSection {
 
 impl PluginsSection {
     pub fn dir_or_default(&self) -> PathBuf {
-        self.dir
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("/etc/ru41/plugins"))
+        self.dir.clone().unwrap_or_else(Config::resolve_plugins_dir)
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -623,6 +621,80 @@ impl Config {
             .unwrap_or_else(|| PathBuf::from(".ru41"))
     }
 
+    /// **跨平台数据根**（插件默认路径用它，不再写死 `/data`）。
+    ///
+    /// 顺序：`RU41_DATA_DIR` > `$RU41_HOME/data` > 已存在的 `/data`（容器约定）
+    /// > `$XDG_DATA_HOME/ru41` / `$HOME/.local/share/ru41`（Linux/macOS 习惯；
+    /// Windows 用 `APPDATA/ru41`）> `.ru41`。
+    pub fn resolve_data_dir() -> PathBuf {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+        let xdg = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from));
+        Self::resolve_data_dir_for(
+            Self::ru41_home().as_deref(),
+            std::env::var_os("RU41_DATA_DIR")
+                .map(PathBuf::from)
+                .as_deref(),
+            xdg.as_deref(),
+            home.as_deref(),
+            Some(Path::new("/data")),
+        )
+    }
+
+    /// 可注入的解析（测试不碰环境）：`container_data` 传 `Some("/data")` 表示
+    /// 「如果它存在就当容器部署」。
+    pub fn resolve_data_dir_for(
+        ru41_home: Option<&Path>,
+        explicit: Option<&Path>,
+        xdg_data_home: Option<&Path>,
+        home: Option<&Path>,
+        container_data: Option<&Path>,
+    ) -> PathBuf {
+        if let Some(dir) = explicit.filter(|d| !d.as_os_str().is_empty()) {
+            return dir.to_path_buf();
+        }
+        if let Some(root) = ru41_home {
+            return root.join("data");
+        }
+        if let Some(dir) = container_data.filter(|d| d.is_dir()) {
+            return dir.to_path_buf();
+        }
+        if let Some(xdg) = xdg_data_home {
+            return xdg.join("ru41");
+        }
+        if let Some(home) = home {
+            return home.join(".local/share/ru41");
+        }
+        PathBuf::from(".ru41")
+    }
+
+    /// 插件 `.so` 目录：`$RU41_HOME/plugins` > 已存在的 `/etc/ru41/plugins`
+    /// > `$XDG_CONFIG_HOME/ru41/plugins`（或 `$HOME/.config/ru41/plugins`）
+    /// > `/etc/ru41/plugins`（兜底，目录不存在视为无插件）。
+    pub fn resolve_plugins_dir() -> PathBuf {
+        if let Some(root) = Self::ru41_home() {
+            return root.join("plugins");
+        }
+        let container = PathBuf::from("/etc/ru41/plugins");
+        if container.is_dir() {
+            return container;
+        }
+        let config_home = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .or_else(|| std::env::var_os("USERPROFILE"))
+                    .map(|home| PathBuf::from(home).join(".config"))
+            });
+        config_home
+            .map(|dir| dir.join("ru41/plugins"))
+            .unwrap_or(container)
+    }
+
     /// 加载配置：显式路径 > ./ru41.toml > ~/.config/ru41/config.toml > 全默认。
     /// 返回配置与实际使用的文件路径（未使用配置文件时为 None）。
     pub fn load(explicit: Option<&Path>) -> Result<(Self, Option<PathBuf>)> {
@@ -889,4 +961,69 @@ pub struct PiProviderSection {
     /// 模型输入模态（text/image）；缺省同主供应方。
     #[serde(default = "default_input_modalities")]
     pub input: Vec<String>,
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn data_dir_order_is_explicit_home_container_platform_then_cwd() {
+        let dir = std::env::temp_dir().join(format!("ru41-path-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let container = dir.join("data-container");
+        std::fs::create_dir_all(&container).unwrap();
+        let home = dir.join("home");
+        let xdg = dir.join("xdg");
+
+        // 显式 RU41_DATA_DIR 优先。
+        assert_eq!(
+            Config::resolve_data_dir_for(
+                Some(&dir.join("rh")),
+                Some(&dir.join("explicit")),
+                Some(&xdg),
+                Some(&home),
+                Some(&container),
+            ),
+            dir.join("explicit")
+        );
+        // 其次 RU41_HOME/data。
+        assert_eq!(
+            Config::resolve_data_dir_for(
+                Some(&dir.join("rh")),
+                None,
+                Some(&xdg),
+                Some(&home),
+                Some(&container),
+            ),
+            dir.join("rh/data")
+        );
+        // 没有 RU41_HOME 时，存在的 /data 风格目录（容器）优先。
+        assert_eq!(
+            Config::resolve_data_dir_for(None, None, Some(&xdg), Some(&home), Some(&container)),
+            container
+        );
+        // 容器目录不存在 → XDG。
+        assert_eq!(
+            Config::resolve_data_dir_for(
+                None,
+                None,
+                Some(&xdg),
+                Some(&home),
+                Some(&dir.join("absent"))
+            ),
+            xdg.join("ru41")
+        );
+        // 最后兜底 HOME/.local/share/ru41，再不行 .ru41。
+        assert_eq!(
+            Config::resolve_data_dir_for(None, None, None, Some(&home), Some(&dir.join("absent"))),
+            home.join(".local/share/ru41")
+        );
+        assert_eq!(
+            Config::resolve_data_dir_for(None, None, None, None, None),
+            PathBuf::from(".ru41")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

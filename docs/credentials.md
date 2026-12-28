@@ -10,7 +10,7 @@
 | 配置文件 `ru41.toml` | 账密、token 等站点凭证 | 明文；`ru41.example.toml` 是带注释样例，真实文件不入 git |
 | 环境变量 | API key、cookie 等高敏凭证 | 配置里只存变量名（`api_key_env` 间接引用），值不落盘到配置 |
 | 会话持久化文件 | 登录后的 cookie/TGT | 不是密钥是登录态；避免每轮重登触发风控；路径可配，默认 `.ru41/` |
-| sidecar 自管 | 爬虫自己的浏览器 profile/cookie | 主程序不碰，sidecar 只通过产物文件（如 `boss_jobs.json`）交换数据 |
+| 外部工具自管 | 爬虫自己的浏览器 profile/cookie | 主程序不碰，外部工具只通过产物文件交换数据（如 jobs 的 `boss_path`，可选） |
 | git credential helper | Vault 仓库推送凭证 | 标准 git 机制（`git-credentials`），ru41 配置中不出现 |
 
 配置取值优先级：CLI > 环境变量 > 配置文件 > 默认值。

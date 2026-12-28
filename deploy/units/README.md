@@ -20,7 +20,6 @@
 | `serve`（API + worker + notify + qq） | `ru41 service install --name ru41-serve --args "serve --listen 127.0.0.1:4141 --qq" --workdir ~/.local/share/ru41`；密钥放 `EnvironmentFile=` |
 | `browser`（chromium 隔离） | `ru41 service install --name ru41-browser --exe ~/ru41-mimo-smoke/browserd/ru41-browserd --workdir ~/ru41-mimo-smoke/browserd` |
 | `chaoxing-notes`（学习通笔记同步） | `ru41 service install --name chaoxing-notes --args "schedule run notes"`，并在 unit 里设 `Environment=HOME=/data/notes-home CXNOTES_KEY_FILE=…` |
-| `boss-crawler` | 独立 Python 镜像；保留容器或换宿主机 cron/timer |
 
 `ru41 service install --args …` 是通用入口：显式参数会**替换**默认的
 `engine run`；`--workdir` 写进 unit/plist 的 WorkingDirectory。

@@ -21,7 +21,7 @@ pub const OVERVIEW_PATH: &str = "05-Opportunities-机会/Internships-实习/岗�
 pub struct JobsSection {
     /// 生成间隔（秒），默认 6 小时。
     pub interval_secs: Option<u64>,
-    /// BOSS 直聘 sidecar 结果文件路径（容器内视角，如 /data/boss_jobs.json）；
+    /// 外部 BOSS 抓取工具的结果文件路径（可选；本仓库不再带内建爬虫），
     /// 缺省 None = 不启用第二数据源。
     pub boss_path: Option<String>,
 }

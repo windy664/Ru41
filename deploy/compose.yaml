@@ -128,20 +128,6 @@ services:
 
   # 智慧树作业/考试提醒：.223 sidecar 每晚采集，报告由本地 timer 拉取到 .ru41/zhihuishu/，
   # 本服务按 interval_secs 轮询报告并在临期时 QQ 推送（2026-10-26 形势与政策考试事故后接入）。
-  boss-crawler:
-    build: ../sidecar/boss-crawler
-    image: boss-crawler:local
-    init: true
-    restart: "no"
-    profiles: [jobs]
-    volumes:
-      - ${RU41_BOSS_DATA:-/home/windy2/boss-crawler-data}:/data
-    networks:
-      - ru41-net
-
-  # 共享无头浏览器（ru41-browserd：纯 Rust + CDP，已替代 browserless/chromium 的 Node 服务）：
-  # JS 重度页面（X、知乎、SPA）的统一渲染出口。附属与 agent 都用 HTTP/CDP 直连。
-  # 复用 sidecar 镜像里的 chromium（playwright-1248），按需拉起、空闲自动回收（见 crates/ru41-browserd）。
   browser:
     image: zhihuishu-sidecar:local
     entrypoint: ["/browser/ru41-browserd"]
