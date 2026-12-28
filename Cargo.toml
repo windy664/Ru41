@@ -78,6 +78,9 @@ rmcp = { version = "3", features = ["server"], optional = true }
 tokio-util = { version = "0.7", optional = true }
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "time", "signal", "sync", "fs"] }
+# 显式选定 rustls 的 ring provider：goose/oi-kit 同时打开 aws-lc-rs 与 ring，
+# rustls 0.23 的进程级自动探测在两者并存时会 panic（见 src/main.rs 的 install_default）。
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tempfile = "3"
 axum = { version = "0.8", features = ["json", "tokio", "http1", "multipart"], optional = true }
 quick-xml = "0.42.0"

@@ -5063,6 +5063,7 @@ dependencies = [
  "rqrr",
  "ru41-plugin-api",
  "rusqlite",
+ "rustls",
  "schemars 0.8.22",
  "serde",
  "serde_json",

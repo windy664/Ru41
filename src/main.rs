@@ -37,6 +37,11 @@ use tokio::sync::watch;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // goose/oi-kit 的依赖同时启用了 rustls 的 aws-lc-rs 与 ring，rustls 0.23
+    // 无法自动判定进程级 CryptoProvider，首次 TLS 初始化会 panic（2026-12-28 生产
+    // 实锤：ru41-serve / ru41-qq 启动后立刻 101）。这里显式选定 ring。
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let cli = Cli::parse();
     if let Some(outcome) = cli_ops::try_run(&cli).await? {
         println!("{}", serde_json::to_string_pretty(&outcome.value)?);
