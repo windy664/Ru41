@@ -152,10 +152,7 @@ impl GixVault {
             };
             let oid = repo.write_blob(&data)?.detach();
             files.push(WorktreeFile {
-                components: relative
-                    .split('/')
-                    .map(|part| BString::from(part))
-                    .collect(),
+                components: relative.split('/').map(BString::from).collect(),
                 oid,
                 mode,
             });
