@@ -28,7 +28,7 @@ VAULT="${RU41_VAULT_PATH:-}"
 DRY_RUN=0
 [[ "${1:-}" == "--dry-run" ]] && DRY_RUN=1
 
-JOBS="${RU41_ROLLBACK_JOBS:-jobs,papers,events,rss,ecard,compshare,jwxt,jwxt-courses,chaoxing-work,chaoxing-schedule,class-remind,todo-remind,programs,research,competitions,projects,homework,pagewatch,youtube,youtube-review,lecture,obsidian,blog,chaoxing,zhihuishu}"
+JOBS="${RU41_ROLLBACK_JOBS:-jobs,papers,events,rss,ecard,compshare,jwxt,jwxt-courses,chaoxing-work,chaoxing-schedule,class-remind,todo-remind,programs,research,competitions,projects,pagewatch,youtube,youtube-review,lecture,obsidian,blog,chaoxing,zhihuishu}"
 
 # 这些凭证只经环境变量注入（与 engine 服务一致）；未设置时传空值，
 # 对应 job 会按「未就绪」处理，而不是容器起不来。
@@ -100,6 +100,6 @@ done
 
 echo
 if [[ "$DRY_RUN" == 0 ]]; then
-  docker ps --filter 'name=ru41-' --format '{{.Names}}  {{.Status}}' | grep -E 'ru41-(jobs|papers|events|rss|ecard|compshare|jwxt|chaoxing|class-remind|todo|programs|research|competitions|projects|homework|pagewatch)' || true
+  docker ps --filter 'name=ru41-' --format '{{.Names}}  {{.Status}}' | grep -E 'ru41-(jobs|papers|events|rss|ecard|compshare|jwxt|chaoxing|class-remind|todo|programs|research|competitions|projects|pagewatch)' || true
 fi
 echo "回滚完成。要重新切回 engine：docker compose -f $HERE/compose.yaml up -d engine"

@@ -52,6 +52,9 @@ else
   NAMES=()
   while read -r name; do
     [[ "$name" == ru41-* ]] || continue
+    # 只滚动运行中的容器：回滚/切换后留下的已停止容器不能因为一次 roll 被复活
+    # （2026-12-28 去容器化：旧 per-job 容器留作回滚，必须保持停止）。
+    [[ "$(docker inspect "$name" --format '{{.State.Running}}' 2>/dev/null || true)" == "true" ]] || continue
     ep="$(docker inspect "$name" --format '{{json .Config.Entrypoint}}' 2>/dev/null || true)"
     [[ "$ep" == *"/usr/local/bin/ru41"* ]] && NAMES+=("$name")
   done < <(docker ps -a --format '{{.Names}}')
