@@ -52,6 +52,25 @@ fn ok_job(counter: Arc<AtomicUsize>) -> Arc<dyn engine::JobRunner> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn jittered_first_run_does_not_sleep_forever() {
+    let (_dir, store) = store();
+    let runs = Arc::new(AtomicUsize::new(0));
+    // "chaoxing-work" with 60s interval has a deterministic non-zero stagger offset.
+    let specs = vec![JobSpec::new("chaoxing-work", 60, ok_job(runs.clone()))];
+    let mut cfg = config(false);
+    cfg.jitter = true;
+    cfg.max_runs_per_job = Some(1);
+    let (_tx, rx) = watch::channel(false);
+    let outcome =
+        tokio::time::timeout(Duration::from_secs(20), engine::run(specs, store, cfg, rx)).await;
+    assert!(
+        outcome.is_ok(),
+        "staggered first run must not sleep forever"
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_failing_job_does_not_stop_the_others() {
     let (_dir, store) = store();
     let runs = Arc::new(AtomicUsize::new(0));

@@ -214,6 +214,7 @@ async fn job_loop(
     let mut last_error: Option<String> = None;
     let mut last_duration_ms: u64 = 0;
     let mut last_missed: u32 = 0;
+    let anchor = unix_now();
 
     loop {
         let ledger = JobLedger::load(store.as_ref(), &name).ok().flatten();
@@ -229,7 +230,7 @@ async fn job_loop(
         }
 
         let now = unix_now();
-        let due = clock.due(last_run, now);
+        let due = clock.due(last_run, anchor, now);
         if !due.is_due(now) {
             let wait = Duration::from_secs(due.wait_secs(now).max(0) as u64);
             tokio::select! {

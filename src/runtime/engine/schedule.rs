@@ -71,10 +71,14 @@ impl JobClock {
     }
 
     /// 这次该什么时候跑。
-    pub fn due(&self, last_run: Option<i64>, now: i64) -> Due {
+    ///
+    /// `anchor` 是本次调度循环的起点：没有账本（从未运行过）时，首次到期时刻
+    /// 必须是 `anchor + offset`，而不是 `now + offset`——后者每次循环都往后挪，
+    /// 带抖动的 job 会永远睡不过去（2026-12-28 生产事故：只跑有账本的 class-remind）。
+    pub fn due(&self, last_run: Option<i64>, anchor: i64, now: i64) -> Due {
         let Some(last_run) = last_run else {
             return Due {
-                at: now + self.offset_secs,
+                at: anchor + self.offset_secs,
                 overdue_secs: 0,
                 missed: 0,
             };
@@ -117,9 +121,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn staggered_never_run_uses_fixed_anchor_not_now() {
+        let clock = JobClock::new(60, MIN_INTERVAL_SECS).staggered("chaoxing-work");
+        let anchor = 1_000;
+        let offset = clock.offset_secs;
+        assert!(offset > 0, "fixture must have a non-zero stagger");
+        let first = clock.due(None, anchor, anchor);
+        assert_eq!(first.at, anchor + offset);
+        // 睡到到期时刻后必须判定为 due；旧实现会算成 (anchor+offset)+offset。
+        let later = clock.due(None, anchor, anchor + offset);
+        assert_eq!(later.at, anchor + offset);
+        assert!(later.is_due(anchor + offset));
+    }
+
+    #[test]
     fn never_run_is_due_immediately() {
         let clock = JobClock::new(600, MIN_INTERVAL_SECS);
-        let due = clock.due(None, 1_000);
+        let due = clock.due(None, 1_000, 1_000);
         assert_eq!(due.at, 1_000);
         assert!(due.is_due(1_000));
         assert_eq!(due.overdue_secs, 0);
@@ -129,7 +147,7 @@ mod tests {
     #[test]
     fn not_yet_due_waits() {
         let clock = JobClock::new(600, MIN_INTERVAL_SECS);
-        let due = clock.due(Some(1_000), 1_200);
+        let due = clock.due(Some(1_000), 0, 1_200);
         assert_eq!(due.at, 1_600);
         assert!(!due.is_due(1_200));
         assert_eq!(due.wait_secs(1_200), 400);
@@ -139,7 +157,7 @@ mod tests {
     #[test]
     fn exactly_due_runs_without_missed() {
         let clock = JobClock::new(600, MIN_INTERVAL_SECS);
-        let due = clock.due(Some(1_000), 1_600);
+        let due = clock.due(Some(1_000), 0, 1_600);
         assert!(due.is_due(1_600));
         assert_eq!(due.overdue_secs, 0);
         assert_eq!(due.missed, 0);
@@ -149,7 +167,7 @@ mod tests {
     fn overnight_downtime_reports_missed_rounds_but_does_not_burst() {
         // 间隔 600s，停机 3 小时：应判「现在就跑，错过 17 轮」，而不是排队补跑 17 次。
         let clock = JobClock::new(600, MIN_INTERVAL_SECS);
-        let due = clock.due(Some(1_000), 1_000 + 3 * 3_600);
+        let due = clock.due(Some(1_000), 0, 1_000 + 3 * 3_600);
         assert!(due.is_due(1_000 + 3 * 3_600));
         assert_eq!(due.overdue_secs, 3 * 3_600 - 600);
         assert_eq!(due.missed, 17);
@@ -166,7 +184,7 @@ mod tests {
     fn next_round_follows_finished_at_not_scheduled_at() {
         // 上轮晚了 200 秒结束：下一轮从上轮结束算，不会背靠背再跑一次。
         let clock = JobClock::new(600, MIN_INTERVAL_SECS);
-        let due = clock.due(Some(1_000), 1_700);
+        let due = clock.due(Some(1_000), 0, 1_700);
         assert!(due.is_due(1_700));
         assert_eq!(clock.next_after(1_700), 2_300);
     }
@@ -176,18 +194,18 @@ mod tests {
         let a = JobClock::new(1_800, MIN_INTERVAL_SECS).staggered("papers");
         let b = JobClock::new(1_800, MIN_INTERVAL_SECS).staggered("papers");
         let c = JobClock::new(1_800, MIN_INTERVAL_SECS).staggered("rss");
-        assert_eq!(a.due(None, 10_000), b.due(None, 10_000));
-        let offset = a.due(None, 10_000).at - 10_000;
+        assert_eq!(a.due(None, 10_000, 10_000), b.due(None, 10_000, 10_000));
+        let offset = a.due(None, 10_000, 10_000).at - 10_000;
         assert!((0..=180).contains(&offset), "offset={offset}");
         // 不同名字不保证一定不同（哈希碰撞），但两个名字的偏移应各自有界。
-        let offset_c = c.due(None, 10_000).at - 10_000;
+        let offset_c = c.due(None, 10_000, 10_000).at - 10_000;
         assert!((0..=180).contains(&offset_c), "offset_c={offset_c}");
     }
 
     #[test]
     fn stagger_does_not_delay_after_first_run() {
         let clock = JobClock::new(600, MIN_INTERVAL_SECS).staggered("papers");
-        let due = clock.due(Some(5_000), 5_100);
+        let due = clock.due(Some(5_000), 0, 5_100);
         assert_eq!(due.at, 5_600, "抖动只影响首次运行");
     }
 }
