@@ -12,6 +12,10 @@ name: CI
 #   cli / macos-universal ├ 终端产物（三平台安装包），不等任何人
 #   cli / windows-x86_64 ─┘
 #
+#   mobile / android-* ─┐  FFI 瘦核心产物（Android .so、iOS .a/XCFramework）
+#   mobile / ios        ─┘
+#   plugins / linux|macos|windows   插件跨平台编译（cdylib 三平台都能出）
+#
 # ⚠️ 为什么构建不挂 `needs: check`（2026-12-27 实测）：GitHub 的 `needs`
 #   会把下游 job 藏起来——上游没跑完，运行页的 job 列表里**看不到**这些节点
 #   （check 完成、ffi 还在跑时，cli 三格就是不出现的）。要「所有节点一眼看全」，
@@ -124,6 +128,139 @@ jobs:
             -L crates/ru41-ffi/target/release -lru41_ffi \
             -o /tmp/ru41-ffi-smoke
           LD_LIBRARY_PATH=crates/ru41-ffi/target/release /tmp/ru41-ffi-smoke
+
+  # 手机端瘦核心：ru41-ffi 是 Flutter 前端直接调用的 C ABI 库
+  # （契约与平台形态见 docs/ffi-api.md §10）。这里只编产物、不跑测试
+  # （真机/模拟器上跑一轮的探针在 crates/ru41-goose-probe + goose-mobile.yml）。
+  #
+  # Android：cdylib `libru41_ffi.so`（放 jniLibs/<abi>/），NDK r28 的 clang 当
+  #   CC/AR/linker，显式钉 16KB page size（Android 15 起 16KB 页设备要求
+  #   LOAD 段 Align = 0x4000，4KB 对齐的 .so 直接加载失败）。
+  # iOS：只交付静态 `libru41_ffi.a`；设备 arm64 + 模拟器 arm64/x86_64
+  #   （lipo 合成一个）打成 XCFramework。
+  mobile:
+    name: mobile / ${{ matrix.asset }}
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: android-arm64
+            target: aarch64-linux-android
+          - os: ubuntu-latest
+            asset: android-x86_64
+            target: x86_64-linux-android
+          - os: macos-latest
+            asset: ios
+            target: apple-ios
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: mobile-${{ matrix.asset }}
+          workspaces: crates/ru41-ffi -> target
+      - name: rust
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal
+      # ── Android ──
+      - name: ndk
+        if: matrix.target != 'apple-ios'
+        uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r28c
+          add-to-path: true
+      - name: build cdylib (android)
+        if: matrix.target != 'apple-ios'
+        shell: bash
+        run: |
+          set -euo pipefail
+          triple="${{ matrix.target }}"
+          upper="$(printf '%s' "$triple" | tr 'a-z-' 'A-Z_')"
+          cc="$(command -v "${triple}24-clang")"
+          ar="$(command -v llvm-ar)"
+          export "CC_${upper}=$cc" "AR_${upper}=$ar"
+          export "CARGO_TARGET_${upper}_LINKER=$cc"
+          # 16KB page：Android 15+ 部分设备按 16KB 页映射，4KB 对齐的 .so 加载失败。
+          export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
+          cargo +"$RUST_VERSION" rustc --locked --release \
+            --manifest-path crates/ru41-ffi/Cargo.toml \
+            --lib --crate-type cdylib --target "$triple"
+      - name: check symbols + 16KB page (android)
+        if: matrix.target != 'apple-ios'
+        shell: bash
+        run: |
+          set -euo pipefail
+          so="crates/ru41-ffi/target/${{ matrix.target }}/release/libru41_ffi.so"
+          ls -lh "$so"
+          llvm-nm -D "$so" > /tmp/symbols.txt
+          grep -qw 'ru41_open' /tmp/symbols.txt
+          grep -qw 'ru41_call' /tmp/symbols.txt
+          llvm-readelf -l "$so" | awk '$1 == "LOAD" { print $NF }' | tee /tmp/align.txt
+          if [[ ! -s /tmp/align.txt ]]; then
+            echo "llvm-readelf 没解析到 LOAD 段" >&2
+            exit 1
+          fi
+          if grep -qv '^0x4000$' /tmp/align.txt; then
+            echo "LOAD 段不是 16KB 对齐（需要 0x4000），见 docs/ffi-api.md §10.1" >&2
+            exit 1
+          fi
+      # ── iOS ──
+      - name: build staticlib (ios)
+        if: matrix.target == 'apple-ios'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup target add --toolchain "$RUST_VERSION" \
+            aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+          for triple in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios; do
+            cargo +"$RUST_VERSION" rustc --locked --release \
+              --manifest-path crates/ru41-ffi/Cargo.toml \
+              --lib --crate-type staticlib --target "$triple"
+          done
+          mkdir -p crates/ru41-ffi/target/ios-sim/release
+          lipo -create \
+            crates/ru41-ffi/target/aarch64-apple-ios-sim/release/libru41_ffi.a \
+            crates/ru41-ffi/target/x86_64-apple-ios/release/libru41_ffi.a \
+            -output crates/ru41-ffi/target/ios-sim/release/libru41_ffi.a
+          ls -lh crates/ru41-ffi/target/aarch64-apple-ios/release/libru41_ffi.a
+          nm -gU crates/ru41-ffi/target/aarch64-apple-ios/release/libru41_ffi.a > /tmp/ios-symbols.txt
+          grep -qw '_ru41_open' /tmp/ios-symbols.txt
+          grep -qw '_ru41_call' /tmp/ios-symbols.txt
+      - name: xcframework (ios)
+        if: matrix.target == 'apple-ios'
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=crates/ru41-ffi/target/Ru41.xcframework
+          rm -rf "$out"
+          xcodebuild -create-xcframework \
+            -library crates/ru41-ffi/target/aarch64-apple-ios/release/libru41_ffi.a \
+            -headers crates/ru41-ffi/include \
+            -library crates/ru41-ffi/target/ios-sim/release/libru41_ffi.a \
+            -headers crates/ru41-ffi/include \
+            -output "$out"
+          ls -R "$out"
+          cd crates/ru41-ffi/target
+          zip -qry ru41-ffi-ios.xcframework.zip Ru41.xcframework
+      - name: upload (android)
+        if: matrix.target != 'apple-ios'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ru41-ffi-${{ matrix.asset }}
+          path: crates/ru41-ffi/target/${{ matrix.target }}/release/libru41_ffi.so
+          if-no-files-found: error
+          retention-days: 30
+      - name: upload (ios)
+        if: matrix.target == 'apple-ios'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ru41-ffi-ios-xcframework
+          path: crates/ru41-ffi/target/ru41-ffi-ios.xcframework.zip
+          if-no-files-found: error
+          retention-days: 30
 
   # 课程 AI 网关薄壳：单独编 polymas 依赖。非阻塞——上游信封修复把分支弄挂时，
   # 不能连累核心的 check 与镜像（所以 release 也不等它）。
@@ -261,6 +398,127 @@ jobs:
         with:
           name: ru41-${{ steps.ref.outputs.name }}-${{ matrix.asset }}
           path: ru41-${{ steps.ref.outputs.name }}-${{ matrix.asset }}.*
+          if-no-files-found: error
+          retention-days: 30
+
+  # 插件跨平台产物：插件是 cdylib，宿主本体三平台都出包，用户可以在
+  # Windows / macOS 自己加载插件（产物分别是 .dll / .dylib，Linux 才是 .so）。
+  # 镜像只在 Linux 编 .so，所以平台相关的 cfg / 链接器 / 产物命名问题只能靠这里拦
+  # （历史坑：plugins/.cargo/config.toml 写死 clang + lld，只有 Linux 能编）。
+  #
+  # 三个平台各真编**全部**插件（不是只 check）：既当跨平台编译闸门，又直接产出
+  # 可用的插件包 `ru41-plugins-<版本>-<平台>.{zip,tar.gz}`（打包布局见 pack 步骤）。
+  plugins:
+    name: plugins / ${{ matrix.asset }}
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: linux-x86_64
+          - os: macos-latest
+            asset: macos-universal
+          - os: windows-latest
+            asset: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: plugins-${{ matrix.asset }}
+          workspaces: |
+            plugins -> target-plugins
+      - name: rust
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal
+      # 与 Dockerfile 的 plugins 阶段一致：把根 Cargo.lock 复制进每个插件目录。
+      # 插件自带的 Cargo.lock 只是历史构建产物，与根 lock / 根 Cargo.toml
+      # 会漂移（2026-12-28：goose 依赖抬高 serde_json 下限，chaoxing / jwxt 的
+      # 旧 lock 直接解析失败）。镜像里也只用根 lock，CI 必须同口径。
+      - name: root lock
+        shell: bash
+        run: for d in plugins/*/; do [[ -f "$d/Cargo.toml" ]] && cp Cargo.lock "$d/Cargo.lock"; done
+      # 平台分支的单元判据（插件默认目录：macOS/Windows = 可执行文件同级 plugins/，
+      # Linux = /etc/ru41/plugins）。这条必须在本平台跑，Linux 上测不到。
+      - name: plugin-api platform tests
+        run: cargo +"$RUST_VERSION" test --locked -p ru41-plugin-api
+      - name: version
+        id: ref
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: build all plugins
+        if: matrix.asset != 'macos-universal'
+        env:
+          RU41_PLUGIN_DIST: ${{ github.workspace }}/dist/plugins
+        run: bash deploy/check-plugins.sh build-all
+      # macOS 出通用包（arm64 + x86_64 各编一遍再 lipo）：
+      # lipo 会让 arm64 的既有 ad-hoc 签名失效 ⇒ 每个 .dylib 必须重签，
+      # 否则 Apple Silicon 上 dlopen 直接报 code signature invalid。
+      - name: build all plugins (macos universal)
+        if: matrix.asset == 'macos-universal'
+        shell: bash
+        env:
+          RU41_PLUGIN_DIST: ${{ github.workspace }}/dist/plugins
+        run: |
+          set -euo pipefail
+          rustup target add --toolchain "$RUST_VERSION" x86_64-apple-darwin
+          bash deploy/check-plugins.sh build-all
+          RU41_TARGET=x86_64-apple-darwin \
+            RU41_PLUGIN_DIST="$PWD/dist-x86_64" \
+            bash deploy/check-plugins.sh build-all
+          for f in dist/plugins/*.dylib; do
+            lipo -create "$f" "dist-x86_64/$(basename "$f")" -output "$f"
+            codesign --force --sign - "$f"
+          done
+          lipo -info dist/plugins/libru41_plugin_events.dylib
+      # 包内布局 = 「解压到 ru41 可执行文件旁边即可用」：
+      #   plugins/<本平台产物>         ← 宿主默认扫描 <exe>/plugins
+      #   plugins/<插件名>/skills/...  ← 技能包根默认含相对 `plugins`
+      # 所以 .dll / .dylib 与技能包同排，Windows 不需要任何 .so。
+      - name: pack
+        id: pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          for d in plugins/*/; do
+            n="$(basename "$d")"
+            [[ -d "$d/skills" ]] || continue
+            mkdir -p "dist/plugins/$n"
+            cp -R "$d/skills" "dist/plugins/$n/skills"
+          done
+          cat > dist/README.txt <<'EOF'
+          Ru41 插件包
+          ===========
+
+          布局：解压到 ru41（ru41.exe）所在目录，形成 <安装目录>/plugins/。
+          - Linux   plugins/libru41_plugin_<名>.so
+          - macOS   plugins/libru41_plugin_<名>.dylib
+          - Windows plugins/ru41_plugin_<名>.dll   （Windows 不加载 .so）
+          - skills  plugins/<插件名>/skills/<技能>/SKILL.md
+
+          插件按平台/工具链编译：与宿主 plugin-api 版本、依赖 stamp 不一致会被拒绝加载
+          （日志里有「握手」拒绝原因）。跨平台请用对应平台的本包，不要混用。
+          EOF
+          name="ru41-plugins-${{ steps.ref.outputs.name }}-${{ matrix.asset }}"
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then
+            pwsh -NoProfile -Command "Compress-Archive -Path dist/* -DestinationPath '${name}.zip' -Force"
+          else
+            tar -C dist -czf "${name}.tar.gz" .
+          fi
+          ls -lh "${name}."*
+          echo "name=${name}" >> "$GITHUB_OUTPUT"
+      - name: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pack.outputs.name }}
+          path: ${{ steps.pack.outputs.name }}.*
           if-no-files-found: error
           retention-days: 30
 

@@ -1,6 +1,14 @@
 # 插件本地开发加速：所有插件共享一个 target 目录，
-# ru41 主 crate（path 依赖，最重的一块）只编译一次；
-# lld 链接器替代默认 ld，显著缩短链接时间。
+# ru41 主 crate（path 依赖，最重的一块）只编译一次。
 [build]
 target-dir = "target-plugins"
+
+# lld 链接器替代默认 ld，显著缩短链接时间——**仅 Linux**。
+# 其他宿主平台（macOS / Windows）用系统默认链接器：
+# macOS 的 ld64、Windows 的 link.exe 都比 lld 稳，写死 clang/lld
+# 会让插件在非 Linux 机器上直接编不出来（cross-platform plugin CI 会红）。
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "linker=clang", "-C", "link-arg=-fuse-ld=lld"]
+
+[target.aarch64-unknown-linux-gnu]
 rustflags = ["-C", "linker=clang", "-C", "link-arg=-fuse-ld=lld"]

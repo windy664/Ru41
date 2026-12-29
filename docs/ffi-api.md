@@ -491,9 +491,44 @@ Flutter macOS 会把动态库放进 `Contents/Frameworks`：
 ### 10.4 构建
 
 - 统一 `--no-default-features`（SQLite、无 HTTP/Postgres），避免把 axum/postgres 带进 App。
-- Android：`cargo ndk -t arm64-v8a -t x86_64 build --release`。
+- Android：`cargo ndk -t arm64-v8a -t x86_64 build --release`（cdylib `.so`）；
+  必须钉 16KB 页（见 §10.1）。
 - iOS：`cargo build --target aarch64-apple-ios --release` 等，再 `xcodebuild -create-xcframework`。
 - 交付物附 `include/ru41_ffi.h` 与本文档。
+
+CI 已经替你做这两件事（`.github/workflows/ci.yml` 的 `mobile / android-*` 与
+`mobile / ios`，push 到 main / 打 tag 时跑，PR 不跑）：
+
+```bash
+# Android arm64（x86_64 同形，换 target 即可）—— NDK r28c 的 clang 当整条工具链
+triple=aarch64-linux-android
+upper=$(printf '%s' "$triple" | tr 'a-z-' 'A-Z_')
+cc="$(command -v "${triple}24-clang")"
+export "CC_${upper}=$cc" "AR_${upper}=$(command -v llvm-ar)"
+export "CARGO_TARGET_${upper}_LINKER=$cc"
+export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
+cargo rustc --locked --release --manifest-path crates/ru41-ffi/Cargo.toml \
+  --lib --crate-type cdylib --target "$triple"
+# 验收：llvm-readelf -l .../libru41_ffi.so | grep LOAD  ⇒ 每段 Align 都是 0x4000
+
+# iOS：device + simulator 静态库 → XCFramework
+for t in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios; do
+  cargo rustc --locked --release --manifest-path crates/ru41-ffi/Cargo.toml \
+    --lib --crate-type staticlib --target "$t"
+done
+lipo -create .../aarch64-apple-ios-sim/release/libru41_ffi.a \
+             .../x86_64-apple-ios/release/libru41_ffi.a \
+  -output .../ios-sim/release/libru41_ffi.a
+xcodebuild -create-xcframework \
+  -library .../aarch64-apple-ios/release/libru41_ffi.a -headers crates/ru41-ffi/include \
+  -library .../ios-sim/release/libru41_ffi.a          -headers crates/ru41-ffi/include \
+  -output .../Ru41.xcframework
+```
+
+CI 产物（Actions artifact，留 30 天）：`ru41-ffi-android-arm64`、
+`ru41-ffi-android-x86_64`（各一个 `libru41_ffi.so`）、
+`ru41-ffi-ios-xcframework`（`ru41-ffi-ios.xcframework.zip`）。
+
 
 ## 11. 多进程共用 SQLite
 

@@ -1,7 +1,24 @@
 # 动态插件开发指南（cdylib 热插拔）
 
-ru41 支持 Pumpkin/bevy 式动态插件：独立 crate 编译成 `.so`，扔进插件目录，
-宿主启动时加载注册——**不碰主仓库、不重编主二进制**即可上线新附属。
+ru41 支持 Pumpkin/bevy 式动态插件：独立 crate 编译成 cdylib（Linux `.so`、
+macOS `.dylib`、Windows `.dll`），扔进插件目录，宿主启动时加载注册——**不碰主仓库、
+不重编主二进制**即可上线新附属。
+
+| 平台 | 产物名 | 默认插件目录（`[plugins].dir` 可覆盖） |
+|---|---|---|
+| Linux（容器 / 服务器） | `libru41_plugin_<名>.so` | `/etc/ru41/plugins` |
+| macOS | `libru41_plugin_<名>.dylib` | `~/.config/ru41/plugins` |
+| Windows | `ru41_plugin_<名>.dll` | `%APPDATA%\ru41\plugins` |
+
+解析顺序是 `Config::resolve_plugins_dir()`：`RU41_HOME/plugins` →
+`/etc/ru41/plugins`（该目录存在时）→ `XDG_CONFIG_HOME`/`APPDATA`/`~/.config`
+下的 `ru41/plugins`。
+
+宿主扫描目录时用 `std::env::consts::DLL_PREFIX` / `DLL_EXTENSION`，所以上面三种
+都能加载；**Windows 没有 `.so`**——把 `.so` 拷到 Windows 上不会被加载（扩展名不匹配），
+也不会报错。镜像里只有 Linux `.so`，Windows/macOS 要在本机
+`cargo build --release --features plugin-entry`。
+跨平台编译守卫见 `deploy/check-plugins.sh`（CI 的 `plugins / linux|macos|windows`）。
 
 适合：模块多团队并行开发、第三方贡献、快速试错。
 不适合替代容器隔离：插件与宿主同进程，panic 可带崩宿主。

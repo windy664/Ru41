@@ -1,8 +1,12 @@
 //! ru41 动态插件模板（hello）：最小可加载示例。
 //!
-//! 构建：`cargo build --release` → `target/release/libru41_plugin_hello.so`
-//! 部署：把 .so 复制到宿主机插件目录（默认 /etc/ru41/plugins/），
-//!       重启对应容器即可；`ru41 schedule list` 应出现 hello，
+//! 构建：`cargo build --release --features plugin-entry`，产物名按平台：
+//!       Linux   `target/release/libru41_plugin_hello.so`
+//!       macOS   `target/release/libru41_plugin_hello.dylib`
+//!       Windows `target/release/ru41_plugin_hello.dll`
+//! 部署：拷到宿主插件目录（Linux 默认 /etc/ru41/plugins/，
+//!       macOS/Windows 默认可执行文件同级的 plugins/；`[plugins].dir` 可覆盖），
+//!       重启宿主即可；`ru41 schedule list` 应出现 hello，
 //!       `ru41 hello poll` 输出 JSON。
 //!
 //! 注意：插件不用 linkme 自注册，必须通过入口函数显式返回 DEF。

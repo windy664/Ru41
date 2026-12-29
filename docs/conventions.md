@@ -52,6 +52,30 @@ cd plugins/<名> && cargo test              # 插件各测各的（不在 worksp
 - 插件共享 target：`plugins/.cargo/config.toml` 把 target-dir 指到
   `plugins/target-plugins/` 并启用 lld 链接器——依赖只编一次，全插件复用。
   **别在插件目录 `cargo clean`**，会把所有插件的共享产物一起清掉。
+  ⚠️ lld 只在 `[target.x86_64-unknown-linux-gnu]` / `aarch64-unknown-linux-gnu`
+  下开：写进 `[build] rustflags` 会让 macOS/Windows 的插件也去找 clang+lld，
+  直接编不出来。
+- **插件要跨平台**（2026-12-28）：宿主本体出三平台包，用户会在 Windows/macOS
+  自己编 cdylib 插件。CI 的 `plugins / linux|macos|windows` 跑
+  `deploy/check-plugins.sh check`（全部插件 `cargo check --features plugin-entry`）
+  加 `build events chaoxing`（真链接代表）。跑前会像 Dockerfile 一样把根
+  `Cargo.lock` 复制进每个插件目录——插件自带的 lock 是构建产物，会与根
+  `Cargo.toml` 漂移（goose 抬高 serde_json 下限时 chaoxing/jwxt 直接解析失败）。
+  平台相关分支必须 `#[cfg(unix)]` / `#[cfg(windows)]` 收口。
+- **产物名与插件目录按平台**（2026-12-28）：Linux `libru41_plugin_<名>.so` +
+  `/etc/ru41/plugins`；macOS `libru41_plugin_<名>.dylib`；Windows
+  `ru41_plugin_<名>.dll`（**没有 lib 前缀，也没有 .so**）。插件目录解析在
+  `Config::resolve_plugins_dir`：`RU41_HOME/plugins` → `/etc/ru41/plugins`
+  （该目录存在时）→ `XDG_CONFIG_HOME`/`APPDATA`/`~/.config` 下的 `ru41/plugins`，
+  不再写死 POSIX 路径。宿主扫描用
+  `DLL_PREFIX/DLL_EXTENSION`，三种都能加载；`check-plugins.sh build` 会按平台
+  校验产物名，防止「编了但宿主永远加载不到」。
+- **移动端产物走 CI**（2026-12-28）：`mobile / android-arm64`、
+  `mobile / android-x86_64`、`mobile / ios` 编 `crates/ru41-ffi`（main/tag 跑，
+  PR 不跑）。Android 出 `libru41_ffi.so`（NDK r28c，显式 16KB page，
+  `llvm-readelf -l` 的 LOAD 段 Align 必须全为 `0x4000`）；iOS 出
+  `ru41-ffi-ios.xcframework.zip`（device arm64 + 模拟器 arm64/x86_64 双 slice）。
+  命令见 `docs/ffi-api.md` §10.4。移动端只编 ffi，不编插件、不跑 worker。
 - 插件依赖主 crate 走 path；`ru41::ports::vault::Vault` 等公共 trait 变更会让
   所有插件的测试 fake 同步失编译（`sync` 返回 `SyncOutcome`，记得有
   `resolve_conflict`/`rebase_continue`/`rebase_abort`）。
