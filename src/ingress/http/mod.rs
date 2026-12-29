@@ -534,6 +534,7 @@ async fn create_task(
         .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "unknown_backend"))?
         .descriptor();
     if !legacy_pi_fallback
+        && !descriptor.access_modes.is_empty()
         && let Some(mode) = &input.access_mode
         && !descriptor
             .access_modes
@@ -544,6 +545,9 @@ async fn create_task(
             StatusCode::BAD_REQUEST,
             "unsupported_access_mode",
         ));
+    }
+    if input.access_mode.is_some() && descriptor.access_modes.is_empty() {
+        eprintln!("[api] access_mode 已忽略：后端 {} 未声明权限模式", backend);
     }
     // 旧 pi 客户端还会带 pi 的模型 id（如 polymas/xxx）；goose 只有固定模型，
     // 回落时忽略这个选择，不把「过期的模型选择」变成新的失败点。
@@ -561,7 +565,7 @@ async fn create_task(
         input.model.clone()
     };
     let store = s.store.clone();
-    let mode = if legacy_pi_fallback {
+    let mode = if legacy_pi_fallback || descriptor.access_modes.is_empty() {
         None
     } else {
         input.access_mode.clone()
