@@ -7,3 +7,9 @@ config.ini
 # 运行时状态
 data/
 logs/
+
+# 构建/部署二进制（不进 git；脚本源在 crates/ 与 sso-browser/）
+scripts/zhihuishu-sidecar
+scripts/ru41-zhs-brush
+scripts/ru41-ahk-brush
+scripts/zhs-sso-browser

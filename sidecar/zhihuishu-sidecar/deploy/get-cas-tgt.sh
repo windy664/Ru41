@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# 取 jwxt 插件当前的 CAS TGT（运动世界校园登录要借它）。
-#
-# 为什么单独成文件：systemd 的 ExecStart 会把 \" 吃掉 → python 代码里的引号没了 →
-# 「SyntaxError: invalid syntax」（2026-11-23 实测：学习平台那轮单元直接失败）。
-# 放进脚本就没这层转义地狱。
+# 取 jwxt 插件当前的 CAS TGT（学习平台登录要借它）。
+# 宿主机直接读 jwxt 的会话文件，不再经 docker exec。
 set -euo pipefail
 
-docker exec ru41-jwxt python3 -c '
+FILE=${RU41_JWXT_SESSION_FILE:-/data/jwxt/session.json}
+python3 - "$FILE" <<'PY'
 import json
-with open("/data/jwxt/session.json") as fh:
-    print(json.load(fh).get("cas_tgt", ""))
-'
+import sys
+
+try:
+    with open(sys.argv[1]) as fh:
+        print(json.load(fh).get("cas_tgt", ""))
+except Exception:
+    print("")
+PY

@@ -3,7 +3,7 @@
 //! 刷课本身跑在 sidecar（生产机上的 `ru41-sidecar` 常驻容器，带 Playwright + Xvfb），
 //! 本插件只负责**调度、汇报与通知**：
 //!   - 什么时候该刷：问 sidecar 的 `/status`（它那边统一算时区与「今天刷过没」）
-//!   - 刷什么：sidecar 读自己的 `targets.json`（挑课是 `plan_targets.py` 的事）
+//!   - 刷什么：sidecar 读自己的 `targets.json`（挑课是 `zhihuishu-sidecar plan-targets` 的事）
 //!   - 刷完：拿回结果，渲染成报告，走 ru41 的通知出口
 //!
 //! ⚠️ 为什么刷课不写在插件里：平台的「资源已完成」标记是**浏览器里的前端 JS** 上报的，

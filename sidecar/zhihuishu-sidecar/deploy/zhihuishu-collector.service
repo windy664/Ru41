@@ -1,28 +1,20 @@
 [Unit]
 Description=zhihuishu sidecar 作业采集器(单轮, 跑完即退)
-After=docker.service
+After=network-online.target
 
 [Service]
 Type=oneshot
-# 用户级单元: 放 ~/.config/systemd/user/, 账号需在 docker 组
-# 工作目录须含 config.ini(账密) / data/ / scripts/ ; 镜像 zhihuishu-sidecar:local 已 build 或 load
+# 纯 Rust + CDP：连接 ru41-browserd 的 headed 实例，不再需要 Docker/Python/Playwright。
 WorkingDirectory=%h/Projects/zhihuishu-sidecar
-ExecStart=/usr/bin/docker run --rm \
-  --network ru41-net \
-  -e RU41_BROWSER_CDP_URL=ws://ru41-browser:3000/chromium?headed=1 \
-  -v %h/Projects/zhihuishu-sidecar/config.ini:/app/config.ini:ro \
-  -v %h/Projects/zhihuishu-sidecar/data:/app/data \
-  -v %h/Projects/zhihuishu-sidecar/scripts:/scripts:ro \
-  zhihuishu-sidecar:local \
-  python -u /scripts/ru41_run.py /scripts/collector.py
-# 全量采集实测 ~195s; 放宽到 15 分钟防网络抖动误杀
+Environment=RU41_BROWSER_CDP_URL=ws://127.0.0.1:3001/chromium?headed=1
+ExecStart=%h/Projects/zhihuishu-sidecar/scripts/zhihuishu-sidecar collect \
+  --out %h/Projects/zhihuishu-sidecar/data/report.json \
+  --cookies %h/Projects/zhihuishu-sidecar/data/cookies.json \
+  --data-dir %h/Projects/zhihuishu-sidecar/data
+# 全量采集实测 ~260s; 放宽到 15 分钟防网络抖动误杀
 TimeoutStartSec=900
-# 失败自动重试：智慧树登录偶尔是网络超时（2026-11-15 09:55 与 23:33 两次
-# ERR_CONNECTION_TIMED_OUT），一失败就放弃会让报告停更、Ru41 端继续吃旧报告，
-# 用户只看到"作业没刷新"而不知道原因。10 分钟后重试，最多 3 次（systemd 默认
-# StartLimitBurst=5 够用）。
+# 失败自动重试：智慧树登录偶尔是网络超时，一失败就放弃会让报告停更、
+# Ru41 端继续吃旧报告。10 分钟后重试，最多 3 次（systemd 默认 StartLimitBurst=5）。
 Restart=on-failure
 RestartSec=600
-# 失败不重试的旧设计会让当晚彻底没数据；现在改为上面的失败重试，
-# 但仍保留 RemainAfterExit=no（跑完即退，不常驻占资源）。
 RemainAfterExit=no

@@ -24,7 +24,7 @@ name: CI
 #   · step 名只写动作（fmt / clippy / test / pack），不写「Run cargo clippy on Ubuntu」。
 #
 # 触发口径：文档类提交整体跳过；PR 不推镜像、不打包三平台；
-# sidecar 镜像不在这里（只由 sidecar/** 改动触发，见 sidecar-image.yml）。
+# sidecar 不在这里（只由 crates/zhihuishu-sidecar 与 sidecar/** 改动触发，见 sidecar-rust.yml）。
 
 on:
   push:

@@ -1,0 +1,48 @@
+name: sidecar-rust
+
+# 智慧树 sidecar 已 Rust 化（crates/zhihuishu-sidecar + sso-browser），不再有 Docker 镜像。
+# 主仓 ci.yml 用 paths-ignore 排除了 sidecar/**，所以这里单独跑两套独立 Cargo 包的自测。
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/zhihuishu-sidecar/**'
+      - 'sidecar/zhihuishu-sidecar/**'
+      - '.github/workflows/sidecar-rust.yml'
+  pull_request:
+    paths:
+      - 'crates/zhihuishu-sidecar/**'
+      - 'sidecar/zhihuishu-sidecar/**'
+      - '.github/workflows/sidecar-rust.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RUST_VERSION: "1.99"
+
+jobs:
+  sidecar:
+    name: sidecar / rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: sidecar
+      - name: rust
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt --component clippy
+      - name: fmt
+        run: cargo +"$RUST_VERSION" fmt --manifest-path crates/zhihuishu-sidecar/Cargo.toml -- --check
+      - name: clippy
+        run: cargo +"$RUST_VERSION" clippy --manifest-path crates/zhihuishu-sidecar/Cargo.toml --all-targets -- -D warnings
+      - name: test
+        run: cargo +"$RUST_VERSION" test --manifest-path crates/zhihuishu-sidecar/Cargo.toml
+      - name: sso-browser check
+        run: cargo +"$RUST_VERSION" check --manifest-path sidecar/zhihuishu-sidecar/sso-browser/Cargo.toml

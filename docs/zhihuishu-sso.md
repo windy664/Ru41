@@ -169,10 +169,14 @@ HTTP 链路能在会话还活着时续期，但**网页会话整体过期后必�
 
 ### 7.3 调度
 
-`deploy/zhihuishu-login.sh` + `.timer`（每 30 分钟）：
+2026-12-28 起 sidecar 全 Rust 化，旧 `deploy/zhihuishu-login.sh`（docker exec 版）已删除；
+现在由 `zhihuishu-sidecar login`（`crates/zhihuishu-sidecar/src/login.rs`）+ `.timer`（每 30 分钟）驱动：
 
     zhs-sso-browser --verify-only    # 秒级：读 cookies.json 打 polymas 接口，code==200 就退出
     zhs-sso-browser                  # 只有失效才启动浏览器，走完整 CAS 单点登录
+
+`zhihuishu-sidecar login` 会先读 `login_probe.json`：门户探针报告失效（36h 内）时强制走浏览器；
+否则先 `--verify-only`，无效才走浏览器。
 
 也就是说**平时零浏览器**，只有会话真的过期才拉起一次。
 
@@ -190,9 +194,9 @@ cookies.json 同级的 `login_probe.json`（`portal_ok` / `ts`）；`zhihuishu-l
 `portal_ok=false` 时即便 polymas 验活通过也强制走一次完整浏览器登录，成功后删掉探针
 （下一轮采集按实际结果重写），避免每 30 分钟对着 CAS 反复登录。
 
-⚠️ 宿主脚本带 `trap cleanup EXIT`（杀 `[z]hs-sso-profile` + 删临时 profile）作为最后一道闸；
-`pkill` 与 `rm` 必须拆成两条 `docker exec`——同一条 `sh -c` 的命令行里含 profile 路径会被
-`pkill -f` 匹配到自己，rm 永远跑不到。脚本副本在仓库 `deploy/zhihuishu-login.sh`。
+⚠️ 历史宿主脚本的 `trap cleanup EXIT` / `docker exec` 清理已随去 Docker 一并移除；共享浏览器
+由 `ru41-browserd` 统一管理（`zhs-sso-browser` 经 CDP 连接时不再自起 Chromium/profile）。
+仓库里不再保留 `deploy/zhihuishu-login.sh`。
 
 ### 7.4 与 Ru41 插件的关系
 

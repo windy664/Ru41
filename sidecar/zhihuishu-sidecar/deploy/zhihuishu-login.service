@@ -1,10 +1,15 @@
 [Unit]
 Description=智慧树登录态维护（先验活，失效才走学校 CAS 单点登录）
-After=docker.service
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=%h/Projects/zhihuishu-sidecar/deploy/zhihuishu-login.sh
+WorkingDirectory=%h/Projects/zhihuishu-sidecar
+Environment=RU41_ZHS_CDP_URL=ws://127.0.0.1:3001/chromium?headed=1
+ExecStart=%h/Projects/zhihuishu-sidecar/scripts/zhihuishu-sidecar login \
+  --data-dir %h/Projects/zhihuishu-sidecar/data \
+  --sso-browser-bin %h/Projects/zhihuishu-sidecar/scripts/zhs-sso-browser
 # 浏览器冷启动含 CAS 登录 + 中转，给足 8 分钟
 TimeoutStartSec=480
 Nice=10

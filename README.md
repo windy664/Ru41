@@ -56,7 +56,7 @@ Rust 编写的个人自动化宿主，接入 Codex / Pi，串联消息、信息�
 
 | Sidecar | 职责 | 产出 |
 | :--- | :--- | :--- |
-| [`sidecar/zhihuishu-sidecar/`](sidecar/zhihuishu-sidecar/) | 智慧树作业只读采集（上游 Autovisor 镜像） | `report.json` → zhihuishu 插件 |
+| [`crates/zhihuishu-sidecar/`](crates/zhihuishu-sidecar/) + [`sidecar/zhihuishu-sidecar/`](sidecar/zhihuishu-sidecar/) | 智慧树作业只读采集 / 刷课目标 / HTTP 调度（纯 Rust + CDP） | `report.json` → zhihuishu 插件 |
 
 ## 快速开始
 
