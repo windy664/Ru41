@@ -791,6 +791,15 @@ async fn main() -> Result<()> {
     }
     let url = page.url().await?.unwrap_or_default();
     eprintln!("[sso-browser] 落点 {url}");
+    if !ok {
+        let text = body_text(&page).await;
+        let cookies = page.get_cookies().await.unwrap_or_default();
+        let names: Vec<String> = cookies.iter().map(|c| c.name.clone()).collect();
+        eprintln!(
+            "[sso-browser] 回调诊断 url={url} body={} cookies={names:?}",
+            text.replace('\n', " ").chars().take(600).collect::<String>()
+        );
+    }
     anyhow::ensure!(ok, "已离开 CAS 但没等到 ai-poly");
 
     // CAS 登录完成后浏览器里已有 CASTGC。回到登录中心，它的 JS 会拿 CASTGC
