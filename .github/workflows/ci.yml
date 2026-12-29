@@ -199,7 +199,12 @@ jobs:
           ln -sf "$cc" "$shim/${triple}-clang++"
           ln -sf "$ar" "$shim/${triple}-ar"
           export PATH="$shim:$PATH"
+          command -v "${triple}-clang" || { echo "shim 不可执行"; ls -l "$shim"; exit 1; }
+          # cc-rs 的环境变量键名是 **小写 target（下划线）**，大写不认（ring 报 127）。
+          lower="${triple//-/_}"
+          export "CC_${lower}=$cc" "AR_${lower}=$ar"
           export "CC_${upper}=$cc" "AR_${upper}=$ar"
+          export TARGET_CC="$cc" TARGET_AR="$ar"
           export "CARGO_TARGET_${upper}_LINKER=$cc"
           # 16KB page：Android 15+ 部分设备按 16KB 页映射，4KB 对齐的 .so 加载失败。
           export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
