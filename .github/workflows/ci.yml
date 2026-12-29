@@ -179,8 +179,17 @@ jobs:
           set -euo pipefail
           triple="${{ matrix.target }}"
           upper="$(printf '%s' "$triple" | tr 'a-z-' 'A-Z_')"
-          cc="$(command -v "${triple}24-clang")"
-          ar="$(command -v llvm-ar)"
+          # setup-ndk 只把 NDK 根挂进环境；r28 的 clang 在
+          # toolchains/llvm/prebuilt/*/bin 下，名字带 API 级别（如
+          # aarch64-linux-android24-clang）。不写死 PATH 里一定有它。
+          ndk_root="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
+          [ -n "$ndk_root" ] || { echo "ANDROID_NDK_HOME 未设置"; exit 1; }
+          ndk_bin="$(find "$ndk_root/toolchains/llvm/prebuilt" -maxdepth 2 -type d -name bin | head -1)"
+          [ -n "$ndk_bin" ] || { echo "找不到 NDK bin 目录"; find "$ndk_root" -maxdepth 4 -type d | head; exit 1; }
+          cc="$(find "$ndk_bin" -maxdepth 1 -name "${triple}*-clang" -type f | sort | head -1)"
+          ar="$(find "$ndk_bin" -maxdepth 1 -name 'llvm-ar' -type f | head -1)"
+          [ -n "$cc" ] || { echo "找不到 ${triple} clang"; ls "$ndk_bin" | head -20; exit 1; }
+          [ -n "$ar" ] || { echo "找不到 llvm-ar"; ls "$ndk_bin" | head -20; exit 1; }
           export "CC_${upper}=$cc" "AR_${upper}=$ar"
           export "CARGO_TARGET_${upper}_LINKER=$cc"
           # 16KB page：Android 15+ 部分设备按 16KB 页映射，4KB 对齐的 .so 加载失败。
