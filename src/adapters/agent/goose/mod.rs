@@ -12,8 +12,12 @@
 //! - 工具请求 → `item.completed` / `function_call`
 //! - 用量 → `usage`
 
+use crate::domain::records::Interaction;
 use crate::domain::{AgentResult, RunContract, TokenUsage};
-use crate::ports::agent::{AgentBackend, AgentOutput, AgentRequest, BackendDescriptor};
+use crate::ports::agent::{
+    AccessModeOption, AgentBackend, AgentOutput, AgentRequest, BackendDescriptor,
+};
+use crate::ports::interaction::InteractionHandler;
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use oi_kit_agent::{
@@ -22,12 +26,13 @@ use oi_kit_agent::{
     machine::{EffectHandler, MachineSession, SessionLoader, StateMachine, Step},
     operation::{Emitter, MachineEffect, Operation},
     tool::{ToolOperation, ToolProvider},
+    tool_approval::{ApprovalDecision, ToolApproval, ToolApprovalOperation},
 };
 use oi_kit_provider_types::{
     base::Provider,
     conversation::{
         Conversation,
-        message::{Message, MessageContent},
+        message::{Message, MessageContent, ToolRequest},
         token_usage::ProviderUsage,
     },
     model::ModelConfig,
@@ -53,6 +58,71 @@ use tokio_util::sync::CancellationToken;
 
 const SYSTEM_PROMPT: &str =
     "你是 Ru41 的助手。直接完成用户请求；最后一条助手消息就是交付给用户的完整答案。";
+
+/// Goose 原生的三档模式（不是 OS 沙箱，是工具审批策略）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GooseAccessMode {
+    Auto,
+    Approve,
+    SmartApprove,
+}
+
+impl GooseAccessMode {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "auto" => Some(Self::Auto),
+            "approve" => Some(Self::Approve),
+            "smart_approve" | "smartapprove" => Some(Self::SmartApprove),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Approve => "approve",
+            Self::SmartApprove => "smart_approve",
+        }
+    }
+
+    pub fn options() -> Vec<AccessModeOption> {
+        vec![
+            AccessModeOption {
+                id: "auto".into(),
+                label: "自动".into(),
+                native: "GooseMode::Auto".into(),
+            },
+            AccessModeOption {
+                id: "approve".into(),
+                label: "全部审批".into(),
+                native: "GooseMode::Approve".into(),
+            },
+            AccessModeOption {
+                id: "smart_approve".into(),
+                label: "修改审批".into(),
+                native: "GooseMode::SmartApprove".into(),
+            },
+        ]
+    }
+
+    fn needs_approval(self, tool: &str) -> bool {
+        match self {
+            Self::Auto => false,
+            Self::Approve => true,
+            // SmartApprove：读/网络自动，写入类操作审批（与 Goose 原生语义一致）。
+            Self::SmartApprove => matches!(tool, "write" | "edit" | "bash"),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ApprovalContext {
+    interactions: Arc<dyn InteractionHandler>,
+    run_id: String,
+    task_id: Option<i64>,
+    notify: Option<crate::domain::NotifyRoute>,
+    mode: GooseAccessMode,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct GooseProviderOptions {
@@ -232,8 +302,8 @@ impl AgentBackend for GooseAgent {
             model: self.options.model.clone(),
             contracts: vec![RunContract::AnalysisV1],
             supports_resume: self.options.session_dir.is_some(),
-            supports_access_modes: false,
-            access_modes: Vec::new(),
+            supports_access_modes: true,
+            access_modes: GooseAccessMode::options(),
             plan_is_sandboxed: false,
             models: self.options.models.clone(),
         }
@@ -263,6 +333,18 @@ impl GooseAgent {
         let model = requested_model
             .or_else(|| self.options.model.clone())
             .context("goose 未配置模型（[agent.pi] model）")?;
+        let access_mode = match request.access_mode.as_deref() {
+            Some(mode) => GooseAccessMode::parse(mode)
+                .with_context(|| format!("goose 不认识的访问模式: {mode}"))?,
+            None => GooseAccessMode::Auto,
+        };
+        let approval = request.context.as_ref().map(|context| ApprovalContext {
+            interactions: context.interactions.clone(),
+            run_id: context.run_id.clone(),
+            task_id: context.task_id,
+            notify: context.notify.clone(),
+            mode: access_mode,
+        });
         let provider_id = model
             .split_once('/')
             .map(|(provider, _)| provider)
@@ -319,10 +401,16 @@ impl GooseAgent {
             conversation: Mutex::new(conversation),
             usage: Mutex::new(None),
             run_dir: request.run_dir.clone(),
+            approval: approval.clone(),
         };
 
         let mut steps: Vec<Step<GooseSession, GooseEffect>> =
             vec![Step::Operation(Arc::new(SystemPrompt(system_prompt)))];
+        if access_mode != GooseAccessMode::Auto {
+            steps.push(Step::Operation(Arc::new(ToolApprovalOperation::new(
+                Arc::new(NativeApproval) as Arc<dyn ToolApproval<GooseSession>>,
+            ))));
+        }
         let tools: Arc<dyn Operation<GooseSession, GooseEffect>> = match &self.tools {
             Some(tools) => tools.clone(),
             None => Arc::new(ToolOperation::new().with_provider(Arc::new(HostTools))),
@@ -380,6 +468,7 @@ impl GooseAgent {
 pub struct GooseSession {
     conversation: Conversation,
     run_dir: PathBuf,
+    approval: Option<ApprovalContext>,
 }
 
 impl MachineSession for GooseSession {
@@ -417,6 +506,80 @@ struct GooseRuntime {
     conversation: Mutex<Conversation>,
     usage: Mutex<Option<ProviderUsage>>,
     run_dir: PathBuf,
+    approval: Option<ApprovalContext>,
+}
+
+/// Goose 原生 `ToolApprovalOperation` 的策略实现：Auto 不启用该 operation，
+/// Approve 全部工具审批，SmartApprove 只审批写/改/执行类工具。
+struct NativeApproval;
+
+#[async_trait]
+impl ToolApproval<GooseSession> for NativeApproval {
+    async fn check(
+        &self,
+        session: &GooseSession,
+        _conversation: &Conversation,
+        requests: &[&ToolRequest],
+    ) -> Result<Vec<ApprovalDecision>> {
+        let Some(context) = session.approval.as_ref() else {
+            return Ok(requests
+                .iter()
+                .map(|_| ApprovalDecision::Deny {
+                    reason: "没有可用的审批通道，已拒绝工具调用".into(),
+                })
+                .collect());
+        };
+        let mut decisions = Vec::with_capacity(requests.len());
+        for request in requests {
+            let (tool, arguments): (String, serde_json::Map<String, serde_json::Value>) =
+                match request.tool_call.as_ref() {
+                    Ok(call) => (
+                        call.name.to_string(),
+                        call.arguments.clone().unwrap_or_default(),
+                    ),
+                    Err(_) => ("unknown".to_owned(), serde_json::Map::new()),
+                };
+            if !context.mode.needs_approval(&tool) {
+                decisions.push(ApprovalDecision::Allow);
+                continue;
+            }
+            let interaction = Interaction {
+                id: format!("{}-{}", context.run_id, rand::random::<u64>()),
+                run_id: context.run_id.clone(),
+                task_id: context.task_id,
+                request_id: json!(request.id),
+                method: "goose/approval".into(),
+                detail: json!({
+                    "mode": context.mode.as_str(),
+                    "tool": tool,
+                    "arguments": arguments,
+                }),
+                summary: Some(format!("Goose 请求执行工具 `{tool}`")),
+                options: vec![
+                    json!({"label": "本次允许", "decision": "allow"}),
+                    json!({"label": "拒绝", "decision": "deny"}),
+                ],
+                expires_at: crate::runtime::worker::now() + 300,
+                status: "pending".into(),
+                response: None,
+                notify: context.notify.clone(),
+                dismiss_response: Some(json!({"decision": "deny"})),
+                notified: false,
+            };
+            match context.interactions.request(interaction).await {
+                Ok(answer) if answer.get("decision").and_then(|v| v.as_str()) == Some("allow") => {
+                    decisions.push(ApprovalDecision::Allow);
+                }
+                Ok(_) => decisions.push(ApprovalDecision::Deny {
+                    reason: "用户拒绝了这次工具调用或审批超时".into(),
+                }),
+                Err(error) => decisions.push(ApprovalDecision::Deny {
+                    reason: format!("审批通道失败：{error:#}"),
+                }),
+            }
+        }
+        Ok(decisions)
+    }
 }
 
 #[async_trait]
@@ -425,6 +588,7 @@ impl SessionLoader<GooseSession> for GooseRuntime {
         Ok(GooseSession {
             conversation: self.conversation.lock().unwrap().clone(),
             run_dir: self.run_dir.clone(),
+            approval: self.approval.clone(),
         })
     }
 }
@@ -1102,6 +1266,7 @@ pub mod tests {
         let session = GooseSession {
             conversation: Conversation::new_unvalidated([Message::user().with_text("x")]),
             run_dir: dir.path().to_path_buf(),
+            approval: None,
         };
         let (tx, _rx) = mpsc::unbounded_channel();
         let emit = Emitter::new(tx, CancellationToken::new());

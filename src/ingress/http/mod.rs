@@ -533,9 +533,26 @@ async fn create_task(
         .get(&backend)
         .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "unknown_backend"))?
         .descriptor();
+    // 旧前端在 pi 时代保存过 standard / Codex 的三种模式；Goose 现在是原生
+    // Auto/Approve/SmartApprove，做一次兼容映射，避免老客户端被 400 拦住。
+    let mut access_mode = input.access_mode.clone();
+    if backend == "goose"
+        && let Some(mode) = access_mode.as_deref()
+    {
+        let mapped = match mode {
+            "standard" => Some("auto"),
+            "read_only" | "workspace_write" => Some("smart_approve"),
+            "full_access" => Some("auto"),
+            _ => None,
+        };
+        if let Some(mapped) = mapped {
+            eprintln!("[api] legacy access_mode {mode} -> {mapped}（Goose）");
+            access_mode = Some(mapped.to_owned());
+        }
+    }
     if !legacy_pi_fallback
         && !descriptor.access_modes.is_empty()
-        && let Some(mode) = &input.access_mode
+        && let Some(mode) = &access_mode
         && !descriptor
             .access_modes
             .iter()
@@ -546,7 +563,7 @@ async fn create_task(
             "unsupported_access_mode",
         ));
     }
-    if input.access_mode.is_some() && descriptor.access_modes.is_empty() {
+    if access_mode.is_some() && descriptor.access_modes.is_empty() {
         eprintln!("[api] access_mode 已忽略：后端 {} 未声明权限模式", backend);
     }
     // 旧 pi 客户端还会带 pi 的模型 id（如 polymas/xxx）；goose 只有固定模型，
@@ -568,7 +585,7 @@ async fn create_task(
     let mode = if legacy_pi_fallback || descriptor.access_modes.is_empty() {
         None
     } else {
-        input.access_mode.clone()
+        access_mode.clone()
     };
     let direct_chat = s.direct_chat.clone();
     let (key, prompt) = (input.key, input.prompt);
