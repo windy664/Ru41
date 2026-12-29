@@ -123,7 +123,18 @@ impl LoginService {
                 .unwrap_or_else(|| format!("status={}", poll.status));
             return Ok(Outcome::failed(format!("扫码未完成：{reason}")));
         }
-        challenge.complete(poll).await
+        let outcome = challenge.complete(poll).await?;
+        let status = match outcome.status.as_str() {
+            "valid" => "valid",
+            "refreshed" => "refreshed",
+            _ => "failed",
+        };
+        Ok(Outcome {
+            status,
+            code: outcome.code,
+            changed: outcome.changed,
+            detail: outcome.detail,
+        })
     }
 }
 

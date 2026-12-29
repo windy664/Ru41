@@ -21,4 +21,5 @@ pub mod vault;
 pub mod vault_gix;
 /// 智慧树（polymas）群聊只读适配器。
 pub mod zhihuishu;
+pub mod zhihuishu_login;
 pub mod zhihuishu_tim;

@@ -46,9 +46,9 @@ GET  https://passport.zhihuishu.com/login?pwd=<oncePassword>&service=<gologin>
 所以「手机点链接自动登录」不能只靠这个短链；手机端要么用知到 App 扫码，
 要么在 App/Universal Link 层做深链，或者由前端展示二维码图片。
 
-## 3. 后端接口（给桌面弹窗/手机前端）
+## 3. 后端接口（已实现，给桌面弹窗/手机前端）
 
-建议放在 Ru41 HTTP API（`/api/v1`，Bearer 鉴权）：
+已实现于 Ru41 HTTP API（`/api/v1`，Bearer 鉴权；生产已部署）：
 
 ```http
 POST /api/v1/zhihuishu/login/qr

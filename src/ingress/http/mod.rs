@@ -14,6 +14,7 @@ mod messages;
 mod openapi;
 mod timetable;
 mod todos;
+mod zhihuishu_login;
 use crate::{
     app::calendar_cloud::CalendarCloudService,
     app::chaoxing_group::ChaoxingGroupService,
@@ -201,6 +202,19 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/v1/tasks/{id}/retry", post(retry_task))
         .route("/api/v1/tasks/{id}/stream", get(stream::stream))
         .route("/api/v1/status", get(status))
+        .route(
+            "/api/v1/zhihuishu/login/status",
+            get(zhihuishu_login::status),
+        )
+        .route("/api/v1/zhihuishu/login/qr", post(zhihuishu_login::start))
+        .route(
+            "/api/v1/zhihuishu/login/qr/{session_id}",
+            get(zhihuishu_login::poll),
+        )
+        .route(
+            "/api/v1/zhihuishu/login/qr/{session_id}/cancel",
+            post(zhihuishu_login::cancel),
+        )
         .route("/api/v1/backends", get(backends))
         .route("/api/v1/runs", get(runs))
         .route("/api/v1/interactions", get(interactions))
