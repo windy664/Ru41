@@ -231,8 +231,8 @@ insert-or-ignore，用它写账本会让时间永远停在第一次（既有踩�
 ## 6. 迁移顺序（与 Docker 的关系）
 
 0. **已完成（2026-12-29，生产）**：223 上 **0 个 ru41 容器**，全部进程换成
-   systemd user unit（12 个：serve/engine/telegram/chaoxing-notes/course-brush/
-   library/zhihuishu-login/browser/sidecar/power-*）。宿主与插件都取同一次 CI 的
+   systemd user unit（13 个：serve/engine/telegram/chaoxing-notes/course-brush/
+   library/zhihuishu-login/browser/sidecar/asr/power-*）。宿主与插件都取同一次 CI 的
    Actions artifact（`cli / linux-x86_64` + `plugins / linux-x86_64`），
    `compose.yaml` / `roll.sh` 退为回滚参考。部署与单元清单见
    `deploy/units/README.md`。

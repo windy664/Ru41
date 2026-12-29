@@ -1,7 +1,7 @@
 # 平台监督层（示例；正式用法是 `ru41 service install`）
 
 > **生产已去容器化（2026-12-29）**：223 上 **0 个 Docker 容器**，全部进程由
-> systemd user unit 监管（12 个，见下）。`deploy/compose.yaml` / `roll.sh` 仅作
+> systemd user unit 监管（13 个，见下；含原生 ASR）。`deploy/compose.yaml` / `roll.sh` 仅作
 > 历史参考与回滚，不再用于日常部署。
 >
 > 部署产物只用 CI 的 Actions artifact，不本地编宿主：
@@ -26,6 +26,7 @@
 | `ru41-zhihuishu-login` | `ru41 ... schedule run zhihuishu-login` | `zhihuishu-login.env` |
 | `ru41-browser` | `~/ru41-mimo-smoke/browserd/ru41-browserd` | `browser.env` |
 | `ru41-sidecar` | `~/Projects/zhihuishu-sidecar/scripts/zhihuishu-sidecar` | — |
+| `ru41-asr` | `~/ru41-asr/venv/bin/uvicorn server:app --host 127.0.0.1 --port 50001`（原 `paraformer-asr` 容器，2026-12-29 原生化） | `MODEL_DIR=~/ru41-asr/models` |
 | `ru41-power-sample` / `-mark` / `-bootcheck` | `~/bin/ru41-power-watch.sh …` | — |
 
 密钥只放各自的 `EnvironmentFile`（`%h/.config/ru41/<unit>.env`，0600），

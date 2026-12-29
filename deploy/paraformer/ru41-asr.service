@@ -1,0 +1,17 @@
+[Unit]
+Description=Ru41 ASR (paraformer sherpa-onnx, native)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/ru41-asr
+Environment=MODEL_DIR=%h/ru41-asr/models
+Environment=OMP_NUM_THREADS=2
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/ru41-asr/venv/bin/uvicorn server:app --host 127.0.0.1 --port 50001
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
