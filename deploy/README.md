@@ -336,10 +336,13 @@ ru41 doctor
 
 | Sidecar | 运行时 | 产出 |
 |---|---|---|
-| [`sidecar/zhihuishu-sidecar/`](../sidecar/zhihuishu-sidecar/) | 上游 Autovisor（Playwright + Xvfb） | `report.json` → zhihuishu 插件；另含**视频挂机**（刷课）与作业采集器 |
-| compose `browser` profile | ru41-browserd（Rust+CDP，复用 sidecar 镜像的 chromium） | JS 重度页面的统一渲染出口（按需拉起、空闲回收） |
+| [`crates/zhihuishu-sidecar/`](../crates/zhihuishu-sidecar/) + [`sidecar/zhihuishu-sidecar/`](../sidecar/zhihuishu-sidecar/) | **纯 Rust + CDP**（宿主 systemd；无 Python/Playwright/Docker） | `report.json` → zhihuishu 插件；HTTP 调度 `/status` `/brush` `/targets/refresh`；目标规划与登录态维护 |
+| `crates/ru41-zhs-brush` / `ru41-ahk-brush` | 纯 Rust 协议刷课 | 19:00 / 21:15 挂机（不再需要 sidecar 镜像） |
+| `deploy/units/ru41-browser.service` | ru41-browserd（Rust + CDP）+ Chromium/Xvfb | 共享 headed 浏览器（sidecar 采集与 SSO 冷启动经 CDP 连接） |
 
-**sidecar 镜像也走 CI**（`.github/workflows/sidecar-image.yml`，与主仓 `ci.yml` 并行）：上游源码按钉死的 sha 拉取、套 `patches/` 再构建，推 `ghcr.io/windy664/zhihuishu-sidecar`。主仓的 `ci.yml` 用 `paths-ignore` 排除了 `sidecar/**`，所以 sidecar 走单独一条 workflow。
+CI 测试走 `.github/workflows/sidecar-rust.yml`（独立 Cargo 包 `cargo test` + `sso-browser` check）；
+主仓 `ci.yml` 用 `paths-ignore` 排除了 `sidecar/**`，所以 sidecar 单独一条 workflow。旧的
+`zhihuishu-sidecar:local` 镜像 / `sidecar-image.yml` 已随 Rust 化删除。
 
 ### 5.1 生产机自更新（人不在家也能更新）
 

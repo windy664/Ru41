@@ -1,6 +1,6 @@
 //! 智慧树 sidecar 报告文件的读取与解析。
 //!
-//! 报告由 zhihuishu-sidecar 采集器产出（Docker 容器内登录后读取课程与任务列表），
+//! 报告由 zhihuishu-sidecar 采集器产出（纯 Rust + CDP 读取课程与任务列表），
 //! schema 契约见 docs/sources-zhihuishu.md；本模块只消费文件，不接触智慧树网络协议。
 
 use anyhow::{Context, Result};

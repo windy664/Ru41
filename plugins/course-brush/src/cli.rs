@@ -2,7 +2,7 @@
 //!
 //! - `status`：查 sidecar 当前状态（今天该不该刷、目标清单、上一轮结果）
 //! - `brush`：**强制**跑一轮刷课（不看「今天刷过没」）
-//! - `refresh`：让 sidecar 重算目标清单（跑 plan_targets.py）
+//! - `refresh`：让 sidecar 重算目标清单（`zhihuishu-sidecar plan-targets`）
 //!
 //! ⚠️ **不能叫 `run`**：宿主把 `ru41 <模块> poll|run` 两个词**留给 tracker**
 //! （`poll` 跑一轮，`run` 起常驻循环，见 src/main.rs 的 Command::Tracker 分发），

@@ -10,7 +10,7 @@
 //! 在 Rust 里重写一套浏览逻辑又慢又脆（页面结构一变就坏）。让 ru41 当调度中枢、
 //! sidecar 当执行器，两边各干各擅长的事。
 //!
-//! 端点与时区：见 `sidecar/zhihuishu-sidecar/scripts/serve.py`。
+//! 端点与时区：见 `crates/zhihuishu-sidecar/src/serve.rs`。
 
 pub mod cli;
 pub mod client;

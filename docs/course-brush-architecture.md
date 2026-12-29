@@ -1,5 +1,10 @@
 # 自动刷课：ru41 怎么管这件事（course-brush 插件）
 
+> 2026-11-24 落地；**2026-12-28 sidecar 已全 Rust 化 + 去 Docker**：
+> HTTP 调度/状态在 `crates/zhihuishu-sidecar/src/serve.rs`，目标规划在 `plan_targets.rs`，
+> 真刷课在 `crates/ru41-zhs-brush`（纯 Rust 协议）。下文涉及的 `serve.py` / `plan_targets.py`
+> / `zhihuishu-sidecar:local` 容器是历史记录，保留作踩坑说明。
+
 > 2026-11-24 落地。起因是用户一句「我们要的是自动刷课哦 ru41 得有这个功能」——
 > 原来刷课完全是 ru41 之外的东西：生产机上的 systemd timer + sidecar 的 Python 脚本，
 > ru41 既不调度、也不知道刷到哪了。
@@ -18,14 +23,14 @@
 ru41-course-brush 容器（ru41 插件 course-brush）
    │  HTTP：ru41-net 内网，容器名直连
    ▼
-ru41-sidecar 容器（zhihuishu-sidecar:local，带 Playwright + Xvfb）
-   └─ scripts/serve.py：POST /brush 真的去刷
+ru41-sidecar（宿主机 systemd；crates/zhihuishu-sidecar `serve`）
+   └─ POST /brush → crates/ru41-zhs-brush（纯 Rust 协议刷课）
 ```
 
 | 层 | 做 | 不做 |
 |---|---|---|
 | **ru41 插件 course-brush** | 什么时候刷、汇报、通知、对外 CLI | 不碰浏览器、不解释平台语义 |
-| **sidecar serve.py** | 开浏览器点视频/浏览文档，让平台自己上报完成 | 不挑课（挑课是 `plan_targets.py` 的事）、不通知 |
+| **sidecar（Rust serve / ru41-zhs-brush）** | 调度、状态、目标规划与纯协议刷课 | 不挑课（挑课归 `plan-targets`）、不通知 |
 
 ## 目录树
 
@@ -41,9 +46,10 @@ plugins/course-brush/
 │   └── cli.rs                 # `ru41 course-brush status|brush|refresh`
 └── tests/course_brush.rs      # 5 条集成测试（mock sidecar）
 
-sidecar/zhihuishu-sidecar/
-├── scripts/serve.py           # HTTP 服务：/health /status /brush /targets/refresh
-└── deploy/ru41-sidecar-serve.service   # 用户级 systemd：起 ru41-sidecar 常驻容器
+crates/zhihuishu-sidecar/
+└── src/serve.rs               # HTTP 服务：/health /status /brush /targets/refresh
+sidecar/zhihuishu-sidecar/deploy/
+└── ru41-sidecar-serve.service # 用户级 systemd：起 ru41-sidecar 常驻服务（宿主 Rust）
 ```
 
 ## 一轮 poll 长什么样

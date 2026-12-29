@@ -93,7 +93,7 @@ pub struct Status {
     /// sidecar 本地时间（CST）。
     pub now_local: Option<String>,
     pub timezone: Option<String>,
-    /// **今天该不该刷** —— 判定在 sidecar 那边做（时区统一，见 serve.py）。
+    /// **今天该不该刷** —— 判定在 sidecar 那边做（时区统一，见 `crates/zhihuishu-sidecar/src/serve.rs`）。
     pub due: bool,
     pub due_reason: Option<String>,
     pub daily_hour: Option<u32>,
@@ -209,7 +209,7 @@ impl CourseBrushClient {
         serde_json::from_str(&text).map_err(|error| BrushError::Status(format!("{error}: {text}")))
     }
 
-    /// 让 sidecar 重算目标清单（跑 plan_targets.py）。
+    /// 让 sidecar 重算目标清单（`zhihuishu-sidecar plan-targets`）。
     pub async fn refresh_targets(&self) -> Result<BrushResult, BrushError> {
         let response = self
             .client

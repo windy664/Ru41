@@ -1,0 +1,23 @@
+[package]
+name = "zhihuishu-sidecar"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "智慧树 sidecar：HTTP 调度、目标规划、作业采集（纯 Rust + CDP）"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["json", "tokio", "http1"] }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+chromiumoxide = "0.9"
+clap = { version = "4.5", features = ["derive", "env"] }
+futures = "0.3"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["full"] }
+url = "2"
+
+[dev-dependencies]
