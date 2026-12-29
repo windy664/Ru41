@@ -115,6 +115,19 @@ impl GooseAccessMode {
     }
 }
 
+/// 构造 Inference 用的模型配置；把 `[agent.pi].max_tokens` 透传成输出上限。
+///
+/// 默认值只有 4096：推理模型的 thinking 与正文共用这份额度，整理这类长任务
+/// 会在思考阶段就用光 → `stopReason=length`、正文 0 字（2026-12-30 生产
+/// task 746 实测 `output_tokens` 恰好 4096）。pi 时代踩过同一个坑。
+fn model_config_for(wire_model: &str, max_tokens: Option<u64>) -> ModelConfig {
+    let mut config = ModelConfig::new(wire_model.to_owned());
+    if let Some(max_tokens) = max_tokens {
+        config.max_tokens = Some(i32::try_from(max_tokens).unwrap_or(i32::MAX));
+    }
+    config
+}
+
 #[derive(Clone)]
 struct ApprovalContext {
     interactions: Arc<dyn InteractionHandler>,
@@ -416,12 +429,12 @@ impl GooseAgent {
             None => Arc::new(ToolOperation::new().with_provider(Arc::new(HostTools))),
         };
         steps.push(Step::Operation(tools));
+        let model_config = model_config_for(&wire_model, self.options.max_tokens);
         steps.push(Step::Inference(Arc::new(InferenceRunner::<
             GooseSession,
             GooseEffect,
         >::new(
-            provider,
-            ModelConfig::new(wire_model.clone()),
+            provider, model_config
         ))));
         let machine = StateMachine::new(steps, cancel.clone());
         let emit = Emitter::new(tx.clone(), cancel.clone());
@@ -1271,6 +1284,14 @@ pub mod tests {
     fn tool_call(name: &str, args: serde_json::Value) -> CallToolRequestParams {
         CallToolRequestParams::new(name.to_string())
             .with_arguments(args.as_object().expect("tool args").clone())
+    }
+
+    #[test]
+    fn max_tokens_is_passed_through_to_model_config() {
+        let config = model_config_for("MiniMax-M3", Some(65_536));
+        assert_eq!(config.model_name, "MiniMax-M3");
+        assert_eq!(config.max_tokens, Some(65_536));
+        assert_eq!(model_config_for("MiniMax-M3", None).max_tokens, None);
     }
 
     #[tokio::test]
