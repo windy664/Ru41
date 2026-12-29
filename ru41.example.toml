@@ -167,6 +167,24 @@ app_secret = ""
 # db_path = ".ru41/knowledge.db"
 # cache_dir = ".ru41/fastembed"
 
+# 学校邮箱（亿邮 eYou）接入统一消息接口：`/api/v1/messages/mail/...`。
+# 会话 = 一位通信对象（邮箱地址），历史 = 往来邮件；HTML 正文自动转 Markdown。
+# 凭证只放环境变量：RU41_MAIL_USER（账号）/ RU41_MAIL_PASSWORD（客户端独立密码）。
+# [mail]
+# enabled = true
+# imap_host = "smail.gzus.edu.cn"
+# imap_port = 993                # 隐式 TLS
+# smtp_host = "smail.gzus.edu.cn"
+# smtp_port = 465                # SMTPS；亿邮的 587 不通
+# user = "20230001@smail.gzus.edu.cn"   # 也可由 RU41_MAIL_USER 覆盖
+# user_env = "RU41_MAIL_USER"
+# password_env = "RU41_MAIL_PASSWORD"
+# from_name = "你的名字"
+# domains = ["gzus.edu.cn"]      # 只放本校域的邮件进消息接口
+# scan_limit = 200               # 每个文件夹扫描最近多少封（上限 500）
+# sent_folder = "已发送"          # 不写就用 IMAP LIST 的 \Sent 标记自动找
+# timeout_secs = 20
+
 # 用量价格（人民币 / 百万 token）；缺省用内置 MiniMax-M3 参考价。
 # [pricing]
 # input_cny_per_million = 2.16

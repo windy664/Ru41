@@ -16,6 +16,8 @@ pub struct Config {
     pub todo: TodoSection,
     pub obsidian: ObsidianSection,
     pub notes: NotesSection,
+    /// 学校邮箱（亿邮）接入统一消息接口：IMAP 收信、SMTP 发信。
+    pub mail: MailSection,
     pub knowledge: KnowledgeSection,
     pub agent: AgentSection,
     pub channel: ChannelSection,
@@ -328,6 +330,142 @@ impl NotesSection {
             .filter(|v| !v.is_empty())
             .unwrap_or(Self::DEFAULT_BACKEND)
     }
+}
+
+/// 学校邮箱（亿邮）接入统一消息接口：IMAP 收信、SMTP 发信。
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MailSection {
+    /// 是否启用（默认启用；缺凭证时后端不会注册）。
+    pub enabled: Option<bool>,
+    /// IMAP 主机，默认 smail.gzus.edu.cn。
+    pub imap_host: Option<String>,
+    /// IMAP 端口，默认 993（隐式 TLS）。
+    pub imap_port: Option<u16>,
+    /// SMTP 主机，不写就复用 imap_host。
+    pub smtp_host: Option<String>,
+    /// SMTP 端口，默认 465（SMTPS；亿邮的 587 不通）。
+    pub smtp_port: Option<u16>,
+    /// 邮箱账号（不是密钥，可直接写）；环境变量优先。
+    pub user: Option<String>,
+    /// 账号环境变量名，默认 RU41_MAIL_USER。
+    pub user_env: Option<String>,
+    /// 客户端独立密码的环境变量名，默认 RU41_MAIL_PASSWORD。**只写变量名**。
+    pub password_env: Option<String>,
+    /// 发信显示名（From 的姓名部分）。
+    pub from_name: Option<String>,
+    /// 允许出现在消息接口里的邮箱域；默认只放本校 gzus.edu.cn。
+    pub domains: Option<Vec<String>>,
+    /// 每个文件夹扫描的最近邮件数，默认 200（上限 500）。
+    pub scan_limit: Option<usize>,
+    /// 已发送文件夹名；不写就用 IMAP LIST 的 \Sent 标记自动找。
+    pub sent_folder: Option<String>,
+    /// 单次网络操作超时（秒），默认 20。
+    pub timeout_secs: Option<u64>,
+}
+
+impl MailSection {
+    pub const DEFAULT_IMAP_HOST: &str = "smail.gzus.edu.cn";
+    pub const DEFAULT_IMAP_PORT: u16 = 993;
+    pub const DEFAULT_SMTP_PORT: u16 = 465;
+    pub const DEFAULT_USER_ENV: &str = "RU41_MAIL_USER";
+    pub const DEFAULT_PASSWORD_ENV: &str = "RU41_MAIL_PASSWORD";
+    pub const DEFAULT_SCAN_LIMIT: usize = 200;
+    pub const MAX_SCAN_LIMIT: usize = 500;
+    pub const DEFAULT_TIMEOUT_SECS: u64 = 20;
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+
+    pub fn imap_host(&self) -> &str {
+        self.imap_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|host| !host.is_empty())
+            .unwrap_or(Self::DEFAULT_IMAP_HOST)
+    }
+
+    pub fn imap_port(&self) -> u16 {
+        self.imap_port.unwrap_or(Self::DEFAULT_IMAP_PORT)
+    }
+
+    pub fn smtp_host(&self) -> &str {
+        self.smtp_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|host| !host.is_empty())
+            .unwrap_or_else(|| self.imap_host())
+    }
+
+    pub fn smtp_port(&self) -> u16 {
+        self.smtp_port.unwrap_or(Self::DEFAULT_SMTP_PORT)
+    }
+
+    pub fn user_env(&self) -> &str {
+        self.user_env
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(Self::DEFAULT_USER_ENV)
+    }
+
+    pub fn password_env(&self) -> &str {
+        self.password_env
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(Self::DEFAULT_PASSWORD_ENV)
+    }
+
+    /// 允许的邮箱域（小写、去掉 @ 与空白）；默认 `gzus.edu.cn`。
+    pub fn allowed_domains(&self) -> Vec<String> {
+        let configured: Vec<String> = self
+            .domains
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|domain| normalize_mail_domain(&domain))
+            .filter(|domain| !domain.is_empty())
+            .collect();
+        if configured.is_empty() {
+            vec!["gzus.edu.cn".to_owned()]
+        } else {
+            configured
+        }
+    }
+
+    pub fn scan_limit(&self) -> usize {
+        self.scan_limit
+            .unwrap_or(Self::DEFAULT_SCAN_LIMIT)
+            .clamp(1, Self::MAX_SCAN_LIMIT)
+    }
+
+    pub fn timeout_secs(&self) -> u64 {
+        self.timeout_secs
+            .unwrap_or(Self::DEFAULT_TIMEOUT_SECS)
+            .clamp(1, 120)
+    }
+}
+
+/// `@GZUS.edu.cn` → `gzus.edu.cn`；不做子域推断。
+pub fn normalize_mail_domain(value: &str) -> String {
+    value
+        .trim()
+        .trim_start_matches('@')
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+/// 邮箱地址是否属于允许的域（精确匹配，或 `子域.gzus.edu.cn`）。
+pub fn mail_domain_allowed(address: &str, domains: &[String]) -> bool {
+    let Some((_, domain)) = address.trim().rsplit_once('@') else {
+        return false;
+    };
+    let domain = normalize_mail_domain(domain);
+    domains
+        .iter()
+        .any(|allowed| domain == *allowed || domain.ends_with(&format!(".{allowed}")))
 }
 
 impl ObsidianSection {

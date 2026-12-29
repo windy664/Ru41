@@ -8,6 +8,8 @@ pub mod homework_work;
 pub mod identity;
 pub mod interactions;
 pub mod knowledge;
+#[cfg(feature = "mail")]
+pub mod mail_chat;
 pub mod media;
 pub mod merge;
 pub mod messages;
