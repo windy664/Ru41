@@ -1080,6 +1080,19 @@ async fn write_events(mut rx: mpsc::UnboundedReceiver<AgentEvent>, mut file: tok
                                 "item": {"type": "agent_message", "text": text.text}
                             }));
                         }
+                        MessageContent::Thinking(thinking)
+                            if !thinking.thinking.trim().is_empty() =>
+                        {
+                            // 与 Codex 的 reasoning item 同构，ActivityStreamer 会把它
+                            // 映射成 run.thinking（RU41_STREAM_THINKING=1 时下发）。
+                            lines.push(json!({
+                                "type": "item.completed",
+                                "item": {
+                                    "type": "reasoning",
+                                    "summary": thinking.thinking
+                                }
+                            }));
+                        }
                         MessageContent::Error(error) => lines.push(json!({
                             "type": "error",
                             "message": error.message
