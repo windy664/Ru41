@@ -206,6 +206,9 @@ jobs:
           export "CC_${upper}=$cc" "AR_${upper}=$ar"
           export TARGET_CC="$cc" TARGET_AR="$ar"
           export "CARGO_TARGET_${upper}_LINKER=$cc"
+          # 后续 check 步骤要用同一套 NDK 工具（llvm-nm/llvm-readelf）；runner 自带的
+          # 只有 llvm-ar，没有 llvm-nm（2026-12-30 CI 实测 exit 127）。
+          echo "NDK_BIN=$ndk_bin" >> "$GITHUB_ENV"
           # 16KB page：Android 15+ 部分设备按 16KB 页映射，4KB 对齐的 .so 加载失败。
           export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
           cargo +"$RUST_VERSION" rustc --locked --release \
@@ -218,10 +221,14 @@ jobs:
           set -euo pipefail
           so="crates/ru41-ffi/target/${{ matrix.target }}/release/libru41_ffi.so"
           ls -lh "$so"
-          llvm-nm -D "$so" > /tmp/symbols.txt
+          nm="$NDK_BIN/llvm-nm"
+          readelf="$NDK_BIN/llvm-readelf"
+          [ -x "$nm" ] || nm="$(command -v llvm-nm)"
+          [ -x "$readelf" ] || readelf="$(command -v llvm-readelf)"
+          "$nm" -D "$so" > /tmp/symbols.txt
           grep -qw 'ru41_open' /tmp/symbols.txt
           grep -qw 'ru41_call' /tmp/symbols.txt
-          llvm-readelf -l "$so" | awk '$1 == "LOAD" { print $NF }' | tee /tmp/align.txt
+          "$readelf" -l "$so" | awk '$1 == "LOAD" { print $NF }' | tee /tmp/align.txt
           if [[ ! -s /tmp/align.txt ]]; then
             echo "llvm-readelf 没解析到 LOAD 段" >&2
             exit 1
