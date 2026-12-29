@@ -105,3 +105,14 @@ RU41_MAIL_USER='...' RU41_MAIL_PASSWORD='...' \
 ```bash
 cargo test --lib mail
 ```
+
+走统一消息接口（和前端同一路径）看会话/历史/找人：
+
+```bash
+RU41_MAIL_USER='...' RU41_MAIL_PASSWORD='...' \
+  cargo run --features mail --example mail_probe -- --conversations
+```
+
+2026-12-29 实测（`ccf2610@smail.gzus.edu.cn`）：收件箱+已发送 187 封，
+本校域会话 3 个（Postmaster / mail-noreply / chkcode），
+HTML 营销邮件转 Markdown 后不再带 CSS，外域（HSBC / Springer）不进消息接口。

@@ -393,7 +393,7 @@ fn parse_message(
 /// 正文渲染：HTML 优先转 Markdown，没有 HTML 才用纯文本。
 fn render_body(message: &mail_parser::Message<'_>) -> String {
     if let Some(html) = message.body_html(0) {
-        match htmd::convert(html.as_ref()) {
+        match html_to_markdown(html.as_ref()) {
             Ok(markdown) => {
                 let markdown = tidy_markdown(&markdown);
                 if !markdown.is_empty() {
@@ -407,6 +407,15 @@ fn render_body(message: &mail_parser::Message<'_>) -> String {
         .body_text(0)
         .map(|text| text.trim().to_owned())
         .unwrap_or_default()
+}
+
+/// HTML → Markdown，跳过 `head`/`style`/`script`：营销邮件（Springer、HSBC）
+/// 会把整段 CSS 放在 `<style>` 里，不跳过就会原样灌进正文。
+fn html_to_markdown(html: &str) -> std::io::Result<String> {
+    htmd::HtmlToMarkdown::builder()
+        .skip_tags(vec!["script", "style", "head", "title", "link", "meta"])
+        .build()
+        .convert(html)
 }
 
 /// 收敛空行、去掉行尾空白。
@@ -534,6 +543,16 @@ mod tests {
         let message =
             parse_message(raw.as_bytes(), "INBOX", 1, false, Some(1_700_000_000)).unwrap();
         assert_eq!(message.timestamp, 1_700_000_000_000);
+    }
+
+    #[test]
+    fn style_and_script_are_not_leaked_into_markdown() {
+        let html = r#"<html><head><style>body{margin:0}</style><title>x</title></head>
+            <body><script>var a=1;</script><p>正文只有这一句</p></body></html>"#;
+        let message = parse_message(&raw_html_mail(html), "INBOX", 11, false, None).unwrap();
+        assert_eq!(message.body_markdown, "正文只有这一句");
+        assert!(!message.body_markdown.contains("margin"));
+        assert!(!message.body_markdown.contains("var a"));
     }
 
     #[test]
