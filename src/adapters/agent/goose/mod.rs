@@ -121,7 +121,7 @@ impl GooseAccessMode {
 /// 会在思考阶段就用光 → `stopReason=length`、正文 0 字（2026-12-30 生产
 /// task 746 实测 `output_tokens` 恰好 4096）。pi 时代踩过同一个坑。
 fn model_config_for(wire_model: &str, max_tokens: Option<u64>) -> ModelConfig {
-    let mut config = ModelConfig::new(wire_model.to_owned());
+    let mut config = ModelConfig::new(wire_model);
     if let Some(max_tokens) = max_tokens {
         config.max_tokens = Some(i32::try_from(max_tokens).unwrap_or(i32::MAX));
     }
