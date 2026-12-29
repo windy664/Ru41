@@ -55,12 +55,14 @@ impl MessageService {
         {
             service.register(Arc::new(chaoxing));
         }
-        if let Some(zhihuishu) = ZhihuishuChatService::from_config_with_media(config, media)? {
+        if let Some(zhihuishu) =
+            ZhihuishuChatService::from_config_with_media(config, media.clone())?
+        {
             service.register(Arc::new(zhihuishu));
         }
         // 广软邮件（亿邮）：IMAP 只读拉取 + SMTP 发信，和另外两个平台同一套接口。
         #[cfg(feature = "mail")]
-        if let Some(mail) = MailChatService::from_config(config)? {
+        if let Some(mail) = MailChatService::from_config_with_media(config, media)? {
             service.register(Arc::new(mail));
         }
         Ok(service)

@@ -15,35 +15,65 @@ use std::{
 };
 
 use crate::{
-    adapters::mail::{MailAccount, MailAddress, MailMessage},
+    adapters::mail::{MailAccount, MailAddress, MailMessage, parse_media_url},
+    app::media::MediaRegistry,
     bootstrap::config::Config,
     ports::messaging::{
         Conversation, ConversationKind, ConversationMember, ConversationMessage, HistoryPage,
-        MessageKind, MessagePerson, MessagingBackend, MessagingCapabilities, paginate_messages,
+        MediaAttachment, MediaPayload, MediaRef, MessageKind, MessageMedia, MessagePerson,
+        MessagingBackend, MessagingCapabilities, message_kind_from_filename, paginate_messages,
         person_match_rank,
     },
 };
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, anyhow, bail, ensure};
 
 /// 平台 id（HTTP 路径里的 `{platform}`）。
 const PLATFORM: &str = "mail";
 /// 邮件比聊天慢：一轮全量拉取后缓存一分钟。
 const POOL_TTL: Duration = Duration::from_secs(60);
 
+/// 一律不进消息接口的发件地址（精确匹配，比较时转小写）。
+const BLOCKED_SENDERS: &[&str] = &["mail-noreply@snail.gzus.edu.cn"];
+
+/// 任何域的 postmaster 都是系统通知，同样整封屏蔽。
+const BLOCKED_LOCAL_PARTS: &[&str] = &["postmaster"];
+
+/// 这个地址是不是被屏蔽的发件人/收件人。
+pub fn is_blocked_address(email: &str) -> bool {
+    let email = email.trim().to_ascii_lowercase();
+    let local = email
+        .rsplit_once('@')
+        .map(|(local, _)| local)
+        .unwrap_or(email.as_str());
+    BLOCKED_SENDERS.contains(&email.as_str()) || BLOCKED_LOCAL_PARTS.contains(&local)
+}
+
 /// 邮箱消息后端。
 pub struct MailChatService {
     account: MailAccount,
+    /// 与 `MessageService` 共用的媒体注册表：历史里登记的附件 id
+    /// 必须能在 `/api/v1/messages/media/{id}` 还原。
+    media: Arc<MediaRegistry>,
     pool: Mutex<Option<(Instant, Arc<Vec<MailMessage>>)>>,
 }
 
 impl MailChatService {
     /// 从 `[mail]` 构造；未启用或缺凭证返回 `None`。
     pub fn from_config(config: &Config) -> Result<Option<Self>> {
+        Self::from_config_with_media(config, Arc::new(MediaRegistry::new()))
+    }
+
+    /// 与统一消息服务共用媒体注册表（附件 token 才能下载）。
+    pub fn from_config_with_media(
+        config: &Config,
+        media: Arc<MediaRegistry>,
+    ) -> Result<Option<Self>> {
         let Some(account) = MailAccount::from_config(config)? else {
             return Ok(None);
         };
         Ok(Some(Self {
             account,
+            media,
             pool: Mutex::new(None),
         }))
     }
@@ -79,6 +109,10 @@ impl MailChatService {
     }
 
     fn ensure_allowed(&self, address: &str) -> Result<()> {
+        ensure!(
+            !is_blocked_address(address),
+            "已屏蔽该地址（不回信、不发信）：{address}"
+        );
         ensure!(
             crate::bootstrap::config::mail_domain_allowed(address, &self.account.domains),
             "只能给本校邮箱（{}）发信，拒绝：{address}",
@@ -174,7 +208,7 @@ impl MessagingBackend for MailChatService {
                 message_peer(message, &self.account).as_deref() == Some(peer.as_str())
             })
             .filter(|message| message.timestamp >= since)
-            .map(|message| to_conversation_message(message, &self.account))
+            .map(|message| to_conversation_message(message, &self.account, &self.media))
             .collect::<Vec<_>>();
         Ok(paginate_messages(messages, limit, before_id))
     }
@@ -211,6 +245,12 @@ impl MessagingBackend for MailChatService {
     fn recall(&self, _conversation_id: &str, _message_id: &str) -> Result<()> {
         // SMTP 没有撤回语义；前端按 capabilities.recall=false 隐藏按钮。
         bail!("邮件不支持撤回")
+    }
+
+    fn download_media(&self, reference: &MediaRef) -> Result<MediaPayload> {
+        let (folder, uid, index) = parse_media_url(&reference.attachment.url)
+            .ok_or_else(|| anyhow!("非法邮件附件引用: {}", reference.attachment.url))?;
+        self.account.fetch_attachment(&folder, uid, index)
     }
 
     fn search_people(&self, query: &str) -> Result<Vec<MessagePerson>> {
@@ -277,6 +317,7 @@ fn conversations_from(pool: &[MailMessage], account: &MailAccount) -> Vec<Conver
 }
 
 /// 取一封邮件的「通信对象」：收到的取发件人，发出的取第一个本校收件人。
+/// 被屏蔽的发件人（mail-noreply / postmaster）整封不进消息接口。
 fn message_peer(message: &MailMessage, account: &MailAccount) -> Option<String> {
     let own = account.user.trim().to_ascii_lowercase();
     let pick = |addresses: &[MailAddress]| -> Option<String> {
@@ -286,12 +327,20 @@ fn message_peer(message: &MailMessage, account: &MailAccount) -> Option<String> 
             .find(|email| {
                 !email.is_empty()
                     && *email != own
+                    && !is_blocked_address(email)
                     && crate::bootstrap::config::mail_domain_allowed(email, &account.domains)
             })
     };
     if message.outgoing {
         pick(&message.to).or_else(|| pick(&message.from))
     } else {
+        if message
+            .from
+            .iter()
+            .any(|address| is_blocked_address(&address.email))
+        {
+            return None;
+        }
         pick(&message.from).or_else(|| pick(&message.to))
     }
 }
@@ -311,8 +360,13 @@ fn peer_display_name(pool: &[MailMessage], peer: &str) -> Option<String> {
     None
 }
 
-/// 邮件 → 统一消息：主题做粗体首行，正文是已转换好的 Markdown。
-fn to_conversation_message(message: &MailMessage, account: &MailAccount) -> ConversationMessage {
+/// 邮件 → 统一消息：主题做粗体首行，正文是已转换好的 Markdown；
+/// 第一个附件登记成 media token 并按扩展名给 kind（其余附件只在正文列名字）。
+fn to_conversation_message(
+    message: &MailMessage,
+    account: &MailAccount,
+    media: &MediaRegistry,
+) -> ConversationMessage {
     let (sender, sender_name) = if message.outgoing {
         (
             account.user.to_ascii_lowercase(),
@@ -330,6 +384,32 @@ fn to_conversation_message(message: &MailMessage, account: &MailAccount) -> Conv
             None => (String::new(), "未知发件人".to_owned()),
         }
     };
+    let (kind, media_ref) = match message.attachments.first() {
+        Some(attachment) => {
+            let kind = message_kind_from_filename(&attachment.name).unwrap_or(MessageKind::File);
+            let id = media.register(
+                PLATFORM,
+                kind,
+                MediaAttachment {
+                    url: attachment.media_url(&message.folder, message.uid),
+                    secret: None,
+                    name: Some(attachment.name.clone()),
+                    size: Some(attachment.size),
+                    mime: attachment.mime.clone(),
+                },
+            );
+            (
+                kind,
+                Some(MessageMedia {
+                    id,
+                    name: Some(attachment.name.clone()),
+                    size: Some(attachment.size),
+                    mime: attachment.mime.clone(),
+                }),
+            )
+        }
+        None => (MessageKind::Text, None),
+    };
     ConversationMessage {
         platform: PLATFORM.to_owned(),
         id: message.id.clone(),
@@ -338,8 +418,8 @@ fn to_conversation_message(message: &MailMessage, account: &MailAccount) -> Conv
         sender_name: Some(sender_name),
         timestamp: message.timestamp,
         text: render_text(message),
-        kind: MessageKind::Text,
-        media: None,
+        kind,
+        media: media_ref,
     }
 }
 
@@ -361,7 +441,12 @@ fn render_text(message: &MailMessage) -> String {
             text.push('\n');
         }
         text.push_str("\n📎 附件：");
-        text.push_str(&message.attachments.join("、"));
+        let names: Vec<&str> = message
+            .attachments
+            .iter()
+            .map(|attachment| attachment.name.as_str())
+            .collect();
+        text.push_str(&names.join("、"));
     }
     text.trim().to_owned()
 }
@@ -506,7 +591,12 @@ mod tests {
         let mut mail = message("i", "INBOX", "a@gzus.edu.cn", "b@gzus.edu.cn", 1, false);
         mail.subject = "选课通知".to_owned();
         mail.body_markdown = "## 正文\n\n内容".to_owned();
-        mail.attachments = vec!["通知.pdf".to_owned()];
+        mail.attachments = vec![crate::adapters::mail::MailAttachment {
+            name: "通知.pdf".to_owned(),
+            mime: Some("application/pdf".to_owned()),
+            size: 5,
+            index: 0,
+        }];
         let text = render_text(&mail);
         assert!(text.starts_with("**选课通知**\n\n## 正文"));
         assert!(text.ends_with("📎 附件：通知.pdf"));
@@ -514,6 +604,149 @@ mod tests {
         mail.body_markdown.clear();
         mail.attachments.clear();
         assert_eq!(render_text(&mail), "**选课通知**\n\n（无正文）");
+    }
+
+    #[test]
+    fn blocked_senders_are_not_conversations() {
+        let account = account();
+        let pool = vec![
+            message(
+                "INBOX:1",
+                "INBOX",
+                "mail-noreply@snail.gzus.edu.cn",
+                &account.user,
+                1,
+                false,
+            ),
+            message(
+                "INBOX:2",
+                "INBOX",
+                "Postmaster@gzus.edu.cn",
+                &account.user,
+                2,
+                false,
+            ),
+            message(
+                "INBOX:3",
+                "INBOX",
+                "postmaster@mail.seig.edu.cn",
+                &account.user,
+                3,
+                false,
+            ),
+            message(
+                "INBOX:4",
+                "INBOX",
+                "teacher@gzus.edu.cn",
+                &account.user,
+                4,
+                false,
+            ),
+        ];
+        let conversations = conversations_from(&pool, &account);
+        assert_eq!(
+            conversations
+                .iter()
+                .map(|conversation| conversation.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["teacher@gzus.edu.cn"]
+        );
+        for blocked in [
+            "mail-noreply@snail.gzus.edu.cn",
+            "postmaster@gzus.edu.cn",
+            "Postmaster@mail.seig.edu.cn",
+        ] {
+            assert!(
+                message_peer(
+                    &message("x", "INBOX", blocked, &account.user, 1, false),
+                    &account
+                )
+                .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn blocked_addresses_cannot_be_mail_targets() {
+        let service = MailChatService {
+            account: account(),
+            media: Arc::new(MediaRegistry::new()),
+            pool: Mutex::new(None),
+        };
+        assert!(
+            service
+                .ensure_allowed("mail-noreply@snail.gzus.edu.cn")
+                .is_err()
+        );
+        assert!(service.ensure_allowed("postmaster@gzus.edu.cn").is_err());
+        assert!(!is_blocked_address("teacher@gzus.edu.cn"));
+    }
+
+    #[test]
+    fn attachments_become_kind_and_media_token() {
+        let account = account();
+        let mut mail = message(
+            "INBOX:7",
+            "INBOX",
+            "teacher@gzus.edu.cn",
+            &account.user,
+            1,
+            false,
+        );
+        mail.attachments = vec![crate::adapters::mail::MailAttachment {
+            name: "课表.png".to_owned(),
+            mime: Some("image/png".to_owned()),
+            size: 2048,
+            index: 1,
+        }];
+        let registry = Arc::new(MediaRegistry::new());
+        let message = to_conversation_message(&mail, &account, &registry);
+        assert_eq!(message.kind, MessageKind::Image);
+        let media = message.media.expect("图片附件应有 media token");
+        assert!(media.id.starts_with("m_"));
+        assert_eq!(media.name.as_deref(), Some("课表.png"));
+        assert_eq!(media.size, Some(2048));
+        assert_eq!(media.mime.as_deref(), Some("image/png"));
+        let reference = registry.get(&media.id).expect("token 应可还原");
+        assert_eq!(reference.platform, "mail");
+        assert_eq!(reference.kind, MessageKind::Image);
+        assert_eq!(reference.attachment.url, "mail://INBOX/1/1");
+        // 没有附件仍是纯文本。
+        let plain = to_conversation_message(&message_from_plain(), &account, &registry);
+        assert_eq!(plain.kind, MessageKind::Text);
+        assert!(plain.media.is_none());
+    }
+
+    fn message_from_plain() -> MailMessage {
+        message(
+            "INBOX:8",
+            "INBOX",
+            "teacher@gzus.edu.cn",
+            "me@gzus.edu.cn",
+            1,
+            false,
+        )
+    }
+
+    #[test]
+    fn malformed_media_references_are_rejected_before_network() {
+        let service = MailChatService {
+            account: account(),
+            media: Arc::new(MediaRegistry::new()),
+            pool: Mutex::new(None),
+        };
+        let reference = MediaRef {
+            platform: "mail".to_owned(),
+            kind: MessageKind::File,
+            attachment: MediaAttachment {
+                url: "https://evil.example/a.pdf".to_owned(),
+                secret: None,
+                name: Some("a.pdf".to_owned()),
+                size: None,
+                mime: None,
+            },
+        };
+        assert!(service.download_media(&reference).is_err());
     }
 
     #[test]
@@ -528,6 +761,7 @@ mod tests {
     fn conversation_ids_outside_school_domains_are_rejected() {
         let service = MailChatService {
             account: account(),
+            media: Arc::new(MediaRegistry::new()),
             pool: Mutex::new(None),
         };
         assert!(service.ensure_allowed("teacher@gzus.edu.cn").is_ok());
@@ -548,6 +782,7 @@ mod tests {
         )];
         let service = MailChatService {
             account,
+            media: Arc::new(MediaRegistry::new()),
             pool: Mutex::new(Some((Instant::now(), Arc::new(pool)))),
         };
         let people = service.search_people("teacher").unwrap();

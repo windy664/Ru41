@@ -59,7 +59,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{preview}");
         }
         if !message.attachments.is_empty() {
-            println!("附件：{}", message.attachments.join("、"));
+            let names: Vec<&str> = message
+                .attachments
+                .iter()
+                .map(|attachment| attachment.name.as_str())
+                .collect();
+            println!("附件：{}", names.join("、"));
         }
     }
     Ok(())

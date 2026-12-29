@@ -26,9 +26,16 @@ use tokio_rustls::rustls::{ClientConfig, RootCertStore, crypto};
 
 use crate::adapters::chaoxing::im::block_on;
 use crate::bootstrap::config::Config;
+use crate::ports::messaging::{MEDIA_MAX_BYTES, MediaPayload};
 
 /// IMAP 的 `INBOX` 名字（协议规定大写）。
 const INBOX: &str = "INBOX";
+
+/// 群发邮件的尾部声明标记；这一段（含后面的落款部门清单）不进正文。
+const GROUP_MAIL_MARKER: &str = "该邮件为群发邮件";
+
+/// 内部附件的媒体引用前缀（不暴露上游 HTTP 直链，下载仍走 IMAP）。
+const MEDIA_URL_PREFIX: &str = "mail://";
 
 /// 邮箱账号。**不含 Debug**：里面带密码，避免被顺手打进日志。
 #[derive(Clone)]
@@ -65,6 +72,38 @@ impl MailAddress {
     }
 }
 
+/// 解析后的一个附件（内部流转，不进 JSON）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MailAttachment {
+    /// 附件文件名（`Content-Disposition: filename`，其次 Content-Type 的 name）。
+    pub name: String,
+    /// MIME；邮件里缺 Content-Type 时为 `None`。
+    pub mime: Option<String>,
+    /// 解码后的字节数（不落内存，`decoded_len` 算的）。
+    pub size: u64,
+    /// 该附件在 `Message::attachments()` 里的序号，下载时按同一序号取。
+    pub index: usize,
+}
+
+impl MailAttachment {
+    /// 附件的不透明媒体引用：`mail://{文件夹}/{uid}/{index}`。
+    /// 前端永远看不到它，只经 `MediaRegistry` 的 `m_<hash>` token 取字节。
+    pub fn media_url(&self, folder: &str, uid: u32) -> String {
+        format!("{MEDIA_URL_PREFIX}{folder}/{uid}/{}", self.index)
+    }
+}
+
+/// 反解 [`MailAttachment::media_url`]：`(文件夹, uid, 附件序号)`。
+pub fn parse_media_url(url: &str) -> Option<(String, u32, usize)> {
+    let rest = url.strip_prefix(MEDIA_URL_PREFIX)?;
+    let (rest, index) = rest.rsplit_once('/')?;
+    let (folder, uid) = rest.rsplit_once('/')?;
+    if folder.is_empty() {
+        return None;
+    }
+    Some((folder.to_owned(), uid.parse().ok()?, index.parse().ok()?))
+}
+
 /// 解析后的一封邮件（内部流转，不进 JSON）。
 #[derive(Clone, Debug)]
 pub struct MailMessage {
@@ -79,7 +118,7 @@ pub struct MailMessage {
     pub subject: String,
     /// HTML 转过 Markdown，或原始纯文本；没有正文时为空串。
     pub body_markdown: String,
-    pub attachments: Vec<String>,
+    pub attachments: Vec<MailAttachment>,
     /// 己方发出的（来自已发送文件夹）。
     pub outgoing: bool,
 }
@@ -166,6 +205,13 @@ impl MailAccount {
         let subject = subject.to_owned();
         let body = body.to_owned();
         block_on(async move { account.send_async(&to, &subject, &body).await })
+    }
+
+    /// 按 UID 取一封邮件，下载其中第 `index` 个附件（媒体代理用，不走缓存）。
+    pub fn fetch_attachment(&self, folder: &str, uid: u32, index: usize) -> Result<MediaPayload> {
+        let account = self.clone();
+        let folder = folder.to_owned();
+        block_on(async move { account.fetch_attachment_async(&folder, uid, index).await })
     }
 
     async fn fetch_recent_async(self) -> Result<Vec<MailMessage>> {
@@ -307,6 +353,64 @@ impl MailAccount {
         Ok(result)
     }
 
+    /// 取附件字节：选文件夹 → `UID FETCH` 整封 → 按序号取解码后的部分。
+    async fn fetch_attachment_async(
+        self,
+        folder: &str,
+        uid: u32,
+        index: usize,
+    ) -> Result<MediaPayload> {
+        let mut session = self.connect().await?;
+        timeout(self.timeout, session.select(folder))
+            .await
+            .with_context(|| format!("SELECT {folder} 超时"))?
+            .with_context(|| format!("SELECT {folder} 失败"))?;
+        let mut stream = timeout(
+            self.timeout,
+            session.uid_fetch(uid.to_string(), "(UID BODY.PEEK[])"),
+        )
+        .await
+        .with_context(|| format!("UID FETCH {folder}:{uid} 超时"))?
+        .with_context(|| format!("UID FETCH {folder}:{uid} 失败"))?;
+
+        let drain = async {
+            let mut raw: Option<Vec<u8>> = None;
+            while let Some(item) = stream.next().await {
+                let fetch =
+                    item.with_context(|| format!("读取 {folder}:{uid} 的 FETCH 响应失败"))?;
+                if let Some(body) = fetch.body() {
+                    raw = Some(body.to_vec());
+                    break;
+                }
+            }
+            raw.ok_or_else(|| anyhow!("{folder}:{uid} 已不存在（可能被删除或移动）"))
+        };
+        let raw = timeout(self.timeout.saturating_mul(6), drain)
+            .await
+            .with_context(|| format!("下载 {folder}:{uid} 附件超时"))??;
+        drop(stream);
+        let _ = session.logout().await;
+
+        let parsed = MessageParser::new()
+            .parse(raw.as_slice())
+            .ok_or_else(|| anyhow!("{folder}:{uid} MIME 解析失败"))?;
+        let part = parsed
+            .attachments()
+            .nth(index)
+            .ok_or_else(|| anyhow!("{folder}:{uid} 没有第 {index} 个附件"))?;
+        if part.decoded_len() > MEDIA_MAX_BYTES {
+            return Err(anyhow!(
+                "附件超过 {} MB 上限",
+                MEDIA_MAX_BYTES / 1024 / 1024
+            ));
+        }
+        let bytes = part.decoded().into_owned();
+        Ok(MediaPayload {
+            content_type: part_mime(&part).unwrap_or_else(|| "application/octet-stream".to_owned()),
+            bytes,
+        })
+    }
+
     async fn send_async(self, to: &str, subject: &str, body: &str) -> Result<()> {
         use lettre::message::{Mailbox, header::ContentType};
         use lettre::transport::smtp::authentication::Credentials;
@@ -372,9 +476,21 @@ fn parse_message(
         .or(internal_date)
         .unwrap_or_default();
     let body_markdown = render_body(&parsed);
-    let attachments: Vec<String> = parsed
+    let attachments: Vec<MailAttachment> = parsed
         .attachments()
-        .filter_map(|part| part.attachment_name().map(str::to_owned))
+        .enumerate()
+        .filter_map(|(index, part)| {
+            let name = part.attachment_name()?.trim().to_owned();
+            if name.is_empty() {
+                return None;
+            }
+            Some(MailAttachment {
+                name,
+                mime: part_mime(&part),
+                size: u64::try_from(part.decoded_len()).unwrap_or(u64::MAX),
+                index,
+            })
+        })
         .collect();
     Some(MailMessage {
         id: format!("{folder}:{uid}"),
@@ -390,12 +506,21 @@ fn parse_message(
     })
 }
 
+/// 附件的 `type/subtype`（缺 subtype 时只给 type）。
+fn part_mime(part: &mail_parser::MessagePart<'_>) -> Option<String> {
+    part.content_type().map(|ctype| match ctype.subtype() {
+        Some(subtype) => format!("{}/{}", ctype.ctype(), subtype),
+        None => ctype.ctype().to_owned(),
+    })
+}
+
 /// 正文渲染：HTML 优先转 Markdown，没有 HTML 才用纯文本。
+/// 两条路径都去掉群发邮件尾部声明（含后面的落款部门清单）。
 fn render_body(message: &mail_parser::Message<'_>) -> String {
     if let Some(html) = message.body_html(0) {
         match html_to_markdown(html.as_ref()) {
             Ok(markdown) => {
-                let markdown = tidy_markdown(&markdown);
+                let markdown = strip_group_mail_footer(&tidy_markdown(&markdown));
                 if !markdown.is_empty() {
                     return markdown;
                 }
@@ -403,10 +528,50 @@ fn render_body(message: &mail_parser::Message<'_>) -> String {
             Err(error) => eprintln!("[mail] HTML 转 Markdown 失败，回落纯文本: {error}"),
         }
     }
-    message
+    let text = message
         .body_text(0)
-        .map(|text| text.trim().to_owned())
-        .unwrap_or_default()
+        .map(|text| tidy_markdown(text.as_ref()))
+        .unwrap_or_default();
+    strip_group_mail_footer(&text)
+}
+
+/// 去掉「该邮件为群发邮件，若有疑问请直接与落款部门联系：」及其后的
+/// 部门/邮箱清单——它们是群发模板的落款，不是正文内容。
+/// 只处理尾部声明：命中标记后整段截断，并把紧邻的分隔线一起丢掉。
+fn strip_group_mail_footer(body: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut found = false;
+    for line in body.lines() {
+        if found {
+            continue;
+        }
+        if line.contains(GROUP_MAIL_MARKER) {
+            found = true;
+            // 连同紧邻的空行/分隔线（HTML 的 <hr> → `* * *`）一起丢掉。
+            while kept
+                .last()
+                .is_some_and(|last| last.trim().is_empty() || is_separator_line(last))
+            {
+                kept.pop();
+            }
+            continue;
+        }
+        kept.push(line);
+    }
+    kept.join("\n").trim().to_owned()
+}
+
+/// `----` / `====` / `***` / `* * *`（Markdown 的 hr）这类纯分隔线。
+fn is_separator_line(line: &str) -> bool {
+    let compact: String = line
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    !compact.is_empty()
+        && compact
+            .chars()
+            .all(|ch| matches!(ch, '-' | '—' | '=' | '_' | '*' | '·'))
 }
 
 /// HTML → Markdown，跳过 `head`/`style`/`script`：营销邮件（Springer、HSBC）
@@ -526,9 +691,79 @@ mod tests {
         let message =
             parse_message(raw.as_bytes(), "INBOX", 9, false, Some(1_800_000_000)).unwrap();
         assert_eq!(message.body_markdown, "正文在这里");
-        assert_eq!(message.attachments, vec!["通知.pdf".to_owned()]);
+        assert_eq!(message.attachments.len(), 1);
+        assert_eq!(message.attachments[0].name, "通知.pdf");
+        assert_eq!(
+            message.attachments[0].mime.as_deref(),
+            Some("application/pdf")
+        );
+        assert_eq!(message.attachments[0].size, 5);
+        assert_eq!(message.attachments[0].index, 0);
         // Date 头优先于 INTERNALDATE。
         assert_eq!(message.timestamp, 1_798_506_000_000);
+    }
+
+    #[test]
+    fn group_mail_footer_is_stripped_from_plain_body() {
+        let raw = concat!(
+            "From: postmaster@mail.seig.edu.cn\r\n",
+            "To: b@gzus.edu.cn\r\n",
+            "Subject: 通知\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n",
+            "\r\n",
+            "请各班提交材料。\r\n",
+            "\r\n",
+            "----------------该邮件为群发邮件，若有疑问请直接与落款部门联系：\r\n",
+            "教务处：teach@mail.seig.edu.cn\r\n",
+            "财务处：finance@mail.seig.edu.cn\r\n",
+            "学生处：studentadmin@mail.seig.edu.cn\r\n"
+        );
+        let message = parse_message(raw.as_bytes(), "INBOX", 3, false, None).unwrap();
+        assert_eq!(message.body_markdown, "请各班提交材料。");
+        assert!(!message.body_markdown.contains("群发邮件"));
+        assert!(!message.body_markdown.contains("finance@mail.seig.edu.cn"));
+    }
+
+    #[test]
+    fn group_mail_footer_is_stripped_from_html_body() {
+        let html = r#"<html><body>
+            <p>请各班提交材料。</p>
+            <hr>
+            <p>该邮件为群发邮件，若有疑问请直接与落款部门联系：<br>
+            教务处：teach@mail.seig.edu.cn</p>
+        </body></html>"#;
+        let message = parse_message(&raw_html_mail(html), "INBOX", 4, false, None).unwrap();
+        assert_eq!(message.body_markdown, "请各班提交材料。");
+        assert!(!message.body_markdown.contains("落款部门"));
+    }
+
+    #[test]
+    fn body_without_group_declaration_is_unchanged() {
+        assert_eq!(
+            strip_group_mail_footer("第一行\n\n第二行\n"),
+            "第一行\n\n第二行"
+        );
+        assert_eq!(strip_group_mail_footer(""), "");
+    }
+
+    #[test]
+    fn attachment_media_url_roundtrips() {
+        let attachment = MailAttachment {
+            name: "图.png".to_owned(),
+            mime: Some("image/png".to_owned()),
+            size: 12,
+            index: 2,
+        };
+        let url = attachment.media_url("已发送", 417);
+        assert_eq!(url, "mail://已发送/417/2");
+        assert_eq!(parse_media_url(&url), Some(("已发送".to_owned(), 417, 2)));
+        // 文件夹名带斜杠也能反解（uid / index 固定在末尾）。
+        assert_eq!(
+            parse_media_url("mail://INBOX/Sub/9/0"),
+            Some(("INBOX/Sub".to_owned(), 9, 0))
+        );
+        assert_eq!(parse_media_url("https://x/a"), None);
+        assert_eq!(parse_media_url("mail://INBOX/abc/0"), None);
     }
 
     #[test]

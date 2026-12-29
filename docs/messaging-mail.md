@@ -40,8 +40,31 @@
 2. 没有 HTML 或转换失败 → 回落到 `text/plain`；
 3. 气泡正文格式：`**主题**` + 空行 + Markdown 正文 + `📎 附件：a.pdf、b.png`。
 
-附件目前只列名字，不提供 `media` token（下载附件是后续增量，接入点已在
-`MediaRegistry`，不需要改前端契约）。
+群发模板的尾部声明会剥掉：正文里一旦出现
+「该邮件为群发邮件，若有疑问请直接与落款部门联系：」，从这一行起到结尾
+（含教务/财务/学生处等落款部门与邮箱清单）都不进气泡，紧邻的分隔线也一并丢掉。
+
+## 发件人屏蔽
+
+以下邮件**整封不进消息接口**（不产生会话、不出现在历史/找人里，
+也不能作为发信对象）：
+
+- `mail-noreply@snail.gzus.edu.cn`（精确地址）；
+- 任何域里 **local part 为 `postmaster`** 的地址（如 `Postmaster@gzus.edu.cn`、
+  `postmaster@mail.seig.edu.cn`）。
+
+## 附件：真 media token + 按类型给 kind
+
+- 第一个附件按扩展名定 `kind`（png/jpg/gif… → `image`，mp4/mov… → `video`，
+  mp3/m4a… → `audio`，其余 → `file`）；
+- 同时登记到共享 `MediaRegistry`，历史里给 `media.id = m_<hash>`，
+  前端用 `GET /api/v1/messages/media/{id}` 取字节；
+- 下载走 IMAP：引用是内部的 `mail://{文件夹}/{uid}/{序号}`，前端看不到；
+  服务端选文件夹 → `UID FETCH` 整封 → 按序号取解码后的 MIME part；
+- 单文件上限 50MB（`MEDIA_MAX_BYTES`）；
+- 一封邮件有多个附件时，**只有第一个**能通过 `media` 下载，其余仍只在
+  `📎 附件：` 列表里列名字（统一消息 DTO 的 `media` 是单数）。
+
 
 ## 配置
 
@@ -83,6 +106,7 @@ RU41_MAIL_PASSWORD=...   # 网页设置里的「客户端独立密码」，不�
 ## 已知限制
 
 - **一封邮件只能有一个会话对象**：群发邮件只按第一个校内收件人归档；
+- **一封邮件只能下载一个附件**：只有第一个附件有 `media` token（见上）；
 - **主题即第一行**：发出去的邮件不维护 `In-Reply-To` 线程头，
   对方客户端里不会串成一条会话（收信侧仍按人聚合）；
 - **扫描窗口**：只扫每个文件夹最近 `scan_limit` 封，更早的邮件不会出现；
@@ -116,3 +140,5 @@ RU41_MAIL_USER='...' RU41_MAIL_PASSWORD='...' \
 2026-12-29 实测（`ccf2610@smail.gzus.edu.cn`）：收件箱+已发送 187 封，
 本校域会话 3 个（Postmaster / mail-noreply / chkcode），
 HTML 营销邮件转 Markdown 后不再带 CSS，外域（HSBC / Springer）不进消息接口。
+2026-12-30 起 Postmaster / mail-noreply 已被整封屏蔽（会话只剩 chkcode 这类真实对象），
+群发邮件尾部声明被剥掉，附件开始给 media token（首附件）。
