@@ -17,10 +17,12 @@ pub mod embedding;
 #[cfg(feature = "mail")]
 pub mod mail;
 pub mod notes;
+pub mod qr;
 pub mod sources;
 /// Vault 适配器：ports::Vault 的 git 工作副本实现。
 pub mod vault;
 pub mod vault_gix;
 /// 智慧树（polymas）群聊只读适配器。
 pub mod zhihuishu;
+pub mod zhihuishu_login;
 pub mod zhihuishu_tim;

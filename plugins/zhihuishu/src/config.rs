@@ -45,6 +45,10 @@ pub struct ZhihuishuSection {
     /// 是否由 Ru41 负责登录态续期（纯 HTTP SSO，写回 sidecar 的 cookies.json）；默认 true。
     /// 关掉之后 cookies.json 只能手工维护。
     pub sso: Option<bool>,
+    /// 登录方式：sso（默认）/ password（TODO）/ qrcode。
+    pub login_method: Option<String>,
+    /// 扫码确认后回跳的智慧树 service；默认 onlineservice-api 的 gologin。
+    pub qr_service: Option<String>,
     /// CAS 基址；默认学校联奕 lyuapServer（与 jwxt 同一台）。
     pub cas_base: Option<String>,
     /// CAS 前端 RSA modulus（hex）；校方换密钥时才需要覆盖。

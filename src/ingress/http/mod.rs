@@ -14,6 +14,7 @@ mod messages;
 mod openapi;
 mod timetable;
 mod todos;
+mod zhihuishu_login;
 use crate::{
     app::calendar_cloud::CalendarCloudService,
     app::chaoxing_group::ChaoxingGroupService,
@@ -201,6 +202,19 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/v1/tasks/{id}/retry", post(retry_task))
         .route("/api/v1/tasks/{id}/stream", get(stream::stream))
         .route("/api/v1/status", get(status))
+        .route(
+            "/api/v1/zhihuishu/login/status",
+            get(zhihuishu_login::status),
+        )
+        .route("/api/v1/zhihuishu/login/qr", post(zhihuishu_login::start))
+        .route(
+            "/api/v1/zhihuishu/login/qr/{session_id}",
+            get(zhihuishu_login::poll),
+        )
+        .route(
+            "/api/v1/zhihuishu/login/qr/{session_id}/cancel",
+            post(zhihuishu_login::cancel),
+        )
         .route("/api/v1/backends", get(backends))
         .route("/api/v1/runs", get(runs))
         .route("/api/v1/interactions", get(interactions))
@@ -519,8 +533,26 @@ async fn create_task(
         .get(&backend)
         .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "unknown_backend"))?
         .descriptor();
+    // 旧前端在 pi 时代保存过 standard / Codex 的三种模式；Goose 现在是原生
+    // Auto/Approve/SmartApprove，做一次兼容映射，避免老客户端被 400 拦住。
+    let mut access_mode = input.access_mode.clone();
+    if backend == "goose"
+        && let Some(mode) = access_mode.as_deref()
+    {
+        let mapped = match mode {
+            "standard" => Some("auto"),
+            "read_only" | "workspace_write" => Some("smart_approve"),
+            "full_access" => Some("auto"),
+            _ => None,
+        };
+        if let Some(mapped) = mapped {
+            eprintln!("[api] legacy access_mode {mode} -> {mapped}（Goose）");
+            access_mode = Some(mapped.to_owned());
+        }
+    }
     if !legacy_pi_fallback
-        && let Some(mode) = &input.access_mode
+        && !descriptor.access_modes.is_empty()
+        && let Some(mode) = &access_mode
         && !descriptor
             .access_modes
             .iter()
@@ -530,6 +562,9 @@ async fn create_task(
             StatusCode::BAD_REQUEST,
             "unsupported_access_mode",
         ));
+    }
+    if access_mode.is_some() && descriptor.access_modes.is_empty() {
+        eprintln!("[api] access_mode 已忽略：后端 {} 未声明权限模式", backend);
     }
     // 旧 pi 客户端还会带 pi 的模型 id（如 polymas/xxx）；goose 只有固定模型，
     // 回落时忽略这个选择，不把「过期的模型选择」变成新的失败点。
@@ -547,10 +582,10 @@ async fn create_task(
         input.model.clone()
     };
     let store = s.store.clone();
-    let mode = if legacy_pi_fallback {
+    let mode = if legacy_pi_fallback || descriptor.access_modes.is_empty() {
         None
     } else {
-        input.access_mode.clone()
+        access_mode.clone()
     };
     let direct_chat = s.direct_chat.clone();
     let (key, prompt) = (input.key, input.prompt);

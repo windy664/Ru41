@@ -12,8 +12,12 @@
 //! - 工具请求 → `item.completed` / `function_call`
 //! - 用量 → `usage`
 
+use crate::domain::records::Interaction;
 use crate::domain::{AgentResult, RunContract, TokenUsage};
-use crate::ports::agent::{AgentBackend, AgentOutput, AgentRequest, BackendDescriptor};
+use crate::ports::agent::{
+    AccessModeOption, AgentBackend, AgentOutput, AgentRequest, BackendDescriptor,
+};
+use crate::ports::interaction::InteractionHandler;
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use oi_kit_agent::{
@@ -22,12 +26,13 @@ use oi_kit_agent::{
     machine::{EffectHandler, MachineSession, SessionLoader, StateMachine, Step},
     operation::{Emitter, MachineEffect, Operation},
     tool::{ToolOperation, ToolProvider},
+    tool_approval::{ApprovalDecision, ToolApproval, ToolApprovalOperation},
 };
 use oi_kit_provider_types::{
     base::Provider,
     conversation::{
         Conversation,
-        message::{Message, MessageContent},
+        message::{Message, MessageContent, ToolRequest},
         token_usage::ProviderUsage,
     },
     model::ModelConfig,
@@ -40,6 +45,7 @@ use oi_kit_providers::{
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock, ErrorData, Role, Tool};
 use serde_json::json;
 use std::{
+    collections::BTreeMap,
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
@@ -53,6 +59,80 @@ use tokio_util::sync::CancellationToken;
 const SYSTEM_PROMPT: &str =
     "你是 Ru41 的助手。直接完成用户请求；最后一条助手消息就是交付给用户的完整答案。";
 
+/// Goose 原生的三档模式（不是 OS 沙箱，是工具审批策略）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GooseAccessMode {
+    Auto,
+    Approve,
+    SmartApprove,
+}
+
+impl GooseAccessMode {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "auto" => Some(Self::Auto),
+            "approve" => Some(Self::Approve),
+            "smart_approve" | "smartapprove" => Some(Self::SmartApprove),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Approve => "approve",
+            Self::SmartApprove => "smart_approve",
+        }
+    }
+
+    pub fn options() -> Vec<AccessModeOption> {
+        vec![
+            AccessModeOption {
+                id: "auto".into(),
+                label: "自动".into(),
+                native: "GooseMode::Auto".into(),
+            },
+            AccessModeOption {
+                id: "approve".into(),
+                label: "全部审批".into(),
+                native: "GooseMode::Approve".into(),
+            },
+            AccessModeOption {
+                id: "smart_approve".into(),
+                label: "修改审批".into(),
+                native: "GooseMode::SmartApprove".into(),
+            },
+        ]
+    }
+
+    fn needs_approval(self, tool: &str) -> bool {
+        match self {
+            Self::Auto => false,
+            Self::Approve => true,
+            // SmartApprove：读/网络自动，写入类操作审批（与 Goose 原生语义一致）。
+            Self::SmartApprove => matches!(tool, "write" | "edit" | "bash"),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ApprovalContext {
+    interactions: Arc<dyn InteractionHandler>,
+    run_id: String,
+    task_id: Option<i64>,
+    notify: Option<crate::domain::NotifyRoute>,
+    mode: GooseAccessMode,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GooseProviderOptions {
+    pub api: Option<String>,
+    pub base_url: Option<String>,
+    pub api_key_env: Option<String>,
+    /// 网关鉴权关闭时的占位 key；有环境变量时优先环境变量。
+    pub api_key_value: Option<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct GooseOptions {
     /// 供应方 id（pi 的 provider 名），用于剥掉模型 id 的供应方前缀。
@@ -65,6 +145,10 @@ pub struct GooseOptions {
     pub base_url: Option<String>,
     /// 密钥所在环境变量名；值只在运行时读取。
     pub api_key_env: Option<String>,
+    /// 额外供应方（如内嵌 polymas 网关）；模型 id 前缀决定使用哪一个。
+    pub providers: BTreeMap<String, GooseProviderOptions>,
+    /// 可选模型标签（`供应方/模型`）；空表示只能用默认模型。
+    pub models: Vec<String>,
     /// 会话目录（沿用 [agent.pi] 的 session_dir）；None 表示不持久化。
     pub session_dir: Option<PathBuf>,
     /// 单次输出上限（沿用 [agent.pi] max_tokens）。
@@ -89,6 +173,8 @@ impl GooseAgent {
                 api: pi.api.clone(),
                 base_url: pi.base_url.clone(),
                 api_key_env: pi.api_key_env.clone(),
+                providers: BTreeMap::new(),
+                models: Vec::new(),
                 session_dir: if pi.session.unwrap_or(false) {
                     pi.session_dir.clone()
                 } else {
@@ -99,6 +185,49 @@ impl GooseAgent {
             provider: None,
             tools: None,
         }
+    }
+
+    /// 挂一个额外供应方（内嵌 gemini/polymas 网关）并暴露其模型清单。
+    ///
+    /// 不覆盖显式主模型：`[agent.pi]` 有 model 时继续直连；网关模型只出现在
+    /// `/backends[].models` 里，任务可用 `model` 覆盖选择。
+    pub fn with_gateway(
+        mut self,
+        provider_id: &str,
+        provider: GooseProviderOptions,
+        models: &[String],
+        default_model: &str,
+    ) -> Self {
+        self.options
+            .providers
+            .insert(provider_id.to_owned(), provider);
+        if let Some(primary) = self.options.model.clone()
+            && !primary.is_empty()
+            && !self.options.models.contains(&primary)
+        {
+            self.options.models.push(primary);
+        }
+        for id in models {
+            let label = format!("{provider_id}/{id}");
+            if !self.options.models.contains(&label) {
+                self.options.models.push(label);
+            }
+        }
+        if models.is_empty() {
+            let label = format!("{provider_id}/{default_model}");
+            if !self.options.models.contains(&label) {
+                self.options.models.push(label);
+            }
+        }
+        if self
+            .options
+            .model
+            .as_deref()
+            .is_none_or(|m| m.trim().is_empty())
+        {
+            self.options.model = Some(format!("{provider_id}/{default_model}"));
+        }
+        self
     }
 
     /// 测试/嵌入：直接注入 provider。
@@ -115,24 +244,28 @@ impl GooseAgent {
         self
     }
 
-    fn build_provider(&self) -> Result<Arc<dyn Provider>> {
+    fn build_provider_for(&self, provider_id: Option<&str>) -> Result<Arc<dyn Provider>> {
         if let Some(provider) = &self.provider {
             return Ok(provider.clone());
         }
-        let key_env = self
-            .options
-            .api_key_env
-            .as_deref()
+        let extra = provider_id.and_then(|id| self.options.providers.get(id));
+        let key_env = extra
+            .and_then(|p| p.api_key_env.as_deref())
+            .or(self.options.api_key_env.as_deref())
             .context("goose 需要 api_key_env（沿用 [agent.pi] 的配置）")?;
-        let key = std::env::var(key_env)
+        let key = extra
+            .and_then(|p| p.api_key_value.clone())
+            .or_else(|| std::env::var(key_env).ok())
             .with_context(|| format!("goose 需要环境变量 {key_env}（沿用 [agent.pi] 的密钥）"))?;
-        let api = self.options.api.as_deref().unwrap_or("anthropic-messages");
+        let api = extra
+            .and_then(|p| p.api.as_deref())
+            .or(self.options.api.as_deref())
+            .unwrap_or("anthropic-messages");
         match api {
             "openai-completions" | "openai-responses" => {
-                let base = self
-                    .options
-                    .base_url
-                    .clone()
+                let base = extra
+                    .and_then(|p| p.base_url.clone())
+                    .or_else(|| self.options.base_url.clone())
                     .unwrap_or_else(|| "https://api.openai.com/v1".into());
                 let client = ApiClient::new_with_tls(base, AuthMethod::BearerToken(key), None)?;
                 Ok(Arc::new(OpenAiCompatibleProvider::new(
@@ -142,10 +275,9 @@ impl GooseAgent {
                 )))
             }
             _ => {
-                let host = self
-                    .options
-                    .base_url
-                    .clone()
+                let host = extra
+                    .and_then(|p| p.base_url.clone())
+                    .or_else(|| self.options.base_url.clone())
                     .unwrap_or_else(|| "https://api.anthropic.com".into());
                 let client = ApiClient::with_timeout_and_tls(
                     host,
@@ -170,10 +302,10 @@ impl AgentBackend for GooseAgent {
             model: self.options.model.clone(),
             contracts: vec![RunContract::AnalysisV1],
             supports_resume: self.options.session_dir.is_some(),
-            supports_access_modes: false,
-            access_modes: Vec::new(),
+            supports_access_modes: true,
+            access_modes: GooseAccessMode::options(),
             plan_is_sandboxed: false,
-            models: Vec::new(),
+            models: self.options.models.clone(),
         }
     }
 
@@ -191,12 +323,34 @@ impl GooseAgent {
             request.contract == RunContract::AnalysisV1,
             "goose 只支持 analysis_v1"
         );
-        let model = self
-            .options
+        let requested_model = request
             .model
             .clone()
+            .filter(|model| model.trim().is_empty() == false)
+            .filter(|model| {
+                self.options.models.is_empty() || self.options.models.iter().any(|m| m == model)
+            });
+        let model = requested_model
+            .or_else(|| self.options.model.clone())
             .context("goose 未配置模型（[agent.pi] model）")?;
-        let provider = self.build_provider()?;
+        let access_mode = match request.access_mode.as_deref() {
+            Some(mode) => GooseAccessMode::parse(mode)
+                .with_context(|| format!("goose 不认识的访问模式: {mode}"))?,
+            None => GooseAccessMode::Auto,
+        };
+        let approval = request.context.as_ref().map(|context| ApprovalContext {
+            interactions: context.interactions.clone(),
+            run_id: context.run_id.clone(),
+            task_id: context.task_id,
+            notify: context.notify.clone(),
+            mode: access_mode,
+        });
+        let provider_id = model
+            .split_once('/')
+            .map(|(provider, _)| provider)
+            .map(str::to_owned)
+            .or_else(|| self.options.provider.clone());
+        let provider = self.build_provider_for(provider_id.as_deref())?;
         let skills = request
             .context
             .as_ref()
@@ -207,7 +361,7 @@ impl GooseAgent {
             "{SYSTEM_PROMPT}\n\n{}",
             compact_skills_index(&skills, &request.prompt)
         );
-        let wire_model = wire_model(&model, self.options.provider.as_deref()).to_string();
+        let wire_model = wire_model(&model, provider_id.as_deref()).to_string();
         let session_id = session_id_for(
             &self.options,
             request
@@ -247,10 +401,16 @@ impl GooseAgent {
             conversation: Mutex::new(conversation),
             usage: Mutex::new(None),
             run_dir: request.run_dir.clone(),
+            approval: approval.clone(),
         };
 
         let mut steps: Vec<Step<GooseSession, GooseEffect>> =
             vec![Step::Operation(Arc::new(SystemPrompt(system_prompt)))];
+        if access_mode != GooseAccessMode::Auto {
+            steps.push(Step::Operation(Arc::new(ToolApprovalOperation::new(
+                Arc::new(NativeApproval) as Arc<dyn ToolApproval<GooseSession>>,
+            ))));
+        }
         let tools: Arc<dyn Operation<GooseSession, GooseEffect>> = match &self.tools {
             Some(tools) => tools.clone(),
             None => Arc::new(ToolOperation::new().with_provider(Arc::new(HostTools))),
@@ -308,6 +468,7 @@ impl GooseAgent {
 pub struct GooseSession {
     conversation: Conversation,
     run_dir: PathBuf,
+    approval: Option<ApprovalContext>,
 }
 
 impl MachineSession for GooseSession {
@@ -345,6 +506,80 @@ struct GooseRuntime {
     conversation: Mutex<Conversation>,
     usage: Mutex<Option<ProviderUsage>>,
     run_dir: PathBuf,
+    approval: Option<ApprovalContext>,
+}
+
+/// Goose 原生 `ToolApprovalOperation` 的策略实现：Auto 不启用该 operation，
+/// Approve 全部工具审批，SmartApprove 只审批写/改/执行类工具。
+struct NativeApproval;
+
+#[async_trait]
+impl ToolApproval<GooseSession> for NativeApproval {
+    async fn check(
+        &self,
+        session: &GooseSession,
+        _conversation: &Conversation,
+        requests: &[&ToolRequest],
+    ) -> Result<Vec<ApprovalDecision>> {
+        let Some(context) = session.approval.as_ref() else {
+            return Ok(requests
+                .iter()
+                .map(|_| ApprovalDecision::Deny {
+                    reason: "没有可用的审批通道，已拒绝工具调用".into(),
+                })
+                .collect());
+        };
+        let mut decisions = Vec::with_capacity(requests.len());
+        for request in requests {
+            let (tool, arguments): (String, serde_json::Map<String, serde_json::Value>) =
+                match request.tool_call.as_ref() {
+                    Ok(call) => (
+                        call.name.to_string(),
+                        call.arguments.clone().unwrap_or_default(),
+                    ),
+                    Err(_) => ("unknown".to_owned(), serde_json::Map::new()),
+                };
+            if !context.mode.needs_approval(&tool) {
+                decisions.push(ApprovalDecision::Allow);
+                continue;
+            }
+            let interaction = Interaction {
+                id: format!("{}-{}", context.run_id, rand::random::<u64>()),
+                run_id: context.run_id.clone(),
+                task_id: context.task_id,
+                request_id: json!(request.id),
+                method: "goose/approval".into(),
+                detail: json!({
+                    "mode": context.mode.as_str(),
+                    "tool": tool,
+                    "arguments": arguments,
+                }),
+                summary: Some(format!("Goose 请求执行工具 `{tool}`")),
+                options: vec![
+                    json!({"label": "本次允许", "decision": "allow"}),
+                    json!({"label": "拒绝", "decision": "deny"}),
+                ],
+                expires_at: crate::runtime::worker::now() + 300,
+                status: "pending".into(),
+                response: None,
+                notify: context.notify.clone(),
+                dismiss_response: Some(json!({"decision": "deny"})),
+                notified: false,
+            };
+            match context.interactions.request(interaction).await {
+                Ok(answer) if answer.get("decision").and_then(|v| v.as_str()) == Some("allow") => {
+                    decisions.push(ApprovalDecision::Allow);
+                }
+                Ok(_) => decisions.push(ApprovalDecision::Deny {
+                    reason: "用户拒绝了这次工具调用或审批超时".into(),
+                }),
+                Err(error) => decisions.push(ApprovalDecision::Deny {
+                    reason: format!("审批通道失败：{error:#}"),
+                }),
+            }
+        }
+        Ok(decisions)
+    }
 }
 
 #[async_trait]
@@ -353,6 +588,7 @@ impl SessionLoader<GooseSession> for GooseRuntime {
         Ok(GooseSession {
             conversation: self.conversation.lock().unwrap().clone(),
             run_dir: self.run_dir.clone(),
+            approval: self.approval.clone(),
         })
     }
 }
@@ -844,6 +1080,19 @@ async fn write_events(mut rx: mpsc::UnboundedReceiver<AgentEvent>, mut file: tok
                                 "item": {"type": "agent_message", "text": text.text}
                             }));
                         }
+                        MessageContent::Thinking(thinking)
+                            if !thinking.thinking.trim().is_empty() =>
+                        {
+                            // 与 Codex 的 reasoning item 同构，ActivityStreamer 会把它
+                            // 映射成 run.thinking（RU41_STREAM_THINKING=1 时下发）。
+                            lines.push(json!({
+                                "type": "item.completed",
+                                "item": {
+                                    "type": "reasoning",
+                                    "summary": thinking.thinking
+                                }
+                            }));
+                        }
                         MessageContent::Error(error) => lines.push(json!({
                             "type": "error",
                             "message": error.message
@@ -1030,6 +1279,7 @@ pub mod tests {
         let session = GooseSession {
             conversation: Conversation::new_unvalidated([Message::user().with_text("x")]),
             run_dir: dir.path().to_path_buf(),
+            approval: None,
         };
         let (tx, _rx) = mpsc::unbounded_channel();
         let emit = Emitter::new(tx, CancellationToken::new());

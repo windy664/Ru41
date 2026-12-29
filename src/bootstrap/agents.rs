@@ -257,9 +257,45 @@ pub fn registry_with_gateway(
         }
     }
     // goose 为默认底座：供应方沿用 [agent.pi] 的端点配置。
-    // 未配置模型时 run() 会明确报错，不会静默产出假结果。
+    // 网关启用时把 `/v1/models` 也挂到 goose（供应方 + 可选模型清单）；
+    // 显式 `[agent.pi]` 主模型不覆盖，网关模型通过任务 `model` 选择。
     #[cfg(feature = "goose")]
-    backends.register(crate::adapters::agent::goose::GooseAgent::from_pi(pi))?;
+    {
+        let mut goose = crate::adapters::agent::goose::GooseAgent::from_pi(pi);
+        if let Some(gateway) = gateway.filter(|gateway| gateway.pi_enabled()) {
+            let provider_id = gateway.pi_provider_or_default();
+            let default_model = gateway
+                .pi_model
+                .clone()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| polymas::openai::DEFAULT_MODEL_ID.to_owned());
+            let (api_key_env, api_key_value) = {
+                let name = gateway.api_key_env_or_default();
+                let has_key = std::env::var(&name)
+                    .ok()
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty())
+                    .is_some();
+                if has_key {
+                    (Some(name), None)
+                } else {
+                    (None, Some("ru41-local-gateway".to_owned()))
+                }
+            };
+            goose = goose.with_gateway(
+                &provider_id,
+                crate::adapters::agent::goose::GooseProviderOptions {
+                    api: Some("openai-completions".to_owned()),
+                    base_url: Some(gateway.pi_base_url_or_default()),
+                    api_key_env,
+                    api_key_value,
+                },
+                gateway_models,
+                &default_model,
+            );
+        }
+        backends.register(goose)?;
+    }
     Ok(backends)
 }
 

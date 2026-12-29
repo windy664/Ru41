@@ -109,7 +109,7 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    fn new(status: &'static str) -> Self {
+    pub fn new(status: &'static str) -> Self {
         Self {
             status,
             code: None,
@@ -122,7 +122,7 @@ impl Outcome {
         matches!(self.status, "valid" | "refreshed")
     }
 
-    fn failed(detail: String) -> Self {
+    pub fn failed(detail: String) -> Self {
         let mut outcome = Self::new("failed");
         outcome.detail = detail;
         outcome
