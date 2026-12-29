@@ -326,7 +326,7 @@ impl GooseAgent {
         let requested_model = request
             .model
             .clone()
-            .filter(|model| model.trim().is_empty() == false)
+            .filter(|model| !model.trim().is_empty())
             .filter(|model| {
                 self.options.models.is_empty() || self.options.models.iter().any(|m| m == model)
             });
