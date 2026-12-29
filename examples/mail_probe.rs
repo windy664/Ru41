@@ -34,7 +34,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let mut latest = messages;
-    latest.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+    latest.sort_by_key(|message| std::cmp::Reverse(message.timestamp));
     for message in latest.iter().take(10) {
         println!("\n---");
         println!(

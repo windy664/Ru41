@@ -190,6 +190,7 @@ jobs:
           ar="$(find "$ndk_bin" -maxdepth 1 -name 'llvm-ar' -type f | head -1)"
           [ -n "$cc" ] || { echo "找不到 ${triple} clang"; ls "$ndk_bin" | head -20; exit 1; }
           [ -n "$ar" ] || { echo "找不到 llvm-ar"; ls "$ndk_bin" | head -20; exit 1; }
+          rustup target add --toolchain "$RUST_VERSION" "$triple"
           export "CC_${upper}=$cc" "AR_${upper}=$ar"
           export "CARGO_TARGET_${upper}_LINKER=$cc"
           # 16KB page：Android 15+ 部分设备按 16KB 页映射，4KB 对齐的 .so 加载失败。
