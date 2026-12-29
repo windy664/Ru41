@@ -1,4 +1,9 @@
-# Ru41 默认部署（docker compose）
+# Ru41 默认部署（docker compose，历史参考）
+
+> **2026-12-29：生产已去容器化。** 223 上 0 个 ru41 容器，全部由 systemd user
+> unit 监管；宿主与插件都取 CI artifact（`cli / linux-x86_64` 与
+> `plugins / linux-x86_64`），安装步骤见 `deploy/units/README.md`。
+> 本文件只用于回滚到容器形态或历史对照。
 #
 # 自 2026-12-28 起，纯 HTTP 的 rss / papers / jobs / events 不再「一 job 一容器」，
 # 而是由 1 个 `engine` 服务在**同一个进程**里按调度执行（各 job 的账本在

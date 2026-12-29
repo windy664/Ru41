@@ -1,4 +1,12 @@
-# Docker 部署
+# Docker 部署（历史参考）
+
+> **2026-12-29 起生产已去容器化**：223 上全部进程由 systemd user unit 监管，
+> 0 个 ru41 容器。日常部署改用
+> - 宿主：CI artifact `ru41-<sha>-linux-x86_64.tar.gz`
+> - 插件：CI artifact `ru41-plugins-<sha>-linux-x86_64.tar.gz`
+> - 单元与安装步骤：`deploy/units/README.md`
+>
+> 本文件与 `compose.yaml` / `roll.sh` 保留用于回滚和历史对照，不再是默认路径。
 
 Ru41 使用一个镜像运行多个进程。镜像包含 Ru41、Codex CLI、Pi、全部插件、技能包和 sqlite3/git/ffmpeg 等基础工具；**不包含你的配置、密钥、业务数据、vault、博客仓库或 ASR 模型**。这些重依赖按独立边车或专用镜像增加，不影响主镜像。
 

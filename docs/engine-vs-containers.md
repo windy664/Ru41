@@ -7,6 +7,10 @@ tags: [Ru41, docker, engine, scheduling, migration]
 
 # 对照实验：一 job 一容器 vs 一个进程跑多 job
 
+> **结论（2026-12-29）**：生产已按这个方向完成去容器化——223 上 0 个 ru41 容器，
+> 单引擎进程 + systemd user unit；宿主与插件都来自 CI artifact。本文保留实验数据，
+> 部署步骤见 `deploy/units/README.md`，`deploy/compose.yaml` 仅作回滚参考。
+
 > 目的：给「生产灰度替换」一条**可复现的等价路径**——先把 compose 里纯 HTTP 的
 > 一批 job 合并成一个进程，量清楚进程数 / 内存 / 耗时，再决定替换。
 >

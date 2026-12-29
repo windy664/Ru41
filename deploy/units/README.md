@@ -1,5 +1,49 @@
 # 平台监督层（示例；正式用法是 `ru41 service install`）
 
+> **生产已去容器化（2026-12-29）**：223 上 **0 个 Docker 容器**，全部进程由
+> systemd user unit 监管（12 个，见下）。`deploy/compose.yaml` / `roll.sh` 仅作
+> 历史参考与回滚，不再用于日常部署。
+>
+> 部署产物只用 CI 的 Actions artifact，不本地编宿主：
+>
+> - 宿主：`ru41-<sha>-linux-x86_64.tar.gz`（CI 的 `cli / linux-x86_64`）
+> - 插件：`ru41-plugins-<sha>-linux-x86_64.tar.gz`（CI 的 `plugins / linux-x86_64`）
+>
+> ⚠️ **宿主与插件必须来自同一次 CI**：`ru41-plugin-api` 的边界布局戳变了，
+> 旧 `.so` 会被宿主全部拒绝（日志「边界布局不匹配」）。插件包解压出的
+> `plugins/*.so` 放 `/etc/ru41/plugins/`，`plugins/<名>/skills/` 同步到技能根。
+
+## 生产实际单元（`systemctl --user list-units 'ru41*'`）
+
+| unit | 命令 | 环境文件 |
+|---|---|---|
+| `ru41-serve` | `ru41 --config /etc/ru41/ru41.toml --db /data/state.db serve --listen 0.0.0.0:4141 --qq` | `~/.config/ru41/serve.env` |
+| `ru41-engine` | `ru41 ... engine run --jobs jobs,papers,events,rss,ecard,compshare,jwxt,jwxt-courses,chaoxing-work,chaoxing-schedule,class-remind,todo-remind,programs,research,competitions,projects,pagewatch,youtube,youtube-review,lecture,obsidian,blog,chaoxing,zhihuishu` | `engine.env` |
+| `ru41-telegram` | `ru41 ... telegram run` | `telegram.env` |
+| `ru41-chaoxing-notes` | `ru41 ... schedule run notes` | `chaoxing-notes.env` |
+| `ru41-course-brush` | `ru41 ... schedule run course-brush` | `course-brush.env` |
+| `ru41-library` | `ru41 ... library run` | `library.env` |
+| `ru41-zhihuishu-login` | `ru41 ... schedule run zhihuishu-login` | `zhihuishu-login.env` |
+| `ru41-browser` | `~/ru41-mimo-smoke/browserd/ru41-browserd` | `browser.env` |
+| `ru41-sidecar` | `~/Projects/zhihuishu-sidecar/scripts/zhihuishu-sidecar` | — |
+| `ru41-power-sample` / `-mark` / `-bootcheck` | `~/bin/ru41-power-watch.sh …` | — |
+
+密钥只放各自的 `EnvironmentFile`（`%h/.config/ru41/<unit>.env`，0600），
+配置里只写变量名。unit 本身可幂等重建：
+
+```bash
+ru41 service install --name ru41-serve \
+  --args "serve --listen 0.0.0.0:4141 --qq" \
+  --config /etc/ru41/ru41.toml --db /data/state.db
+# 再补一个 drop-in 指向 EnvironmentFile：
+#   ~/.config/systemd/user/ru41-serve.service.d/env.conf
+#   [Service]
+#   EnvironmentFile=%h/.config/ru41/serve.env
+systemctl --user daemon-reload && systemctl --user enable --now ru41-serve.service
+```
+
+`ru41 service install` 是通用入口，示例见文末。
+
 > 2026-12-28 起仓库自带安装命令：
 > ```bash
 > ru41 service install --config … --db …
