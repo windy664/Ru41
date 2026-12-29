@@ -683,11 +683,12 @@ pub fn organize_prompt(
     files: &[(String, Option<String>)],
     travel_digest: Option<&str>,
 ) -> String {
-    let mut out = format!(
+    let header = format!(
         "整理 Obsidian Vault 收件箱：以下 {} 个 `{inbox_dir}/` 变更文件已由程序读取正文快照\n\
          （敏感信息已替换为 <规则名> 占位符，超长已截断）。你无需也无法访问文件系统。\n\n",
         files.len()
     );
+    let mut snap = String::new();
     let mut used = 0usize;
     for (path, content) in files {
         let body = match content {
@@ -706,10 +707,11 @@ pub fn organize_prompt(
                 text
             }
         };
-        out.push_str(&format!("### `{path}`\n\n```markdown\n{body}\n```\n\n"));
+        snap.push_str(&format!("### `{path}`\n\n```markdown\n{body}\n```\n\n"));
     }
+    let mut fixed = String::new();
     if let Some(digest) = travel_digest {
-        out.push_str(&format!(
+        fixed.push_str(&format!(
             "## 现有出行行程（`{TRAVEL_DIR}/`，模糊匹配依据）\n\n{digest}\n\n"
         ));
     }
@@ -734,7 +736,7 @@ pub fn organize_prompt(
          （类别如 车票/地图/店铺/位置/订单/证件）。\n\
          - 判断不出目的地或出行日期：列入 `skipped`。\n"
     );
-    out.push_str(&format!(
+    fixed.push_str(&format!(
         "## 任务\n\
          为每个文件选择 Vault 内合适的归档路径（课程笔记进 01-Courses-课程/，知识笔记进 \
          03-Knowledge-知识/ 等），给出移动指令；可规范化目标文件名。\n\n\
@@ -762,7 +764,35 @@ pub fn organize_prompt(
          \"location\":\"西九龙站\"}}],\"skipped\":[\"Inbox/img.png\"]}}\n\
          ```"
     ));
+    // 任务契约是 **字节** 上限（`TaskService` 校验 prompt.len() <= 65536），
+    // 而快照预算按字符算：中文一个字 3 字节，60k 字符能到 180KB，直接把整理
+    // 任务卡死在入队（2026-12-29 生产每轮 `prompt must contain 1..65536 bytes`）。
+    // 这里对**快照段**做字节预算，尾部任务说明与输出格式必须完整保留。
+    const PROMPT_MAX_BYTES: usize = 65_536;
+    let reserve = header.len() + fixed.len() + 64;
+    let budget = PROMPT_MAX_BYTES.saturating_sub(reserve);
+    if snap.len() > budget {
+        snap = format!(
+            "{}\n…[快照已截断：收件箱内容超过 {} 字节预算，剩余文件未纳入本轮]\n\n",
+            truncate_utf8_bytes(&snap, budget.saturating_sub(160)),
+            PROMPT_MAX_BYTES
+        );
+    }
+    let out = format!("{header}{snap}{fixed}");
+    debug_assert!(out.len() <= PROMPT_MAX_BYTES);
     out
+}
+
+/// 按 UTF-8 字符边界截断到不超过 `max` 字节。
+fn truncate_utf8_bytes(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 /// 从整理指令落盘（读-写-删经 Vault，文本与二进制均可搬）。已搬过/已删的源
@@ -1024,6 +1054,25 @@ mod tests {
         assert!(ensure_vault_relative("/etc/passwd").is_err());
         assert!(ensure_vault_relative("  ").is_err());
         assert!(ensure_vault_relative("a/../../b.md").is_err());
+    }
+
+    #[test]
+    fn prompt_stays_within_task_byte_limit() {
+        // 中文 3 字节/字：200 个文件 × 400 字 ≈ 240KB，旧实现会超过
+        // TaskService 的 65536 字节上限，整理任务永远入不了队。
+        let body = "课程笔记正文".repeat(80);
+        let files: Vec<(String, Option<String>)> = (0..200)
+            .map(|i| (format!("Inbox/笔记-{i}.md"), Some(body.clone())))
+            .collect();
+        let prompt = organize_prompt("00-Inbox-收件箱", &files, None);
+        assert!(
+            prompt.len() <= 65_536,
+            "prompt 字节数 {} 超过任务上限",
+            prompt.len()
+        );
+        assert!(prompt.contains("快照已截断"));
+        assert!(prompt.contains("## 输出格式（严格遵守）"));
+        assert!(prompt.contains("```ru41-organize"));
     }
 
     #[test]

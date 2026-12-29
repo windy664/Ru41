@@ -120,7 +120,7 @@ impl CompshareClient {
             .with_context(|| format!("compshare capacity invalid json: {}", truncate(&text)))?;
         if parsed.ret_code != 0 {
             let message = parsed.message.unwrap_or_else(|| "unknown".into());
-            if is_expired_message(&message) {
+            if is_expired_message(&message) || parsed.ret_code == 174 {
                 return Ok(StockSnapshot {
                     state: StockState::AuthExpired,
                     specs: Vec::new(),
@@ -166,6 +166,15 @@ fn is_expired_message(text: &str) -> bool {
         "未登录",
         "登录",
         "失效",
+        // 恒源云实际返回：`{"RetCode":174,"Message":"Token Not Exists"}`。
+        // 之前只认中文登录失效，174 被当普通错误每 60 秒报一次，用户收不到
+        // 「重新登录」的提醒也停不下来（2026-12-29 生产实测）。
+        "Token Not Exists",
+        "Token not exists",
+        "token not exists",
+        "Token 不存在",
+        "Token 过期",
+        "token 过期",
     ]
     .iter()
     .any(|marker| text.contains(marker))
@@ -178,6 +187,13 @@ fn truncate(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_not_exists_is_treated_as_expired_login() {
+        assert!(is_expired_message("Token Not Exists"));
+        assert!(is_expired_message("token not exists"));
+        assert!(!is_expired_message("capacity is full"));
+    }
 
     #[test]
     fn cookie_and_form_decoding() {
