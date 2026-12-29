@@ -66,6 +66,30 @@ thiserror = "2"
 toml = "0.9"
 futures-util = "0.3"
 
+# 邮件收发（feature `mail`，默认不编译）：lettre 发信、async-imap 收信、
+# mail-parser 解析 MIME/.eml。学校邮箱是亿邮（eyouws），收信走 993 隐式 TLS，
+# 发信走 465 SMTPS（587 关闭）。
+# async-imap 只做协议、不带 TLS，传输层用 tokio-rustls + webpki-roots 自己包一层；
+# 这两个依赖 reqwest 已经拉进 lock，加它们不增加新 crate。
+lettre = { version = "0.11", default-features = false, features = [
+  "builder",
+  "smtp-transport",
+  "pool",
+  "tokio1-rustls-tls",
+], optional = true }
+async-imap = { version = "0.12", default-features = false, features = [
+  "runtime-tokio",
+], optional = true }
+mail-parser = { version = "1", features = ["full_encoding"], optional = true }
+tokio-rustls = { version = "0.26", optional = true }
+webpki-roots = { version = "1", optional = true }
+
+# FTP/FTPS 客户端（feature `ftp`）：纯 Rust，同步 + tokio 异步。
+# SFTP 不在这里——那是 SSH 子系统，需要 russh + russh-sftp。
+suppaftp = { version = "13", default-features = false, features = [
+  "tokio-rustls-ring",
+], optional = true }
+
 # 可选底座：goose / oi-kit（纯 Rust agent runtime）。
 # 已加入 default features，即生产默认底座；`--no-default-features` 的精简
 # 构建（SDK / FFI）不会带上它。锁定 rev：alpha 阶段必须可复现。
@@ -106,6 +130,16 @@ gateway = []
 # goose / oi-kit 底座；已加入 default，即生产默认底座。
 # 供应方沿用 [agent.pi] 的端点配置；pi / codex 仍可通过 --backend 显式选择。
 goose = ["dep:oi-kit-agent", "dep:oi-kit-providers", "dep:oi-kit-provider-types", "dep:async-trait", "dep:rmcp", "dep:tokio-util"]
+# 邮件收发：IMAP 收信 + SMTP 发信 + MIME 解析。
+mail = [
+  "dep:lettre",
+  "dep:async-imap",
+  "dep:mail-parser",
+  "dep:tokio-rustls",
+  "dep:webpki-roots",
+]
+# FTP/FTPS 客户端（不含 SFTP）。
+ftp = ["dep:suppaftp"]
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
