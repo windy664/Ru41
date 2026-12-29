@@ -14,6 +14,7 @@ pub mod ehall;
 /// Embedding 适配器：ports::embedding::Embedder 的实现（本地 fastembed）。
 pub mod embedding;
 pub mod notes;
+pub mod qr;
 pub mod sources;
 /// Vault 适配器：ports::Vault 的 git 工作副本实现。
 pub mod vault;

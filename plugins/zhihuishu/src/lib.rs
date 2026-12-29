@@ -1,4 +1,6 @@
 pub mod config;
+pub mod login;
+pub mod qr;
 pub mod service;
 pub mod source;
 pub mod sso;
@@ -108,26 +110,35 @@ fn zhihuishu_cli(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = anyhow::Result<Option<serde_json::Value>>> + Send>,
 > {
-    let wants = matches!(
-        args.first().map(String::as_str),
-        Some("login" | "sso" | "status")
-    );
+    let subcommand = args.first().cloned().unwrap_or_default();
+    let wants = matches!(subcommand.as_str(), "login" | "sso" | "status" | "qr");
     if !wants {
         return Box::pin(async { Ok(None) });
     }
     let force = args.iter().any(|arg| arg == "--force");
-    let parsed = config
+    let wait_qr = args.iter().any(|arg| arg == "--wait");
+    let mut section = config
         .sources
-        .get_or_default::<crate::ZhihuishuSection>("zhihuishu")
-        .resolved_sso();
+        .get_or_default::<crate::ZhihuishuSection>("zhihuishu");
+    if args.iter().any(|arg| arg == "--qr") {
+        section.login_method = Some("qrcode".into());
+    }
+    if let Some(position) = args.iter().position(|arg| arg == "--method") {
+        section.login_method = args.get(position + 1).cloned();
+    }
     // 必须过 bridge：插件 CLI 的 future 由插件自己的 Tokio 驱动，
     // 直接 await 会在宿主线程里 panic（no reactor running）。
     ru41::plugins::bridge(async move {
-        if !wants {
-            return Ok(None);
+        let service = crate::login::LoginService::from_section(&section)?;
+        if subcommand == "qr" {
+            let challenge = service.qr_begin().await?;
+            if !wait_qr {
+                return Ok(Some(serde_json::to_value(&challenge)?));
+            }
+            let outcome = service.qr_wait(challenge).await?;
+            return Ok(Some(serde_json::to_value(outcome)?));
         }
-        let sso = parsed?;
-        let outcome = crate::sso::ensure(&sso, force).await?;
+        let outcome = service.ensure(force).await?;
         Ok(Some(serde_json::to_value(outcome)?))
     })
 }

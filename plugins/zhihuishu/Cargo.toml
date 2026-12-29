@@ -15,6 +15,7 @@ ru41 = { path = "../..", default-features = false }
 # Office 附件转文本：纯 Rust 替代 pandoc / python-openpyxl（客户端与无工具环境）。
 ooxml-text = { path = "../../crates/ooxml-text" }
 anyhow = "1"
+base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9"
