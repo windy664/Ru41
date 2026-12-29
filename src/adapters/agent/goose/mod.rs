@@ -40,6 +40,7 @@ use oi_kit_providers::{
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock, ErrorData, Role, Tool};
 use serde_json::json;
 use std::{
+    collections::BTreeMap,
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
@@ -54,6 +55,15 @@ const SYSTEM_PROMPT: &str =
     "你是 Ru41 的助手。直接完成用户请求；最后一条助手消息就是交付给用户的完整答案。";
 
 #[derive(Clone, Debug, Default)]
+pub struct GooseProviderOptions {
+    pub api: Option<String>,
+    pub base_url: Option<String>,
+    pub api_key_env: Option<String>,
+    /// 网关鉴权关闭时的占位 key；有环境变量时优先环境变量。
+    pub api_key_value: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct GooseOptions {
     /// 供应方 id（pi 的 provider 名），用于剥掉模型 id 的供应方前缀。
     pub provider: Option<String>,
@@ -65,6 +75,10 @@ pub struct GooseOptions {
     pub base_url: Option<String>,
     /// 密钥所在环境变量名；值只在运行时读取。
     pub api_key_env: Option<String>,
+    /// 额外供应方（如内嵌 polymas 网关）；模型 id 前缀决定使用哪一个。
+    pub providers: BTreeMap<String, GooseProviderOptions>,
+    /// 可选模型标签（`供应方/模型`）；空表示只能用默认模型。
+    pub models: Vec<String>,
     /// 会话目录（沿用 [agent.pi] 的 session_dir）；None 表示不持久化。
     pub session_dir: Option<PathBuf>,
     /// 单次输出上限（沿用 [agent.pi] max_tokens）。
@@ -89,6 +103,8 @@ impl GooseAgent {
                 api: pi.api.clone(),
                 base_url: pi.base_url.clone(),
                 api_key_env: pi.api_key_env.clone(),
+                providers: BTreeMap::new(),
+                models: Vec::new(),
                 session_dir: if pi.session.unwrap_or(false) {
                     pi.session_dir.clone()
                 } else {
@@ -99,6 +115,49 @@ impl GooseAgent {
             provider: None,
             tools: None,
         }
+    }
+
+    /// 挂一个额外供应方（内嵌 gemini/polymas 网关）并暴露其模型清单。
+    ///
+    /// 不覆盖显式主模型：`[agent.pi]` 有 model 时继续直连；网关模型只出现在
+    /// `/backends[].models` 里，任务可用 `model` 覆盖选择。
+    pub fn with_gateway(
+        mut self,
+        provider_id: &str,
+        provider: GooseProviderOptions,
+        models: &[String],
+        default_model: &str,
+    ) -> Self {
+        self.options
+            .providers
+            .insert(provider_id.to_owned(), provider);
+        if let Some(primary) = self.options.model.clone()
+            && !primary.is_empty()
+            && !self.options.models.contains(&primary)
+        {
+            self.options.models.push(primary);
+        }
+        for id in models {
+            let label = format!("{provider_id}/{id}");
+            if !self.options.models.contains(&label) {
+                self.options.models.push(label);
+            }
+        }
+        if models.is_empty() {
+            let label = format!("{provider_id}/{default_model}");
+            if !self.options.models.contains(&label) {
+                self.options.models.push(label);
+            }
+        }
+        if self
+            .options
+            .model
+            .as_deref()
+            .is_none_or(|m| m.trim().is_empty())
+        {
+            self.options.model = Some(format!("{provider_id}/{default_model}"));
+        }
+        self
     }
 
     /// 测试/嵌入：直接注入 provider。
@@ -115,24 +174,28 @@ impl GooseAgent {
         self
     }
 
-    fn build_provider(&self) -> Result<Arc<dyn Provider>> {
+    fn build_provider_for(&self, provider_id: Option<&str>) -> Result<Arc<dyn Provider>> {
         if let Some(provider) = &self.provider {
             return Ok(provider.clone());
         }
-        let key_env = self
-            .options
-            .api_key_env
-            .as_deref()
+        let extra = provider_id.and_then(|id| self.options.providers.get(id));
+        let key_env = extra
+            .and_then(|p| p.api_key_env.as_deref())
+            .or(self.options.api_key_env.as_deref())
             .context("goose 需要 api_key_env（沿用 [agent.pi] 的配置）")?;
-        let key = std::env::var(key_env)
+        let key = extra
+            .and_then(|p| p.api_key_value.clone())
+            .or_else(|| std::env::var(key_env).ok())
             .with_context(|| format!("goose 需要环境变量 {key_env}（沿用 [agent.pi] 的密钥）"))?;
-        let api = self.options.api.as_deref().unwrap_or("anthropic-messages");
+        let api = extra
+            .and_then(|p| p.api.as_deref())
+            .or(self.options.api.as_deref())
+            .unwrap_or("anthropic-messages");
         match api {
             "openai-completions" | "openai-responses" => {
-                let base = self
-                    .options
-                    .base_url
-                    .clone()
+                let base = extra
+                    .and_then(|p| p.base_url.clone())
+                    .or_else(|| self.options.base_url.clone())
                     .unwrap_or_else(|| "https://api.openai.com/v1".into());
                 let client = ApiClient::new_with_tls(base, AuthMethod::BearerToken(key), None)?;
                 Ok(Arc::new(OpenAiCompatibleProvider::new(
@@ -142,10 +205,9 @@ impl GooseAgent {
                 )))
             }
             _ => {
-                let host = self
-                    .options
-                    .base_url
-                    .clone()
+                let host = extra
+                    .and_then(|p| p.base_url.clone())
+                    .or_else(|| self.options.base_url.clone())
                     .unwrap_or_else(|| "https://api.anthropic.com".into());
                 let client = ApiClient::with_timeout_and_tls(
                     host,
@@ -173,7 +235,7 @@ impl AgentBackend for GooseAgent {
             supports_access_modes: false,
             access_modes: Vec::new(),
             plan_is_sandboxed: false,
-            models: Vec::new(),
+            models: self.options.models.clone(),
         }
     }
 
@@ -191,12 +253,22 @@ impl GooseAgent {
             request.contract == RunContract::AnalysisV1,
             "goose 只支持 analysis_v1"
         );
-        let model = self
-            .options
+        let requested_model = request
             .model
             .clone()
+            .filter(|model| model.trim().is_empty() == false)
+            .filter(|model| {
+                self.options.models.is_empty() || self.options.models.iter().any(|m| m == model)
+            });
+        let model = requested_model
+            .or_else(|| self.options.model.clone())
             .context("goose 未配置模型（[agent.pi] model）")?;
-        let provider = self.build_provider()?;
+        let provider_id = model
+            .split_once('/')
+            .map(|(provider, _)| provider)
+            .map(str::to_owned)
+            .or_else(|| self.options.provider.clone());
+        let provider = self.build_provider_for(provider_id.as_deref())?;
         let skills = request
             .context
             .as_ref()
@@ -207,7 +279,7 @@ impl GooseAgent {
             "{SYSTEM_PROMPT}\n\n{}",
             compact_skills_index(&skills, &request.prompt)
         );
-        let wire_model = wire_model(&model, self.options.provider.as_deref()).to_string();
+        let wire_model = wire_model(&model, provider_id.as_deref()).to_string();
         let session_id = session_id_for(
             &self.options,
             request
