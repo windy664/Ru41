@@ -13,6 +13,9 @@ pub mod database;
 pub mod ehall;
 /// Embedding 适配器：ports::embedding::Embedder 的实现（本地 fastembed）。
 pub mod embedding;
+/// 学校邮箱（亿邮）协议适配：IMAP 收信 / SMTP 发信。
+#[cfg(feature = "mail")]
+pub mod mail;
 pub mod notes;
 pub mod qr;
 pub mod sources;

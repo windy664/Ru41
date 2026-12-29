@@ -10,6 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(feature = "mail")]
+use crate::app::mail_chat::MailChatService;
 use crate::{
     app::chaoxing_group::ChaoxingGroupService,
     app::media::MediaRegistry,
@@ -55,6 +57,11 @@ impl MessageService {
         }
         if let Some(zhihuishu) = ZhihuishuChatService::from_config_with_media(config, media)? {
             service.register(Arc::new(zhihuishu));
+        }
+        // 广软邮件（亿邮）：IMAP 只读拉取 + SMTP 发信，和另外两个平台同一套接口。
+        #[cfg(feature = "mail")]
+        if let Some(mail) = MailChatService::from_config(config)? {
+            service.register(Arc::new(mail));
         }
         Ok(service)
     }

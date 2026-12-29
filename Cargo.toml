@@ -81,6 +81,8 @@ async-imap = { version = "0.12", default-features = false, features = [
   "runtime-tokio",
 ], optional = true }
 mail-parser = { version = "1", features = ["full_encoding"], optional = true }
+# HTML 邮件正文 → Markdown（turndown 同源实现，支持表格；只依赖 html5ever + ego-tree）。
+htmd = { version = "0.8", optional = true }
 tokio-rustls = { version = "0.26", optional = true }
 webpki-roots = { version = "1", optional = true }
 
@@ -116,7 +118,7 @@ fastembed = { version = "7.5.0", optional = true }
 [features]
 # SDK 精简构建：`default-features = false` 得到 SQLite + 无 HTTP 的库。
 # 默认全量保留生产二进制行为（HTTP API + PostgreSQL 适配器）。
-default = ["http", "postgres", "goose"]
+default = ["http", "postgres", "goose", "mail"]
 # HTTP API（`ru41 serve` / axum 路由）。
 http = ["dep:axum"]
 # PostgreSQL 存储适配器。
@@ -135,6 +137,7 @@ mail = [
   "dep:lettre",
   "dep:async-imap",
   "dep:mail-parser",
+  "dep:htmd",
   "dep:tokio-rustls",
   "dep:webpki-roots",
 ]
