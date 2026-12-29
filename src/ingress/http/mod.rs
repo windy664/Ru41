@@ -500,13 +500,27 @@ async fn create_task(
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid_input"));
     }
     let requested = input.backend.unwrap_or_else(|| s.default_backend.clone());
-    let backend = chat_backend_for_key(&input.key, requested, s.chat_session_backend.as_deref());
+    let mut backend =
+        chat_backend_for_key(&input.key, requested, s.chat_session_backend.as_deref());
+    // pi 已弃用（2026-12-29）：旧前端本地还缓存着 backend=pi/pi-session，
+    // 旧插件配置也可能写着 pi。若这两个 id 没有注册，就回落到默认底座（goose），
+    // 让旧客户端不再因为「Pi 不存在」而整条聊天失败。
+    let mut legacy_pi_fallback = false;
+    if matches!(backend.as_str(), "pi" | "pi-session") && s.backends.get(&backend).is_err() {
+        legacy_pi_fallback = true;
+        backend = s.default_backend.clone();
+        eprintln!(
+            "[api] legacy backend pi/pi-session -> {} (pi 已弃用)",
+            backend
+        );
+    }
     let descriptor = s
         .backends
         .get(&backend)
         .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "unknown_backend"))?
         .descriptor();
-    if let Some(mode) = &input.access_mode
+    if !legacy_pi_fallback
+        && let Some(mode) = &input.access_mode
         && !descriptor
             .access_modes
             .iter()
@@ -517,14 +531,27 @@ async fn create_task(
             "unsupported_access_mode",
         ));
     }
-    if let Some(model) = &input.model
-        && !descriptor.models.iter().any(|option| option == model)
-    {
-        return Err(ApiError::new(StatusCode::BAD_REQUEST, "unsupported_model"));
-    }
+    // 旧 pi 客户端还会带 pi 的模型 id（如 polymas/xxx）；goose 只有固定模型，
+    // 回落时忽略这个选择，不把「过期的模型选择」变成新的失败点。
+    let model = if legacy_pi_fallback {
+        if input.model.is_some() {
+            eprintln!("[api] legacy pi 模型选择已忽略（后端 goose 使用默认模型）");
+        }
+        None
+    } else {
+        if let Some(model) = &input.model
+            && !descriptor.models.iter().any(|option| option == model)
+        {
+            return Err(ApiError::new(StatusCode::BAD_REQUEST, "unsupported_model"));
+        }
+        input.model.clone()
+    };
     let store = s.store.clone();
-    let mode = input.access_mode.clone();
-    let model = input.model.clone();
+    let mode = if legacy_pi_fallback {
+        None
+    } else {
+        input.access_mode.clone()
+    };
     let direct_chat = s.direct_chat.clone();
     let (key, prompt) = (input.key, input.prompt);
     let interactive = key.starts_with("ui:conv:");
