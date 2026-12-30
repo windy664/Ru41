@@ -59,6 +59,25 @@ RUN set -e; for d in plugins/*/; do cp Cargo.lock "$d/Cargo.lock"; done \
  && for d in plugins/*/; do n=$(basename "$d"); \
       if [ -d "$d/skills" ]; then mkdir -p "/plugins-skills/$n" && cp -r "$d/skills" "/plugins-skills/$n/"; fi; done
 
+# 伴生二进制：单容器全栈用的共享浏览器 / 智慧树 sidecar / 刷课器。
+# 编在这里而不是第二层镜像：官方镜像本身就是「整个端」的运行镜像。
+FROM rust:1.98-trixie AS extras
+WORKDIR /src
+COPY crates/ru41-browserd ./crates/ru41-browserd
+COPY crates/zhihuishu-sidecar ./crates/zhihuishu-sidecar
+COPY crates/ru41-zhs-brush ./crates/ru41-zhs-brush
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target-shared \
+    set -eux; \
+    export CARGO_TARGET_DIR=/src/target-shared; \
+    (cd crates/ru41-browserd && cargo build --release); \
+    (cd crates/zhihuishu-sidecar && cargo build --release); \
+    (cd crates/ru41-zhs-brush && cargo build --release); \
+    mkdir -p /out; \
+    cp /src/target-shared/release/ru41-browserd /out/; \
+    cp /src/target-shared/release/zhihuishu-sidecar /out/; \
+    cp /src/target-shared/release/ru41-zhs-brush /out/
+
 FROM node:22-trixie-slim
 # 智谱 GLM coding plan 只有 chat 兼容端点，codex ≥0.16x 移除了 wire_api="chat"
 # 支持（2026-10-29 实证：0.163.0 直接拒绝启动，agent 任务全灭）。钉死 0.80.0；
@@ -83,12 +102,16 @@ RUN apt-get update \
         python3 python3-pip curl jq \
         ripgrep zip unzip ffmpeg pandoc \
         libreoffice-impress fonts-noto-cjk \
+        chromium xvfb python3-venv \
     && pip3 install --break-system-packages --no-cache-dir requests beautifulsoup4 lxml yt-dlp openpyxl \
     && apt-get purge -y python3-pip python3-setuptools python3-wheel \
     && apt-get autoremove -y --purge \
     && rm -rf /var/lib/apt/lists/* /root/.cache \
     && npm install -g "@openai/codex@${CODEX_VERSION}" "@earendil-works/pi-coding-agent@${PI_VERSION}" \
     && HOME=/home/node pi install npm:pi-chrome-use@${PI_CHROME_USE_VERSION} \
+    && python3 -m venv /opt/asr/venv \
+    && /opt/asr/venv/bin/pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
+         sherpa-onnx soundfile fastapi "uvicorn[standard]" python-multipart numpy \
     && npm cache clean --force \
     && cd /usr/local/lib/node_modules/@openai/codex/vendor \
     && ls | grep -v '^x86_64-unknown-linux-musl$' | xargs rm -rf \
@@ -100,6 +123,13 @@ RUN mkdir -p /data/codex /etc/ru41 \
 COPY --from=builder /build/target/release/ru41 /usr/local/bin/ru41
 COPY --from=builder /build/target/release/ru41-gateway /usr/local/bin/ru41-gateway
 COPY --from=plugins /plugins-dist/ /etc/ru41/plugins/
+COPY --from=extras /out/ru41-browserd /usr/local/bin/ru41-browserd
+COPY --from=extras /out/zhihuishu-sidecar /usr/local/bin/ru41-sidecar
+COPY --from=extras /out/ru41-zhs-brush /usr/local/bin/ru41-zhs-brush
+COPY deploy/paraformer/server.py /opt/asr/server.py
+COPY deploy/all-in-one/entrypoint.sh /usr/local/bin/ru41-all
+RUN chmod +x /usr/local/bin/ru41-all /usr/local/bin/ru41-browserd /usr/local/bin/ru41-sidecar /usr/local/bin/ru41-zhs-brush \
+    && usermod -d /home/windy2 node
 # 技能包烤进 /usr/share/ru41/（/etc/ru41 是宿主机 bind mount，会被整体遮蔽）。
 COPY src/modules /usr/share/ru41/modules
 COPY --from=plugins /plugins-skills/ /usr/share/ru41/plugins/
@@ -107,7 +137,13 @@ USER node
 ENV HOME=/home/node
 ENV CODEX_HOME=/data/codex
 # 课表日程、每日提醒、日期边界都按本地时区算；容器默认 UTC 会让所有时刻错 8 小时。
-ENV TZ=Asia/Shanghai
+ENV TZ=Asia/Shanghai \
+    CHROME=/usr/bin/chromium \
+    RU41_BROWSER_XVFB=/usr/bin/Xvfb \
+    RU41_BROWSER_LISTEN=127.0.0.1:3001 \
+    RU41_BROWSER_CDP_PORT=9222 \
+    MODEL_DIR=/models \
+    OMP_NUM_THREADS=2
 WORKDIR /home/node
 ENTRYPOINT ["/usr/local/bin/ru41"]
 CMD ["--help"]

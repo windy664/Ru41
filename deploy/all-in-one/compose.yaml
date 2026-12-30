@@ -7,13 +7,10 @@
 # 同源镜像）——容器内部仍然是同一个 entrypoint 与同一套二进制。
 services:
   all:
-    image: ru41-all:${RU41_ALL_TAG:-local}
-    build:
-      context: ../..
-      dockerfile: deploy/all-in-one/Dockerfile
-      args:
-        # 必须与宿主机代码同源（ru41 + 插件 + 技能都在这个镜像里）。
-        BASE: ${RU41_BASE_IMAGE:-ghcr.io/windy664/ru41:latest}
+    # 官方镜像本身就是单容器全栈镜像（ru41 + 插件 + browserd + sidecar + ASR）。
+    image: ${RU41_IMAGE:-ghcr.io/windy664/ru41:latest}
+    # 镜像默认 ENTRYPOINT 仍是 ru41（兼容旧用法）；单容器全栈用监督脚本入口。
+    entrypoint: ["/usr/local/bin/ru41-all"]
     network_mode: host
     init: true
     # Chromium 在默认 64MB /dev/shm 下容易崩，给大一点。

@@ -28,20 +28,17 @@
 
 ## 构建与启动
 
-```bash
-# 1) 环境变量（合并 engine/serve/browser/sidecar 四份，0600）
-#    见下面「环境变量」一节
-ls -l /etc/ru41/all.env
+官方镜像**本身就是单容器全栈镜像**（伴生进程已并进根 `Dockerfile`），不用再
+二次构建：
 
-# 2) 构建 + 启动（基础镜像必须与代码同源）
-cd ~/Projects/Ru41
-RU41_BASE_IMAGE=ghcr.io/windy664/ru41:<40位SHA> \
-RU41_ALL_TAG=<短SHA> \
-  docker compose -f deploy/all-in-one/compose.yaml up -d --build
+```bash
+cd ~/ru41-all
+RU41_IMAGE=ghcr.io/windy664/ru41:<40位SHA> \
+  docker compose up -d
 ```
 
-首次构建会：拉基础镜像（含 ru41 + 27 个插件 + 技能）、编 3 个伴生 crate
-（browserd / zhihuishu-sidecar / ru41-zhs-brush）、装 chromium/Xvfb/ASR venv。
+首次启动：拉官方镜像（含 ru41 + 27 插件 + 技能 + browserd + sidecar + ASR +
+chromium/Xvfb），按 `/etc/ru41/all.env` 起 10 个进程。
 
 ## 环境变量
 
