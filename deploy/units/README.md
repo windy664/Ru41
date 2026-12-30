@@ -1,6 +1,10 @@
 # 平台监督层（示例；正式用法是 `ru41 service install`）
 
-> **生产已去容器化（2026-12-29）**：223 上 **0 个 Docker 容器**，全部进程由
+> **2026-12-30：生产已切到单容器全栈（`deploy/all-in-one/`），本目录的 unit 保留作回滚。**
+> 启用 systemd unit 前必须先 `docker compose -f deploy/all-in-one/compose.yaml down`，
+> 否则 QQ 网关与引擎会双跑。
+>
+> **历史：宿主 systemd 形态（2026-12-29）**：223 上 **0 个 Docker 容器**，全部进程由
 > systemd user unit 监管（13 个，见下；含原生 ASR）。`deploy/compose.yaml` / `roll.sh` 仅作
 > 历史参考与回滚，不再用于日常部署。
 >

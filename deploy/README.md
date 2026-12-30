@@ -1,6 +1,10 @@
 # Docker 部署（历史参考）
 
-> **2026-12-29 起生产已去容器化**：223 上全部进程由 systemd user unit 监管，
+> **2026-12-30 起生产是「单容器全栈」**：宿主机只有 1 个 ru41 容器，里面跑整个端
+> （serve/engine/telegram/notes/course-brush/library/侧车/浏览器/ASR），见
+> `deploy/all-in-one/`。以下 systemd 形态保留为回滚路径。
+>
+> **2026-12-29：宿主 systemd 形态（回滚用）**：223 上全部进程由 systemd user unit 监管，
 > 0 个 ru41 容器。日常部署改用
 > - 宿主：CI artifact `ru41-<sha>-linux-x86_64.tar.gz`
 > - 插件：CI artifact `ru41-plugins-<sha>-linux-x86_64.tar.gz`
