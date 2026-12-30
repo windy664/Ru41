@@ -19,6 +19,8 @@ required-features = ["gateway"]
 
 [dependencies]
 ru41-plugin-api = { path = "crates/ru41-plugin-api" }
+# 后量子端到端信封（智慧树自建群 / 广软内部邮件）
+ru41-crypto = { path = "crates/ru41-crypto" }
 cas-captcha = { path = "crates/cas-captcha" }
 # polymas 作为普通库依赖：智慧树聊天、OpenAI 网关与信封处理都直接复用其代码。
 # 跟 refactor2/rs 走；`cargo update -p polymas` 即可吃到上游最新修复（含 src/envelope/），

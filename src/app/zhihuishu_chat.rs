@@ -42,6 +42,8 @@ pub struct ZhihuishuChatService {
     history_cache: Mutex<HashMap<String, (Instant, Vec<ConversationMessage>)>>,
     /// 找人聚合缓存（通讯录 + TIM 昵称）。
     people_cache: Mutex<Option<(Instant, Vec<MessagePerson>)>>,
+    /// 后量子信封：只用于自建群（`@TGS#…`）；课程群保持明文，官方前端可读。
+    crypto: Option<Arc<ru41_crypto::Identity>>,
 }
 
 impl ZhihuishuChatService {
@@ -69,12 +71,24 @@ impl ZhihuishuChatService {
         let Some(client) = ZhihuishuChatClient::from_cookie_file(&path)? else {
             return Ok(None);
         };
+        let crypto = if std::env::var("RU41_CRYPTO").ok().as_deref() == Some("0") {
+            None
+        } else {
+            match ru41_crypto::Identity::load_or_create_default() {
+                Ok(identity) => Some(Arc::new(identity)),
+                Err(error) => {
+                    eprintln!("[zhihuishu] 加密身份加载失败，自建群将发明文: {error:#}");
+                    None
+                }
+            }
+        };
         Ok(Some(Self {
             client,
             media,
             members_cache: Mutex::new(HashMap::new()),
             history_cache: Mutex::new(HashMap::new()),
             people_cache: Mutex::new(None),
+            crypto,
         }))
     }
 
@@ -212,6 +226,7 @@ impl ZhihuishuChatService {
 
     fn map_rest_message(
         media: &MediaRegistry,
+        crypto: Option<&ru41_crypto::Identity>,
         conversation_id: &str,
         message: crate::adapters::zhihuishu::ZhihuishuMessage,
         prefer_c2c_key: bool,
@@ -238,6 +253,13 @@ impl ZhihuishuChatService {
                 mime,
             }
         });
+        let text = match crypto.filter(|_| ru41_crypto::Identity::is_envelope(&message.text)) {
+            Some(identity) => identity
+                .open(&message.text, format!("zhs:{conversation_id}").as_bytes())
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_else(|_| "[加密消息：无法解密]".to_owned()),
+            None => message.text,
+        };
         ConversationMessage {
             platform: "zhihuishu".to_owned(),
             id,
@@ -245,7 +267,7 @@ impl ZhihuishuChatService {
             sender_id: message.sender_id,
             sender_name: message.sender_name,
             timestamp: message.timestamp,
-            text: message.text,
+            text,
             kind: message.kind,
             media: media_ref,
         }
@@ -263,7 +285,15 @@ impl ZhihuishuChatService {
                 .client
                 .history(&peer, days, HISTORY_POOL_CAP)?
                 .into_iter()
-                .map(|message| Self::map_rest_message(&self.media, conversation_id, message, true))
+                .map(|message| {
+                    Self::map_rest_message(
+                        &self.media,
+                        self.crypto.as_deref(),
+                        conversation_id,
+                        message,
+                        true,
+                    )
+                })
                 .collect());
         }
         // TIM 自动生成的群（@TGS#...）不在智慧树 REST 历史里，改用 TIM 漫游。
@@ -274,7 +304,13 @@ impl ZhihuishuChatService {
                 return Ok(messages
                     .into_iter()
                     .map(|message| {
-                        Self::map_rest_message(&self.media, conversation_id, message, false)
+                        Self::map_rest_message(
+                            &self.media,
+                            self.crypto.as_deref(),
+                            conversation_id,
+                            message,
+                            false,
+                        )
                     })
                     .collect());
             }
@@ -325,7 +361,15 @@ impl ZhihuishuChatService {
             .client
             .history(conversation_id, days, HISTORY_POOL_CAP)?
             .into_iter()
-            .map(|message| Self::map_rest_message(&self.media, conversation_id, message, false))
+            .map(|message| {
+                Self::map_rest_message(
+                    &self.media,
+                    self.crypto.as_deref(),
+                    conversation_id,
+                    message,
+                    false,
+                )
+            })
             .collect())
     }
 }
@@ -633,7 +677,13 @@ impl MessagingBackend for ZhihuishuChatService {
         let sender = user.clone();
         let sig = self.client.user_sig()?;
         let peer = self.peer_id(conversation_id).to_owned();
-        let body = text.to_owned();
+        // 自建群（`@TGS#…`）走 PQC 信封；课程群保持明文（官方前端要能读）。
+        let body = match (&self.crypto, conversation_id.starts_with("@TGS#")) {
+            (Some(identity), true) => identity
+                .seal(text.as_bytes(), format!("zhs:{conversation_id}").as_bytes())
+                .context("PQC 加密失败，已拒绝发送明文")?,
+            _ => text.to_owned(),
+        };
         let direct = self.is_direct_peer(conversation_id);
         let ack = block_on(async move {
             let mut connection = TimConnection::connect(&user, &sig).await?;

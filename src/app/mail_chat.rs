@@ -25,7 +25,7 @@ use crate::{
         person_match_rank,
     },
 };
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 
 /// 平台 id（HTTP 路径里的 `{platform}`）。
 const PLATFORM: &str = "mail";
@@ -54,6 +54,8 @@ pub struct MailChatService {
     /// 必须能在 `/api/v1/messages/media/{id}` 还原。
     media: Arc<MediaRegistry>,
     pool: Mutex<Option<(Instant, Arc<Vec<MailMessage>>)>>,
+    /// 后量子信封：只用于广软内部邮件（postmaster 除外）。
+    crypto: Option<Arc<ru41_crypto::Identity>>,
 }
 
 impl MailChatService {
@@ -70,10 +72,22 @@ impl MailChatService {
         let Some(account) = MailAccount::from_config(config)? else {
             return Ok(None);
         };
+        let crypto = if std::env::var("RU41_CRYPTO").ok().as_deref() == Some("0") {
+            None
+        } else {
+            match ru41_crypto::Identity::load_or_create_default() {
+                Ok(identity) => Some(Arc::new(identity)),
+                Err(error) => {
+                    eprintln!("[mail] 加密身份加载失败，内部邮件将发明文: {error:#}");
+                    None
+                }
+            }
+        };
         Ok(Some(Self {
             account,
             media,
             pool: Mutex::new(None),
+            crypto,
         }))
     }
 
@@ -207,7 +221,9 @@ impl MessagingBackend for MailChatService {
                 message_peer(message, &self.account).as_deref() == Some(peer.as_str())
             })
             .filter(|message| message.timestamp >= since)
-            .map(|message| to_conversation_message(message, &self.account, &self.media))
+            .map(|message| {
+                to_conversation_message(message, &self.account, &self.media, self.crypto.as_deref())
+            })
             .collect::<Vec<_>>();
         Ok(paginate_messages(messages, limit, before_id))
     }
@@ -219,7 +235,15 @@ impl MessagingBackend for MailChatService {
         self.ensure_allowed(&peer)?;
 
         let subject = subject_from_text(text);
-        self.account.send(&peer, &subject, text)?;
+        // 内部邮件（本校域、非 postmaster）走 PQC 信封；外域保持明文。
+        let local = peer.split('@').next().unwrap_or_default();
+        let wire = match (&self.crypto, local != "postmaster") {
+            (Some(identity), true) => identity
+                .seal(text.as_bytes(), format!("mail:{peer}").as_bytes())
+                .context("PQC 加密失败，已拒绝发送明文")?,
+            _ => text.to_owned(),
+        };
+        self.account.send(&peer, &subject, &wire)?;
         self.invalidate();
 
         let timestamp = now_millis();
@@ -365,7 +389,24 @@ fn to_conversation_message(
     message: &MailMessage,
     account: &MailAccount,
     media: &MediaRegistry,
+    crypto: Option<&ru41_crypto::Identity>,
 ) -> ConversationMessage {
+    // 我们发出去/收到的 PQC 信封：用同一 AAD（mail:对端地址）解开再渲染。
+    let mut decrypted: Option<MailMessage> = None;
+    if let (Some(identity), true) = (
+        crypto,
+        ru41_crypto::Identity::is_envelope(&message.body_markdown),
+    ) {
+        let peer = message_peer(message, account).unwrap_or_default();
+        let text = identity
+            .open(&message.body_markdown, format!("mail:{peer}").as_bytes())
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_else(|_| "[加密消息：无法解密]".to_owned());
+        let mut copy = message.clone();
+        copy.body_markdown = text;
+        decrypted = Some(copy);
+    }
+    let message = decrypted.as_ref().unwrap_or(message);
     let (sender, sender_name) = if message.outgoing {
         (
             account.user.to_ascii_lowercase(),
@@ -586,6 +627,34 @@ mod tests {
     }
 
     #[test]
+    fn internal_pqc_envelope_is_decrypted_for_display() {
+        let dir = tempfile::tempdir().unwrap();
+        let identity =
+            ru41_crypto::Identity::load_or_create(dir.path().join("identity.json")).unwrap();
+        let account = account();
+        let registry = MediaRegistry::new();
+        let mut mail = message(
+            "INBOX:1",
+            "INBOX",
+            "teacher@gzus.edu.cn",
+            &account.user,
+            1,
+            false,
+        );
+        // 用与发送侧相同的 AAD（mail:对端地址）封装。
+        mail.body_markdown = identity
+            .seal("密文正文".as_bytes(), b"mail:teacher@gzus.edu.cn")
+            .unwrap();
+        let shown = to_conversation_message(&mail, &account, &registry, Some(&identity));
+        assert!(shown.text.contains("密文正文"));
+        assert!(!shown.text.contains(ru41_crypto::PREFIX));
+
+        // 没有身份时显示占位，不泄露密文。
+        let plain = to_conversation_message(&mail, &account, &registry, None);
+        assert!(plain.text.contains(ru41_crypto::PREFIX));
+    }
+
+    #[test]
     fn text_renders_subject_body_and_attachments() {
         let mut mail = message("i", "INBOX", "a@gzus.edu.cn", "b@gzus.edu.cn", 1, false);
         mail.subject = "选课通知".to_owned();
@@ -702,6 +771,7 @@ mod tests {
             account: account(),
             media: Arc::new(MediaRegistry::new()),
             pool: Mutex::new(None),
+            crypto: None,
         };
         assert!(
             service
@@ -735,7 +805,7 @@ mod tests {
             index: 1,
         }];
         let registry = Arc::new(MediaRegistry::new());
-        let message = to_conversation_message(&mail, &account, &registry);
+        let message = to_conversation_message(&mail, &account, &registry, None);
         assert_eq!(message.kind, MessageKind::Image);
         let media = message.media.expect("图片附件应有 media token");
         assert!(media.id.starts_with("m_"));
@@ -747,7 +817,7 @@ mod tests {
         assert_eq!(reference.kind, MessageKind::Image);
         assert_eq!(reference.attachment.url, "mail://INBOX/1/1");
         // 没有附件仍是纯文本。
-        let plain = to_conversation_message(&message_from_plain(), &account, &registry);
+        let plain = to_conversation_message(&message_from_plain(), &account, &registry, None);
         assert_eq!(plain.kind, MessageKind::Text);
         assert!(plain.media.is_none());
     }
@@ -769,6 +839,7 @@ mod tests {
             account: account(),
             media: Arc::new(MediaRegistry::new()),
             pool: Mutex::new(None),
+            crypto: None,
         };
         let reference = MediaRef {
             platform: "mail".to_owned(),
@@ -798,6 +869,7 @@ mod tests {
             account: account(),
             media: Arc::new(MediaRegistry::new()),
             pool: Mutex::new(None),
+            crypto: None,
         };
         assert!(service.ensure_allowed("teacher@gzus.edu.cn").is_ok());
         assert!(service.ensure_allowed("teacher@mail.gzus.edu.cn").is_ok());
@@ -819,6 +891,7 @@ mod tests {
             account,
             media: Arc::new(MediaRegistry::new()),
             pool: Mutex::new(Some((Instant::now(), Arc::new(pool)))),
+            crypto: None,
         };
         let people = service.search_people("teacher").unwrap();
         assert_eq!(people.len(), 1);
