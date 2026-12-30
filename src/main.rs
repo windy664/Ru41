@@ -20,8 +20,9 @@ use ru41::{
     domain::schedule::{EventInput, EventSource, parse_event_when},
     domain::todo::{TodoInput, parse_due},
     ingress::cli::{
-        Cli, Command, EngineCommand, EventCommand, KnowledgeCommand, QqCommand, ScheduleCommand,
-        SecretCommand, ServiceCommand, TaskCommand, TelegramCommand, TodoCommand, TrackerCommand,
+        Cli, Command, EngineCommand, EventCommand, KnowledgeCommand, MailPasswordCommand,
+        QqCommand, ScheduleCommand, SecretCommand, ServiceCommand, TaskCommand, TelegramCommand,
+        TodoCommand, TrackerCommand,
     },
     ingress::cli_ops,
     privacy::{NoopSanitizer, RandomSanitizer, Sanitizer},
@@ -1116,6 +1117,21 @@ async fn main() -> Result<()> {
         },
         // 已在读配置之前处理（见 handle_service）。
         Command::Service { .. } => unreachable!("service 命令在读配置前已处理"),
+        #[cfg(feature = "mail")]
+        Command::MailPassword { command } => match command {
+            MailPasswordCommand::Run { dry_run, force } => {
+                let store = open_store(&store_config)?;
+                let service =
+                    ru41::app::mail_password::MailPasswordService::from_config(&config, store)?;
+                service
+                    .run_once(ru41::app::mail_password::MailPasswordOptions { dry_run, force })
+                    .await?
+            }
+        },
+        #[cfg(not(feature = "mail"))]
+        Command::MailPassword { .. } => {
+            anyhow::bail!("当前构建未启用 mail feature，不支持邮箱密码自动维护")
+        }
         Command::Schedule { command } => match command {
             ScheduleCommand::List => serde_json::to_value(scheduled_jobs(&config))?,
             ScheduleCommand::Run {
@@ -1134,6 +1150,27 @@ async fn main() -> Result<()> {
                         interval_secs.unwrap_or(60),
                         channel,
                         target,
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                #[cfg(feature = "mail")]
+                if job == "mail-password" {
+                    let service =
+                        ru41::app::mail_password::MailPasswordService::from_config(&config, store)?;
+                    let interval = interval_secs
+                        .map(Duration::from_secs)
+                        .unwrap_or(Duration::from_secs(21600));
+                    let job_runner = ru41::runtime::mail_password::MailPasswordJob::new(
+                        service,
+                        ru41::app::mail_password::MailPasswordOptions::default(),
+                        interval.as_secs(),
+                    );
+                    ru41::ingress::schedule::run_periodic(
+                        &job,
+                        interval,
+                        || ru41::ingress::schedule::PollJob::poll_json(&job_runner),
+                        shutdown_channel()?,
                     )
                     .await?;
                     return Ok(());
@@ -1201,7 +1238,7 @@ async fn run_tracker_periodic(
 
 /// 引擎里不由插件注册表提供的任务：名字 + 缺省间隔。
 /// 插件加载失败/未安装时，这些任务仍然可用（这也是「宿主原生能力」的一部分）。
-const ENGINE_BUILTIN_JOBS: &[(&str, u64)] = &[("todo-remind", 60)];
+const ENGINE_BUILTIN_JOBS: &[(&str, u64)] = &[("todo-remind", 60), ("mail-password", 21600)];
 
 /// 引擎的任务清单：从注册表挑出要跑的任务，逐个实例化成可执行 runner。
 ///
@@ -1340,6 +1377,22 @@ fn engine_runner(
                 interval_secs,
             )),
         ))));
+    }
+    if name == "mail-password" {
+        #[cfg(feature = "mail")]
+        {
+            let service =
+                ru41::app::mail_password::MailPasswordService::from_config(config, store.clone())?;
+            return Ok(Some(Arc::new(ru41::ingress::schedule::PollJobRunner(
+                Box::new(ru41::runtime::mail_password::MailPasswordJob::new(
+                    service,
+                    ru41::app::mail_password::MailPasswordOptions::default(),
+                    interval_secs,
+                )),
+            ))));
+        }
+        #[cfg(not(feature = "mail"))]
+        anyhow::bail!("当前构建未启用 mail feature，不支持 mail-password");
     }
     Ok(None)
 }

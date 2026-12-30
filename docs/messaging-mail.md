@@ -84,8 +84,13 @@ timeout_secs = 20
 
 ```bash
 RU41_MAIL_USER=20230001@smail.gzus.edu.cn
-RU41_MAIL_PASSWORD=...   # 网页设置里的「客户端独立密码」，不是网页登录密码
+RU41_MAIL_PASSWORD=...   # 「客户端独立密码」或网页主密码（独立密码关闭时）
 ```
+
+密码解析顺序是 **`data/mail/password.txt`（0600，自动改密写入）→
+`RU41_MAIL_PASSWORD`**，每次连接重新读，所以自动改密后不用重启 serve。
+关闭「客户端独立密码」后 IMAP/SMTP 直接用网页主密码；自动改密流程见
+[邮箱密码自动维护](mail-password.md)。
 
 缺任一变量时 `MessageService` **不注册** `mail` 平台（不会拖慢启动、不会报错），
 `/api/v1/messages/platforms` 里看不到它。

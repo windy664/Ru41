@@ -12,7 +12,7 @@ set -uo pipefail
 CONFIG="${RU41_CONFIG:-/etc/ru41/ru41.toml}"
 DB="${RU41_DB:-/data/state.db}"
 LISTEN="${RU41_LISTEN:-0.0.0.0:4141}"
-JOBS="${RU41_ALL_JOBS:-jobs,papers,events,rss,ecard,compshare,jwxt,jwxt-courses,chaoxing-work,chaoxing-schedule,class-remind,todo-remind,programs,research,competitions,projects,pagewatch,youtube,youtube-review,lecture,obsidian,blog,chaoxing,zhihuishu}"
+JOBS="${RU41_ALL_JOBS:-jobs,papers,events,rss,ecard,compshare,jwxt,jwxt-courses,chaoxing-work,chaoxing-schedule,class-remind,todo-remind,mail-password,programs,research,competitions,projects,pagewatch,youtube,youtube-review,lecture,obsidian,blog,chaoxing,zhihuishu}"
 ENABLED="${RU41_ALL_SERVICES:-serve,engine,telegram,notes,course-brush,library,zhihuishu-login,browser,sidecar,asr}"
 ZHS_DATA="${RU41_ZHS_DATA_DIR:-/home/windy2/Projects/zhihuishu-sidecar/data}"
 ASR_DIR="${RU41_ASR_DIR:-/opt/asr}"

@@ -22,7 +22,7 @@
 | unit | 命令 | 环境文件 |
 |---|---|---|
 | `ru41-serve` | `ru41 --config /etc/ru41/ru41.toml --db /data/state.db serve --listen 0.0.0.0:4141 --qq` | `~/.config/ru41/serve.env` |
-| `ru41-engine` | `ru41 ... engine run --jobs jobs,papers,events,rss,ecard,compshare,jwxt,jwxt-courses,chaoxing-work,chaoxing-schedule,class-remind,todo-remind,programs,research,competitions,projects,pagewatch,youtube,youtube-review,lecture,obsidian,blog,chaoxing,zhihuishu` | `engine.env` |
+| `ru41-engine` | `ru41 ... engine run --jobs jobs,papers,events,rss,ecard,compshare,jwxt,jwxt-courses,chaoxing-work,chaoxing-schedule,class-remind,todo-remind,mail-password,programs,research,competitions,projects,pagewatch,youtube,youtube-review,lecture,obsidian,blog,chaoxing,zhihuishu` | `engine.env` |
 | `ru41-telegram` | `ru41 ... telegram run` | `telegram.env` |
 | `ru41-chaoxing-notes` | `ru41 ... schedule run notes` | `chaoxing-notes.env` |
 | `ru41-course-brush` | `ru41 ... schedule run course-brush` | `course-brush.env` |

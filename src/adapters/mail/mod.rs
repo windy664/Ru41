@@ -41,7 +41,8 @@ const MEDIA_URL_PREFIX: &str = "mail://";
 #[derive(Clone)]
 pub struct MailAccount {
     pub user: String,
-    password: String,
+    /// 密码来源：优先读文件（自动化改完即时生效），其次环境变量。
+    password: MailPassword,
     pub from_name: Option<String>,
     pub imap_host: String,
     pub imap_port: u16,
@@ -52,6 +53,67 @@ pub struct MailAccount {
     pub scan_limit: usize,
     pub sent_folder: Option<String>,
     pub timeout: Duration,
+}
+
+/// 密码从哪里取。每次连接都重新解析：自动改密写文件后，
+/// 正在跑的 serve 不用重启就能用上新密码。
+#[derive(Clone, Debug)]
+enum MailPassword {
+    #[cfg(test)]
+    Value(String),
+    Env(String),
+    File(std::path::PathBuf),
+}
+
+impl MailPassword {
+    fn resolve(&self) -> Result<String> {
+        let value = match self {
+            #[cfg(test)]
+            Self::Value(value) => value.clone(),
+            Self::Env(name) => {
+                std::env::var(name).with_context(|| format!("读取邮箱密码环境变量 {name} 失败"))?
+            }
+            Self::File(path) => std::fs::read_to_string(path)
+                .with_context(|| format!("读取邮箱密码文件 {} 失败", path.display()))?,
+        };
+        let value = value.trim().to_owned();
+        anyhow::ensure!(!value.is_empty(), "邮箱密码为空");
+        Ok(value)
+    }
+}
+
+/// 自动改密写入的密码文件位置（`$RU41_HOME/data/mail/password.txt`）。
+pub fn password_file_path() -> std::path::PathBuf {
+    Config::resolve_data_dir().join("mail/password.txt")
+}
+
+/// 原子写入密码文件（0600）。
+pub fn save_password_to_file(password: &str) -> Result<std::path::PathBuf> {
+    use std::io::Write;
+    let password = password.trim();
+    anyhow::ensure!(!password.is_empty(), "拒绝写入空密码");
+    let path = password_file_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("创建目录 {} 失败", dir.display()))?;
+    }
+    let tmp = path.with_extension("tmp");
+    {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&tmp)
+            .with_context(|| format!("写入 {} 失败", tmp.display()))?;
+        file.write_all(password.as_bytes())?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&tmp, &path).with_context(|| format!("替换 {} 失败", path.display()))?;
+    Ok(path)
 }
 
 /// 一个邮件地址（显示名可选）。
@@ -129,7 +191,7 @@ impl MailAccount {
     pub fn from_parts_for_tests() -> Self {
         Self {
             user: "me@gzus.edu.cn".to_owned(),
-            password: String::new(),
+            password: MailPassword::Value(String::new()),
             from_name: None,
             imap_host: "localhost".to_owned(),
             imap_port: 993,
@@ -143,6 +205,7 @@ impl MailAccount {
     }
 
     /// 从 `[mail]` 构造；未启用或缺凭证时返回 `None`（不影响进程启动）。
+    /// 密码顺序：`data/mail/password.txt`（自动改密写入）→ 环境变量。
     pub fn from_config(config: &Config) -> Result<Option<Self>> {
         let section = &config.mail;
         if !section.is_enabled() {
@@ -159,14 +222,29 @@ impl MailAccount {
                     .map(|value| value.trim().to_owned())
                     .filter(|value| !value.is_empty())
             });
-        let password = std::env::var(section.password_env())
+        let password_file = password_file_path();
+        let file_ready = std::fs::read_to_string(&password_file)
             .ok()
-            .filter(|value| !value.is_empty());
-        let (Some(user), Some(password)) = (user, password) else {
+            .is_some_and(|value| !value.trim().is_empty());
+        let env_ready = std::env::var(section.password_env())
+            .ok()
+            .is_some_and(|value| !value.trim().is_empty());
+        let password = if file_ready {
+            MailPassword::File(password_file)
+        } else if env_ready {
+            MailPassword::Env(section.password_env().to_owned())
+        } else {
             eprintln!(
-                "[mail] 未配置账号/客户端独立密码（{} / {}），邮件后端不注册",
-                section.user_env(),
-                section.password_env()
+                "[mail] 未配置账号/密码（{} 或 {}），邮件后端不注册",
+                section.password_env(),
+                password_file_path().display()
+            );
+            return Ok(None);
+        };
+        let Some(user) = user else {
+            eprintln!(
+                "[mail] 未配置账号（{}），邮件后端不注册",
+                section.user_env()
             );
             return Ok(None);
         };
@@ -207,6 +285,18 @@ impl MailAccount {
         block_on(async move { account.send_async(&to, &subject, &body).await })
     }
 
+    /// 当前解析到的密码（环境变量或密码文件）。
+    pub fn current_password(&self) -> Result<String> {
+        self.password.resolve()
+    }
+
+    /// 用给定密码试一次 IMAP 登录（不改配置、不读信）。
+    pub fn probe_password(&self, password: &str) -> Result<()> {
+        let account = self.clone();
+        let password = password.to_owned();
+        block_on(async move { account.probe_password_async(&password).await })
+    }
+
     /// 按 UID 取一封邮件，下载其中第 `index` 个附件（媒体代理用，不走缓存）。
     pub fn fetch_attachment(&self, folder: &str, uid: u32, index: usize) -> Result<MediaPayload> {
         let account = self.clone();
@@ -234,6 +324,11 @@ impl MailAccount {
     }
 
     async fn connect(&self) -> Result<Session<TlsStream<TcpStream>>> {
+        let password = self.password.resolve()?;
+        self.connect_with_password(&password).await
+    }
+
+    async fn connect_with_password(&self, password: &str) -> Result<Session<TlsStream<TcpStream>>> {
         let addr = format!("{}:{}", self.imap_host, self.imap_port);
         let tcp = timeout(self.timeout, TcpStream::connect(&addr))
             .await
@@ -260,11 +355,17 @@ impl MailAccount {
 
         let mut client = async_imap::Client::new(tls);
         client.read_response().await.context("读取 IMAP 问候失败")?;
-        let session = timeout(self.timeout, client.login(&self.user, &self.password))
+        let session = timeout(self.timeout, client.login(&self.user, password))
             .await
             .context("IMAP 登录超时")?
             .map_err(|(error, _)| anyhow!("IMAP 登录失败: {error}"))?;
         Ok(session)
+    }
+
+    async fn probe_password_async(&self, password: &str) -> Result<()> {
+        let mut session = self.connect_with_password(password).await?;
+        let _ = session.logout().await;
+        Ok(())
     }
 
     /// 找已发送文件夹：优先 IMAP LIST 的 `\Sent`，其次名字包含 Sent/已发送。
@@ -433,10 +534,11 @@ impl MailAccount {
 
         let tls = TlsParameters::new(self.smtp_host.clone())
             .with_context(|| format!("初始化 SMTP TLS 参数失败: {}", self.smtp_host))?;
+        let password = self.password.resolve()?;
         let mailer = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&self.smtp_host)
             .port(self.smtp_port)
             .tls(Tls::Wrapper(tls))
-            .credentials(Credentials::new(self.user.clone(), self.password.clone()))
+            .credentials(Credentials::new(self.user.clone(), password))
             .timeout(Some(self.timeout))
             .build();
         timeout(self.timeout.saturating_mul(2), mailer.send(email))

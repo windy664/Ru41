@@ -115,6 +115,11 @@ pub enum Command {
         #[command(subcommand)]
         command: ScheduleCommand,
     },
+    /// 邮箱密码自动维护：ehall 申请 → 重置密码 → 网页改密 → 落盘。
+    MailPassword {
+        #[command(subcommand)]
+        command: MailPasswordCommand,
+    },
     /// 单进程引擎：一个进程里按调度跑多个定时任务（去容器化的运行形态）。
     ///
     /// 替代「一个功能一个 compose 容器」：进程只在后台跑，谁看护它
@@ -222,6 +227,20 @@ pub enum ScheduleCommand {
         /// 通知目标，仅 todo-remind 使用；缺省取 [notify] 默认出口。
         #[arg(long)]
         target: Option<String>,
+    },
+}
+
+/// 邮箱密码自动维护。
+#[derive(Subcommand)]
+pub enum MailPasswordCommand {
+    /// 跑一轮：密码可用就跳过；不可用则提交申请并尝试取回/改密。
+    Run {
+        /// 只检查与报告，不提交申请、不改密。
+        #[arg(long)]
+        dry_run: bool,
+        /// 现有密码可用也强制走一遍（申请 → 改密）。
+        #[arg(long)]
+        force: bool,
     },
 }
 

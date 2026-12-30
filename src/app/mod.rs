@@ -10,6 +10,9 @@ pub mod interactions;
 pub mod knowledge;
 #[cfg(feature = "mail")]
 pub mod mail_chat;
+/// 邮箱密码自动维护（ehall 申请 + 网页改密）；依赖 mail 适配器。
+#[cfg(feature = "mail")]
+pub mod mail_password;
 pub mod media;
 pub mod merge;
 pub mod messages;

@@ -243,6 +243,22 @@ impl EhallClient {
         Ok(body)
     }
 
+    /// 取 BPM 审批/规则页（`/bpm/rule?wf_num=...&wf_docunid=...`）。
+    /// 用于读取审批意见里平台回填的邮箱重置密码。
+    pub async fn bpm_rule_html(&self, wf_num: &str, doc_unid: &str) -> Result<String> {
+        let path = format!("/bpm/rule?wf_num={wf_num}&wf_docunid={doc_unid}");
+        self.get_authed_text(&path).await
+    }
+
+    /// 我发起的流程（「申请中」）：`data.list[].orunid` 即 BPM 的 `wf_docunid`。
+    pub async fn my_apply_tasks(&self, page_size: usize) -> Result<Value> {
+        let path = format!(
+            "/api/bpm/processes/tasks/apply?pageNum=1&pageSize={}",
+            page_size.clamp(1, 100)
+        );
+        self.get_json(&path).await
+    }
+
     /// 提交 BPM 表单。返回上游 JSON 文本。
     pub async fn bpm_submit(&self, pairs: &[(String, String)]) -> Result<String> {
         self.ensure_bpm().await?;
