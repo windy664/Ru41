@@ -254,10 +254,15 @@ impl ZhihuishuChatService {
             }
         });
         let text = match crypto.filter(|_| ru41_crypto::Identity::is_envelope(&message.text)) {
-            Some(identity) => identity
-                .open(&message.text, format!("zhs:{conversation_id}").as_bytes())
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                .unwrap_or_else(|_| "[加密消息：无法解密]".to_owned()),
+            Some(identity) => {
+                match identity.open(&message.text, format!("zhs:{conversation_id}").as_bytes()) {
+                    Ok(bytes) => {
+                        eprintln!("[zhihuishu] PQC 信封已解密（kid={}）", identity.kid());
+                        String::from_utf8_lossy(&bytes).into_owned()
+                    }
+                    Err(_) => "[加密消息：无法解密]".to_owned(),
+                }
+            }
             None => message.text,
         };
         ConversationMessage {
@@ -790,9 +795,17 @@ fn wire_text(
     text: &str,
 ) -> Result<String> {
     match (crypto, conversation_id.starts_with("@TGS#")) {
-        (Some(identity), true) => identity
-            .seal(text.as_bytes(), format!("zhs:{conversation_id}").as_bytes())
-            .context("PQC 加密失败，已拒绝发送明文"),
+        (Some(identity), true) => {
+            let sealed = identity
+                .seal(text.as_bytes(), format!("zhs:{conversation_id}").as_bytes())
+                .context("PQC 加密失败，已拒绝发送明文")?;
+            eprintln!(
+                "[zhihuishu] 自建群消息已加密（kid={}，{} 字节）",
+                identity.kid(),
+                sealed.len()
+            );
+            Ok(sealed)
+        }
         _ => Ok(text.to_owned()),
     }
 }

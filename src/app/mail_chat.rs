@@ -318,9 +318,18 @@ impl MessagingBackend for MailChatService {
                         }
                     }
                 }
-                identity
-                    .seal_multi(text.as_bytes(), aad.as_bytes(), &recipients)
-                    .context("PQC 加密失败，已拒绝发送明文")?
+                {
+                    let sealed = identity
+                        .seal_multi(text.as_bytes(), aad.as_bytes(), &recipients)
+                        .context("PQC 加密失败，已拒绝发送明文")?;
+                    eprintln!(
+                        "[mail] 内部邮件已加密（kid={}，收件人 {}，{} 字节）",
+                        identity.kid(),
+                        recipients.len(),
+                        sealed.len()
+                    );
+                    sealed
+                }
             }
             _ => text.to_owned(),
         };
@@ -480,10 +489,13 @@ fn to_conversation_message(
         ru41_crypto::Identity::is_envelope(&message.body_markdown),
     ) {
         let peer = message_peer(message, account).unwrap_or_default();
-        let text = identity
-            .open(&message.body_markdown, format!("mail:{peer}").as_bytes())
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or_else(|_| "[加密消息：无法解密]".to_owned());
+        let text = match identity.open(&message.body_markdown, format!("mail:{peer}").as_bytes()) {
+            Ok(bytes) => {
+                eprintln!("[mail] PQC 信封已解密（kid={}）", identity.kid());
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
+            Err(_) => "[加密消息：无法解密]".to_owned(),
+        };
         let mut copy = message.clone();
         copy.body_markdown = text;
         decrypted = Some(copy);
