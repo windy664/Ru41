@@ -15,7 +15,25 @@ ru41 = { path = "../..", default-features = false }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 移动端不能 dlopen（iOS 禁止；Android 也不该依赖 .so 分发），插件以 rlib
+# 编进来，通过 `plugins::register_static` 注册（与 crates/ru41-client 同一机制）。
+ru41-plugin-obsidian = { path = "../../plugins/obsidian", optional = true }
+ru41-plugin-jobs = { path = "../../plugins/jobs", optional = true }
+ru41-plugin-events = { path = "../../plugins/events", optional = true }
+ru41-plugin-papers = { path = "../../plugins/papers", optional = true }
+ru41-plugin-rss = { path = "../../plugins/rss", optional = true }
+
 rusqlite = { version = "0.40", features = ["bundled"] }
+
+[features]
+default = []
+static-plugins = [
+  "dep:ru41-plugin-obsidian",
+  "dep:ru41-plugin-jobs",
+  "dep:ru41-plugin-events",
+  "dep:ru41-plugin-papers",
+  "dep:ru41-plugin-rss",
+]
 
 [dev-dependencies]
 tempfile = "3"

@@ -226,7 +226,7 @@ jobs:
           export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
           cargo +"$RUST_VERSION" rustc --locked --release \
             --manifest-path crates/ru41-ffi/Cargo.toml \
-            --lib --crate-type cdylib --target "$triple"
+            --lib --crate-type cdylib --target "$triple" --features static-plugins
       - name: check symbols + 16KB page (android)
         if: matrix.target != 'apple-ios'
         shell: bash
@@ -261,7 +261,7 @@ jobs:
           for triple in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios; do
             cargo +"$RUST_VERSION" rustc --locked --release \
               --manifest-path crates/ru41-ffi/Cargo.toml \
-              --lib --crate-type staticlib --target "$triple"
+              --lib --crate-type staticlib --target "$triple" --features static-plugins
           done
           mkdir -p crates/ru41-ffi/target/ios-sim/release
           lipo -create \

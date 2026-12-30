@@ -176,6 +176,19 @@ fn open_state(config_json: Option<&str>) -> Result<Arc<HandleState>, FfiError> {
     let todo_offset_minutes = i64::from(todo_options.offset_seconds) / 60;
     let default_backend = config.agent.default_backend().to_owned();
 
+    // 移动端静态插件：不走 dlopen（iOS 不允许），rlib 直接编进来。
+    #[cfg(feature = "static-plugins")]
+    {
+        let registered = ru41::plugins::register_static(&[
+            &ru41_plugin_obsidian::DEF,
+            &ru41_plugin_jobs::DEF,
+            &ru41_plugin_events::DEF,
+            &ru41_plugin_papers::DEF,
+            &ru41_plugin_rss::DEF,
+        ]);
+        eprintln!("[ffi] 静态插件 {registered} 个已注册");
+    }
+
     let ru41 = Ru41::builder()
         .config(config)
         .config_path(config_path)

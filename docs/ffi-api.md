@@ -448,6 +448,14 @@ v2 改为：
   `ru41_call` / `ru41_close` / `ru41_unsubscribe`。
 - `ru41_unsubscribe` 会等待正在执行的回调返回；不要在回调内调用。
 
+## 9.x 移动端静态插件（`static-plugins`）
+
+iOS 不允许 `dlopen`，Android 也不该依赖 `.so` 分发。`crates/ru41-ffi` 提供
+`--features static-plugins`：把 obsidian / jobs / events / papers / rss 五个插件以
+rlib 编进来，`ru41_open` 时通过 `ru41::plugins::register_static` 注册
+（与 `crates/ru41-client` 同一机制）。默认关闭；CI 的 `mobile / *` 两个 leg 都用
+这个 feature 编，保证「移动端插件也能跨平台过编译」。
+
 ## 10. 平台形态
 
 | 平台 | 产物 | 链接方式 | 注意 |

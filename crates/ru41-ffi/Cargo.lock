@@ -4410,6 +4410,11 @@ dependencies = [
  "anyhow",
  "axum",
  "ru41",
+ "ru41-plugin-events",
+ "ru41-plugin-jobs",
+ "ru41-plugin-obsidian",
+ "ru41-plugin-papers",
+ "ru41-plugin-rss",
  "rusqlite",
  "serde",
  "serde_json",
@@ -4426,6 +4431,85 @@ dependencies = [
  "chrono",
  "futures-util",
  "schemars 0.8.22",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "ru41-plugin-events"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "regex",
+ "reqwest 0.12.28",
+ "ru41",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "ru41-plugin-jobs"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "futures-util",
+ "regex",
+ "reqwest 0.12.28",
+ "ru41",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "ru41-plugin-obsidian"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "futures-util",
+ "regex",
+ "reqwest 0.12.28",
+ "ru41",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "ru41-plugin-papers"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "futures-util",
+ "quick-xml",
+ "regex",
+ "reqwest 0.12.28",
+ "ru41",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "ru41-plugin-rss"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "futures-util",
+ "regex",
+ "reqwest 0.12.28",
+ "ru41",
  "serde",
  "serde_json",
  "tokio",
