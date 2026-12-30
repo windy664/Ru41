@@ -152,7 +152,7 @@ jobs:
   #   （lipo 合成一个）打成 XCFramework。
   mobile:
     name: mobile / ${{ matrix.asset }}
-    needs: [secret-scan, check, plugins]
+    needs: [secret-scan, check]
     if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
@@ -328,7 +328,7 @@ jobs:
   # 与 check 并行；盯部署进度时只等这个节点即可，不必等 cli。
   image:
     name: image
-    needs: [secret-scan, check, plugins]
+    needs: [secret-scan, check]
     if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/')
     permissions:
       contents: read
@@ -432,7 +432,7 @@ jobs:
   # 与 image 同层、并行起跑：三平台安装包是终端产物，不参与 release 的闸门。
   cli:
     name: cli / ${{ matrix.asset }}
-    needs: [secret-scan, check, plugins]
+    needs: [secret-scan, check]
     if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
