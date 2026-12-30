@@ -32,9 +32,10 @@ const PLATFORM: &str = "mail";
 /// 邮件比聊天慢：一轮全量拉取后缓存一分钟。
 const POOL_TTL: Duration = Duration::from_secs(60);
 
-/// local part 命中即整封屏蔽：系统通知地址，任何域都算。
+/// local part 命中才整封屏蔽：只针对 noreply 系统通知，任何域都算。
 /// 亿邮实测有 `mail-noreply@snail.gzus.edu.cn` 与 `mail-noreply@smail.gzus.edu.cn`。
-const BLOCKED_LOCAL_PARTS: &[&str] = &["postmaster", "mail-noreply"];
+/// **postmaster 不整封屏蔽**：邮件照常进消息接口，只剥掉正文里的群发声明。
+const BLOCKED_LOCAL_PARTS: &[&str] = &["mail-noreply"];
 
 /// 这个地址是不是被屏蔽的发件人/收件人。
 pub fn is_blocked_address(email: &str) -> bool {
@@ -315,7 +316,7 @@ fn conversations_from(pool: &[MailMessage], account: &MailAccount) -> Vec<Conver
 }
 
 /// 取一封邮件的「通信对象」：收到的取发件人，发出的取第一个本校收件人。
-/// 被屏蔽的发件人（mail-noreply / postmaster）整封不进消息接口。
+/// 被屏蔽的 noreply 发件人整封不进消息接口（postmaster 不屏蔽，只剥正文声明）。
 fn message_peer(message: &MailMessage, account: &MailAccount) -> Option<String> {
     let own = account.user.trim().to_ascii_lowercase();
     let pick = |addresses: &[MailAddress]| -> Option<String> {
@@ -605,7 +606,7 @@ mod tests {
     }
 
     #[test]
-    fn blocked_senders_are_not_conversations() {
+    fn only_noreply_senders_are_fully_blocked() {
         let account = account();
         let pool = vec![
             message(
@@ -629,19 +630,11 @@ mod tests {
                 "INBOX",
                 "Postmaster@gzus.edu.cn",
                 &account.user,
-                2,
-                false,
-            ),
-            message(
-                "INBOX:4",
-                "INBOX",
-                "postmaster@mail.seig.edu.cn",
-                &account.user,
                 3,
                 false,
             ),
             message(
-                "INBOX:5",
+                "INBOX:4",
                 "INBOX",
                 "teacher@gzus.edu.cn",
                 &account.user,
@@ -655,13 +648,12 @@ mod tests {
                 .iter()
                 .map(|conversation| conversation.id.as_str())
                 .collect::<Vec<_>>(),
-            vec!["teacher@gzus.edu.cn"]
+            vec!["teacher@gzus.edu.cn", "postmaster@gzus.edu.cn"]
         );
         for blocked in [
             "mail-noreply@snail.gzus.edu.cn",
             "mail-noreply@smail.gzus.edu.cn",
-            "postmaster@gzus.edu.cn",
-            "Postmaster@mail.seig.edu.cn",
+            "Mail-NoReply@gzus.edu.cn",
         ] {
             assert!(
                 message_peer(
@@ -671,10 +663,41 @@ mod tests {
                 .is_none()
             );
         }
+        // postmaster 只过滤正文声明，不整封屏蔽。
+        assert_eq!(
+            message_peer(
+                &message(
+                    "y",
+                    "INBOX",
+                    "postmaster@mail.seig.edu.cn",
+                    &account.user,
+                    1,
+                    false
+                ),
+                &account
+            ),
+            None,
+            "外域 postmaster 仍受域过滤限制（不是发件人屏蔽）"
+        );
+        assert_eq!(
+            message_peer(
+                &message(
+                    "z",
+                    "INBOX",
+                    "postmaster@gzus.edu.cn",
+                    &account.user,
+                    1,
+                    false
+                ),
+                &account
+            )
+            .as_deref(),
+            Some("postmaster@gzus.edu.cn")
+        );
     }
 
     #[test]
-    fn blocked_addresses_cannot_be_mail_targets() {
+    fn noreply_cannot_be_a_mail_target_but_postmaster_can() {
         let service = MailChatService {
             account: account(),
             media: Arc::new(MediaRegistry::new()),
@@ -690,7 +713,7 @@ mod tests {
                 .ensure_allowed("mail-noreply@smail.gzus.edu.cn")
                 .is_err()
         );
-        assert!(service.ensure_allowed("postmaster@gzus.edu.cn").is_err());
+        assert!(service.ensure_allowed("postmaster@gzus.edu.cn").is_ok());
         assert!(!is_blocked_address("teacher@gzus.edu.cn"));
     }
 

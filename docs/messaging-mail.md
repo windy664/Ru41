@@ -44,16 +44,13 @@
 「该邮件为群发邮件，若有疑问请直接与落款部门联系：」，从这一行起到结尾
 （含教务/财务/学生处等落款部门与邮箱清单）都不进气泡，紧邻的分隔线也一并丢掉。
 
-## 发件人屏蔽
+## 发件人屏蔽：只针对 mail-noreply
 
-以下邮件**整封不进消息接口**（不产生会话、不出现在历史/找人里，
-也不能作为发信对象）：
+`mail-noreply@...`（任何域；亿邮实测有 `snail.gzus.edu.cn` 与 `smail.gzus.edu.cn`）
+的邮件**整封不进消息接口**（不产生会话、不出现在历史/找人里，也不能作为发信对象）。
 
-- `mail-noreply@...`（任何域；亿邮实测有 `snail.gzus.edu.cn` 与 `smail.gzus.edu.cn`）；
-- 任何域里 **local part 为 `postmaster`** 的地址（如 `Postmaster@gzus.edu.cn`、
-  `postmaster@mail.seig.edu.cn`）。
-
-两者都按 local part 判定，与域无关。
+**postmaster 不整封屏蔽**：邮件照常进消息接口，只是正文里的群发声明会被剥掉
+（见上）。屏蔽按 local part 判定，与域无关。
 
 ## 附件：真 media token + 按类型给 kind
 
@@ -142,5 +139,5 @@ RU41_MAIL_USER='...' RU41_MAIL_PASSWORD='...' \
 2026-12-29 实测（`ccf2610@smail.gzus.edu.cn`）：收件箱+已发送 187 封，
 本校域会话 3 个（Postmaster / mail-noreply / chkcode），
 HTML 营销邮件转 Markdown 后不再带 CSS，外域（HSBC / Springer）不进消息接口。
-2026-12-30 起 Postmaster / mail-noreply 已被整封屏蔽（会话只剩 chkcode 这类真实对象），
+2026-12-30 起 mail-noreply 已被整封屏蔽（会话只剩 chkcode / Postmaster 这类真实对象），
 群发邮件尾部声明被剥掉，附件开始给 media token（首附件）。
