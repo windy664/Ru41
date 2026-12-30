@@ -32,11 +32,9 @@ const PLATFORM: &str = "mail";
 /// 邮件比聊天慢：一轮全量拉取后缓存一分钟。
 const POOL_TTL: Duration = Duration::from_secs(60);
 
-/// 一律不进消息接口的发件地址（精确匹配，比较时转小写）。
-const BLOCKED_SENDERS: &[&str] = &["mail-noreply@snail.gzus.edu.cn"];
-
-/// 任何域的 postmaster 都是系统通知，同样整封屏蔽。
-const BLOCKED_LOCAL_PARTS: &[&str] = &["postmaster"];
+/// local part 命中即整封屏蔽：系统通知地址，任何域都算。
+/// 亿邮实测有 `mail-noreply@snail.gzus.edu.cn` 与 `mail-noreply@smail.gzus.edu.cn`。
+const BLOCKED_LOCAL_PARTS: &[&str] = &["postmaster", "mail-noreply"];
 
 /// 这个地址是不是被屏蔽的发件人/收件人。
 pub fn is_blocked_address(email: &str) -> bool {
@@ -45,7 +43,7 @@ pub fn is_blocked_address(email: &str) -> bool {
         .rsplit_once('@')
         .map(|(local, _)| local)
         .unwrap_or(email.as_str());
-    BLOCKED_SENDERS.contains(&email.as_str()) || BLOCKED_LOCAL_PARTS.contains(&local)
+    BLOCKED_LOCAL_PARTS.contains(&local)
 }
 
 /// 邮箱消息后端。
@@ -621,7 +619,7 @@ mod tests {
             message(
                 "INBOX:2",
                 "INBOX",
-                "Postmaster@gzus.edu.cn",
+                "mail-noreply@smail.gzus.edu.cn",
                 &account.user,
                 2,
                 false,
@@ -629,13 +627,21 @@ mod tests {
             message(
                 "INBOX:3",
                 "INBOX",
+                "Postmaster@gzus.edu.cn",
+                &account.user,
+                2,
+                false,
+            ),
+            message(
+                "INBOX:4",
+                "INBOX",
                 "postmaster@mail.seig.edu.cn",
                 &account.user,
                 3,
                 false,
             ),
             message(
-                "INBOX:4",
+                "INBOX:5",
                 "INBOX",
                 "teacher@gzus.edu.cn",
                 &account.user,
@@ -653,6 +659,7 @@ mod tests {
         );
         for blocked in [
             "mail-noreply@snail.gzus.edu.cn",
+            "mail-noreply@smail.gzus.edu.cn",
             "postmaster@gzus.edu.cn",
             "Postmaster@mail.seig.edu.cn",
         ] {
@@ -676,6 +683,11 @@ mod tests {
         assert!(
             service
                 .ensure_allowed("mail-noreply@snail.gzus.edu.cn")
+                .is_err()
+        );
+        assert!(
+            service
+                .ensure_allowed("mail-noreply@smail.gzus.edu.cn")
                 .is_err()
         );
         assert!(service.ensure_allowed("postmaster@gzus.edu.cn").is_err());

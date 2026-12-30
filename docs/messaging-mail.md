@@ -49,9 +49,11 @@
 以下邮件**整封不进消息接口**（不产生会话、不出现在历史/找人里，
 也不能作为发信对象）：
 
-- `mail-noreply@snail.gzus.edu.cn`（精确地址）；
+- `mail-noreply@...`（任何域；亿邮实测有 `snail.gzus.edu.cn` 与 `smail.gzus.edu.cn`）；
 - 任何域里 **local part 为 `postmaster`** 的地址（如 `Postmaster@gzus.edu.cn`、
   `postmaster@mail.seig.edu.cn`）。
+
+两者都按 local part 判定，与域无关。
 
 ## 附件：真 media token + 按类型给 kind
 
