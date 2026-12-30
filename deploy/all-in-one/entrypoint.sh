@@ -49,7 +49,12 @@ log "config=$CONFIG db=$DB services=$ENABLED"
 log "tools: $(command -v chromium || echo no-chromium) / $(command -v Xvfb || echo no-xvfb) / $(command -v ffmpeg || echo no-ffmpeg)"
 
 if enabled serve; then
-  spawn serve ru41 serve --listen "$LISTEN" --qq
+  serve_args=(serve --listen "$LISTEN")
+  # CI 冒烟没有 QQ 凭证；RU41_ALL_QQ=0 时只起 API/worker/通知。
+  if [ "${RU41_ALL_QQ:-1}" = "1" ]; then
+    serve_args+=(--qq)
+  fi
+  spawn serve ru41 "${serve_args[@]}"
 fi
 if enabled engine; then
   spawn engine ru41 engine run --jobs "$JOBS"

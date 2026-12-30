@@ -77,6 +77,20 @@ docker compose -f deploy/all-in-one/compose.yaml down
 systemctl --user enable --now <上面那一串 unit>
 ```
 
+## CI 测试（GitHub Actions）
+
+`ci.yml` 的 `all-in-one / linux` job（`needs: [image]`）会在 GitHub runner 上：
+
+1. 以本次 commit 的官方镜像（`ghcr.io/windy664/ru41:<sha>`）为基础构建 `ru41-all:ci`；
+2. 检查镜像内容（`ru41` / `browserd` / `sidecar` / `zhs-brush` / `chromium` / `Xvfb` /
+   `ffmpeg` / ASR venv 依赖）；
+3. 用 `ru41.example.toml` 加载插件（`schedule list`）；
+4. 真起 `serve`（`RU41_ALL_QQ=0`）并请求 `/api/v1/tasks` 断言 200；
+5. 真起 `browserd` 并请求 `/health` 断言 200。
+
+跨平台用户态镜像**不在**这里跑：Windows 容器只能运行在 Windows 宿主，Android
+容器需要专门的用户态基础镜像。
+
 ## 注意
 
 - **不要同时跑容器和 systemd unit**：两个 serve 会抢 QQ 网关，两个 engine 会
