@@ -1,0 +1,20 @@
+[package]
+name = "ru41-signal"
+version = "0.1.0"
+edition = "2024"
+description = "Ru41 的 Signal 1:1 会话封装（PQXDH，含文件持久化）"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+base64 = "0.22"
+libsignal-protocol = { git = "https://github.com/signalapp/libsignal", rev = "8e12b1526f34313ca1d5a59dcea355e47caecde8", package = "libsignal-protocol" }
+rand = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "time"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -5,6 +5,7 @@ edition = "2024"
 description = "Personal automation assistant built with Rust and Codex"
 repository = "https://github.com/windy664/Ru41"
 publish = false
+license = "AGPL-3.0-only"
 
 [[bin]]
 name = "ru41"
