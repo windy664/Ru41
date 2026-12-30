@@ -117,32 +117,34 @@ impl MailPasswordService {
             }));
         }
 
-        let mut last_error = None;
-        for candidate in candidates {
-            match self.adopt(&candidate).await {
-                Ok(outcome) => {
-                    self.clear_pending()?;
-                    return Ok(json!({
-                        "status": "rotated",
-                        "doc_unid": pending.doc_unid,
-                        "password_file": outcome.password_file,
-                        "secret_id": outcome.secret_id,
-                        "changed": outcome.changed,
-                        "standalone_closed": outcome.standalone_closed,
-                        "message": "邮箱密码已更新并落盘",
-                    }));
-                }
-                Err(error) => {
-                    last_error = Some(format!("{error:#}"));
-                }
+        // 每轮只试一个候选：亿邮连续输错 3 次会锁号，宁可下一轮再试。
+        let Some(candidate) = candidates.first() else {
+            return Ok(json!({
+                "status": "waiting",
+                "doc_unid": pending.doc_unid,
+                "message": "审批意见里还没有可用的重置密码",
+            }));
+        };
+        match self.adopt(candidate).await {
+            Ok(outcome) => {
+                self.clear_pending()?;
+                Ok(json!({
+                    "status": "rotated",
+                    "doc_unid": pending.doc_unid,
+                    "password_file": outcome.password_file,
+                    "secret_id": outcome.secret_id,
+                    "changed": outcome.changed,
+                    "standalone_closed": outcome.standalone_closed,
+                    "message": "邮箱密码已更新并落盘",
+                }))
             }
+            Err(error) => Ok(json!({
+                "status": "waiting",
+                "doc_unid": pending.doc_unid,
+                "message": "候选密码登录不上，下一轮重试（不重复尝试，避免锁号）",
+                "error": format!("{error:#}"),
+            })),
         }
-        Ok(json!({
-            "status": "waiting",
-            "doc_unid": pending.doc_unid,
-            "message": "取到候选密码但都登录不上，下一轮重试",
-            "error": last_error,
-        }))
     }
 
     /// 提交「修改邮箱密码申请」，返回 pending 状态。
@@ -203,7 +205,7 @@ impl MailPasswordService {
             .ehall
             .my_apply_tasks(30)
             .await
-            .map(|value| newest_apply_docunids(&value, AFFAIR_NAME, 8))
+            .map(|value| newest_apply_docunids(&value, AFFAIR_NAME, pending.submitted_at, 8))
             .unwrap_or_default();
         for doc in listed {
             if doc == pending.doc_unid || out.contains(&doc) {
@@ -369,7 +371,12 @@ pub fn extract_password_from_rule_html(html: &str) -> Option<String> {
 }
 
 /// 「我发起的流程」里指定事项的最新 `orunid`（= `wf_docunid`），按创建时间倒序。
-pub fn newest_apply_docunids(value: &Value, process_name: &str, limit: usize) -> Vec<String> {
+pub fn newest_apply_docunids(
+    value: &Value,
+    process_name: &str,
+    since: i64,
+    limit: usize,
+) -> Vec<String> {
     let mut rows: Vec<(String, String)> = value["data"]["list"]
         .as_array()
         .into_iter()
@@ -381,11 +388,23 @@ pub fn newest_apply_docunids(value: &Value, process_name: &str, limit: usize) ->
                 return None;
             }
             let created = row["createTime"].as_str().unwrap_or_default().to_owned();
+            let created_at = parse_apply_time(&created)?;
+            // 只认本次提交之后的申请：老申请里的重置密码早已作废，
+            // 拿去登录只会白白消耗「连错 3 次锁号」的额度。
+            if created_at < since.saturating_sub(600) {
+                return None;
+            }
             Some((created, doc))
         })
         .collect();
     rows.sort_by(|a, b| b.0.cmp(&a.0));
     rows.into_iter().map(|(_, doc)| doc).take(limit).collect()
+}
+
+/// ehall `createTime`（`YYYY-MM-DD HH:MM`，东八区）→ Unix 秒。
+fn parse_apply_time(text: &str) -> Option<i64> {
+    let naive = chrono::NaiveDateTime::parse_from_str(text.trim(), "%Y-%m-%d %H:%M").ok()?;
+    Some(naive.and_utc().timestamp() - 8 * 3600)
 }
 
 /// HTML → 纯文本（去 script/style、解常见实体、压空白）。
@@ -508,11 +527,18 @@ mod tests {
             {"processName": "其他事项", "orunid": "skip", "createTime": "2026-03-01 08:00"},
             {"processName": "修改邮箱密码申请", "orunid": "new", "createTime": "2026-12-23 22:12"},
         ]}});
+        let since = parse_apply_time("2025-12-01 00:00").unwrap();
         assert_eq!(
-            newest_apply_docunids(&value, AFFAIR_NAME, 5),
+            newest_apply_docunids(&value, AFFAIR_NAME, since, 5),
             vec!["new".to_owned(), "old".to_owned()]
         );
-        assert!(newest_apply_docunids(&json!({}), AFFAIR_NAME, 5).is_empty());
+        // 本次提交之后的申请才算候选；更早的整条丢掉。
+        let later = parse_apply_time("2026-12-01 00:00").unwrap();
+        assert_eq!(
+            newest_apply_docunids(&value, AFFAIR_NAME, later, 5),
+            vec!["new".to_owned()]
+        );
+        assert!(newest_apply_docunids(&json!({}), AFFAIR_NAME, 0, 5).is_empty());
     }
 
     #[test]
