@@ -16,11 +16,11 @@ pub mod embedding;
 /// 学校邮箱（亿邮）协议适配：IMAP 收信 / SMTP 发信。
 #[cfg(feature = "mail")]
 pub mod mail;
+pub mod notes;
+pub mod qr;
 /// 亿邮网页端（登录/独立密码/改密）HTTP 适配，邮件自动改密用。
 #[cfg(feature = "mail")]
 pub mod smail;
-pub mod notes;
-pub mod qr;
 pub mod sources;
 /// Vault 适配器：ports::Vault 的 git 工作副本实现。
 pub mod vault;
