@@ -678,12 +678,7 @@ impl MessagingBackend for ZhihuishuChatService {
         let sig = self.client.user_sig()?;
         let peer = self.peer_id(conversation_id).to_owned();
         // 自建群（`@TGS#…`）走 PQC 信封；课程群保持明文（官方前端要能读）。
-        let body = match (&self.crypto, conversation_id.starts_with("@TGS#")) {
-            (Some(identity), true) => identity
-                .seal(text.as_bytes(), format!("zhs:{conversation_id}").as_bytes())
-                .context("PQC 加密失败，已拒绝发送明文")?,
-            _ => text.to_owned(),
-        };
+        let body = wire_text(self.crypto.as_deref(), conversation_id, text)?;
         let direct = self.is_direct_peer(conversation_id);
         let ack = block_on(async move {
             let mut connection = TimConnection::connect(&user, &sig).await?;
@@ -788,9 +783,37 @@ impl MessagingBackend for ZhihuishuChatService {
     }
 }
 
+/// 出站文本：自建群（`@TGS#…`）走 PQC 信封，其余保持明文。
+fn wire_text(
+    crypto: Option<&ru41_crypto::Identity>,
+    conversation_id: &str,
+    text: &str,
+) -> Result<String> {
+    match (crypto, conversation_id.starts_with("@TGS#")) {
+        (Some(identity), true) => identity
+            .seal(text.as_bytes(), format!("zhs:{conversation_id}").as_bytes())
+            .context("PQC 加密失败，已拒绝发送明文"),
+        _ => Ok(text.to_owned()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn self_group_is_encrypted_course_group_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let identity = ru41_crypto::Identity::load_or_create(dir.path().join("id.json")).unwrap();
+        let sealed = wire_text(Some(&identity), "@TGS#1IG5LOLVB", "机密指令").unwrap();
+        assert!(ru41_crypto::Identity::is_envelope(&sealed));
+        let opened = identity.open(&sealed, b"zhs:@TGS#1IG5LOLVB").unwrap();
+        assert_eq!(String::from_utf8(opened).unwrap(), "机密指令");
+
+        let plain = wire_text(Some(&identity), "bO5dFwhYGO", "课程群消息").unwrap();
+        assert_eq!(plain, "课程群消息");
+        assert!(!ru41_crypto::Identity::is_envelope(&plain));
+    }
 
     #[test]
     fn default_cookie_path_uses_home() {
