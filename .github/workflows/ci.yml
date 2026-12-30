@@ -269,7 +269,16 @@ jobs:
             crates/ru41-ffi/target/x86_64-apple-ios/release/libru41_ffi.a \
             -output crates/ru41-ffi/target/ios-sim/release/libru41_ffi.a
           ls -lh crates/ru41-ffi/target/aarch64-apple-ios/release/libru41_ffi.a
-          nm -gU crates/ru41-ffi/target/aarch64-apple-ios/release/libru41_ffi.a > /tmp/ios-symbols.txt
+          # Apple nm(LLVM21) 读不了 rustc 1.99(LLVM23) 的目标文件属性
+          # （Not an int attribute / Unknown attribute kind）。用 rust 自带 llvm-nm。
+          rustup component add llvm-tools-preview --toolchain "$RUST_VERSION"
+          host="$(rustc +"$RUST_VERSION" -vV | sed -n 's/^host: //p')"
+          llvm_nm="$(rustc +"$RUST_VERSION" --print sysroot)/lib/rustlib/$host/bin/llvm-nm"
+          if [ -x "$llvm_nm" ]; then
+            "$llvm_nm" -gU crates/ru41-ffi/target/aarch64-apple-ios/release/libru41_ffi.a > /tmp/ios-symbols.txt
+          else
+            nm -gU crates/ru41-ffi/target/aarch64-apple-ios/release/libru41_ffi.a > /tmp/ios-symbols.txt || true
+          fi
           grep -qw '_ru41_open' /tmp/ios-symbols.txt
           grep -qw '_ru41_call' /tmp/ios-symbols.txt
       - name: xcframework (ios)
@@ -736,6 +745,11 @@ jobs:
         with:
           repository: windy664/GZSpace
           ref: main
+      - uses: actions/setup-java@v4
+        if: matrix.asset == 'android'
+        with:
+          distribution: temurin
+          java-version: "21"
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -745,7 +759,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libsecret-1-dev
+            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libsecret-1-dev \
+            libwebkit2gtk-4.1-dev
       - name: pub get
         run: flutter pub get
       - name: build (linux)
@@ -761,7 +776,9 @@ jobs:
         run: flutter build macos --release
       - name: build (android)
         if: matrix.asset == 'android'
-        run: flutter build apk --release
+        run: |
+          flutter config --jdk-dir "$JAVA_HOME"
+          flutter build apk --release
       - name: build (ios)
         if: matrix.asset == 'ios'
         run: flutter build ios --release --no-codesign

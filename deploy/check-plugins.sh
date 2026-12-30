@@ -103,7 +103,7 @@ case "$mode" in
     done
     ;;
   *)
-    echo "未知模式: $mode（只支持 check / build / build-all）" >&2
+    echo "未知模式: ${mode}（只支持 check / build / build-all）" >&2
     exit 2
     ;;
 esac
