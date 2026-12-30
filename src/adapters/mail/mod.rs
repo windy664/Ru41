@@ -67,6 +67,17 @@ enum MailPassword {
 
 impl MailPassword {
     fn resolve(&self) -> Result<String> {
+        #[cfg(test)]
+        if let Self::Value(value) = self {
+            return Ok(value.clone());
+        }
+        // 自动改密写文件后必须**不重启**就生效：环境变量来源也动态让位给文件。
+        let auto = password_file_path();
+        if let Ok(value) = std::fs::read_to_string(&auto)
+            && !value.trim().is_empty()
+        {
+            return Ok(value.trim().to_owned());
+        }
         let value = match self {
             #[cfg(test)]
             Self::Value(value) => value.clone(),
