@@ -19,3 +19,10 @@
 /plugins/.cargo/
 /plugins/target-plugins/
 /plugins/*/target*/
+
+# 单容器全栈镜像需要 deploy/all-in-one 与 paraformer 的 server.py
+/deploy/*
+!/deploy/all-in-one/
+!/deploy/paraformer/
+# 伴生 crate 的本地 target 不进构建上下文
+/crates/*/target/

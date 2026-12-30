@@ -1,0 +1,40 @@
+# Ru41 单容器全栈：宿主机只有这一层容器，里面跑整个端。
+#
+# 用法（仓库根目录）：
+#   docker compose -f deploy/all-in-one/compose.yaml up -d --build
+#
+# 平移到别的平台时只改 BASE（Linux / Android 用户态 / Windows 用户态的
+# 同源镜像）——容器内部仍然是同一个 entrypoint 与同一套二进制。
+services:
+  all:
+    image: ru41-all:${RU41_ALL_TAG:-local}
+    build:
+      context: ../..
+      dockerfile: deploy/all-in-one/Dockerfile
+      args:
+        # 必须与宿主机代码同源（ru41 + 插件 + 技能都在这个镜像里）。
+        BASE: ${RU41_BASE_IMAGE:-ghcr.io/windy664/ru41:latest}
+    network_mode: host
+    init: true
+    # Chromium 在默认 64MB /dev/shm 下容易崩，给大一点。
+    shm_size: 512m
+    restart: unless-stopped
+    stop_grace_period: 60s
+    # 与宿主机 windy2 同 UID，挂载的 home/data 才不用改属主。
+    user: "${RU41_UID:-1000}:${RU41_GID:-1000}"
+    env_file:
+      - /etc/ru41/all.env
+    volumes:
+      # 配置只挂文件/插件配置目录，别整目录挂：/etc/ru41/plugins 是镜像里的
+      # 同源插件，被宿主机目录盖住就会 ABI 不匹配。
+      - /etc/ru41/ru41.toml:/etc/ru41/ru41.toml:ro
+      - /etc/ru41/plugins.d:/etc/ru41/plugins.d:ro
+      # 状态库、运行目录、会话（/data 在宿主是符号链接，这里写真实路径）
+      - /home/windy2/ru41-mimo-smoke/data:/data
+      # 整个 home：git 凭据、ssh、sidecar cookies、vault 等绝对路径都在这
+      - /home/windy2:/home/windy2
+      - /home/windy2/obsidian-vault:/vault
+      # 博客仓库（宿主 /blog 是指向 home 的符号链接，用真实路径）
+      - /home/windy2/blog:/blog
+      # 本地 ASR 模型（305MB，数据不进镜像）
+      - /home/windy2/ru41-asr/models:/models:ro
