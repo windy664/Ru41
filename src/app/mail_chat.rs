@@ -6,7 +6,7 @@
 //! `/api/v1/messages/{platform}/...`。
 //!
 //! 只放本校域（`[mail].domains`，默认 `gzus.edu.cn`）的邮件进来：
-//! 外域邮件、自己发给自己的邮件都不产生会话。
+//! 外域邮件不产生会话；自己发给自己是「多设备传输」会话（手机 ↔ 电脑）。
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -445,7 +445,7 @@ fn message_peer(message: &MailMessage, account: &MailAccount) -> Option<String> 
                     && crate::bootstrap::config::mail_domain_allowed(email, &account.domains)
             })
     };
-    if message.outgoing {
+    let peer = if message.outgoing {
         pick(&message.to).or_else(|| pick(&message.from))
     } else {
         if message
@@ -456,7 +456,21 @@ fn message_peer(message: &MailMessage, account: &MailAccount) -> Option<String> 
             return None;
         }
         pick(&message.from).or_else(|| pick(&message.to))
-    }
+    };
+    // 自己发给自己 = 多设备传输通道（手机 ↔ 电脑），单独成一个会话。
+    // 只在自己确实参与收发时成立：发出的信 to 里有自己，或收到的信 from 是自己。
+    let self_edge = if message.outgoing {
+        message
+            .to
+            .iter()
+            .any(|address| address.email.trim().eq_ignore_ascii_case(&own))
+    } else {
+        message
+            .from
+            .iter()
+            .any(|address| address.email.trim().eq_ignore_ascii_case(&own))
+    };
+    peer.or_else(|| self_edge.then_some(own.clone()))
 }
 
 /// 某地址在最近邮件里出现过的显示名（优先带名字的那条）。
@@ -705,15 +719,6 @@ mod tests {
                 9_000,
                 false,
             ),
-            // 自己发给自己不产生会话。
-            message(
-                "INBOX:4",
-                "INBOX",
-                &account.user,
-                &account.user,
-                9_500,
-                false,
-            ),
         ];
         let conversations = conversations_from(&pool, &account);
         assert_eq!(
@@ -725,6 +730,26 @@ mod tests {
         );
         assert_eq!(conversations[0].kind, ConversationKind::Direct);
         assert_eq!(conversations[0].member_count, Some(2));
+    }
+
+    #[test]
+    fn self_mail_creates_self_conversation() {
+        let account = account();
+        let pool = vec![message(
+            "Sent:9",
+            "Sent",
+            &account.user,
+            &account.user,
+            9_500,
+            true,
+        )];
+        let conversations = conversations_from(&pool, &account);
+        assert_eq!(conversations.len(), 1);
+        assert_eq!(conversations[0].id, account.user.to_ascii_lowercase());
+        assert_eq!(
+            message_peer(&pool[0], &account).as_deref(),
+            Some(account.user.to_ascii_lowercase().as_str())
+        );
     }
 
     #[test]
