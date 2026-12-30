@@ -28,8 +28,8 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hkdf::Hkdf;
-use ml_kem::kem::DecapsulationKey;
 use ml_kem::kem::{Decapsulate, Encapsulate};
+use ml_kem::kem::{DecapsulationKey, EncapsulationKey};
 use ml_kem::{EncodedSizeUser, KemCore, MlKem768, MlKem768Params};
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
@@ -201,7 +201,7 @@ impl Identity {
             .encapsulate(&mut rng)
             .map_err(|_| anyhow!("ML-KEM 封装失败"))?;
         let x_ss = eph.diffie_hellman(&PublicKey::from(&self.x_sk));
-        let key = derive_key(x_ss.as_bytes(), kem_ss.as_slice())?;
+        let key = derive_key(x_ss.as_bytes(), kem_ss.as_slice(), HKDF_INFO)?;
 
         let mut nonce = [0u8; 24];
         rng.fill_bytes(&mut nonce);
@@ -241,7 +241,13 @@ impl Identity {
             .trim()
             .strip_prefix(PREFIX)
             .ok_or_else(|| anyhow!("不是 ru41 加密信封"))?;
-        let env: Envelope = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(body)?)?;
+        let raw = URL_SAFE_NO_PAD.decode(body)?;
+        if let Ok(env2) = serde_json::from_slice::<Envelope2>(&raw)
+            && env2.v == 2
+        {
+            return self.open_multi(&env2, aad);
+        }
+        let env: Envelope = serde_json::from_slice(&raw)?;
         ensure!(env.v == 1, "不支持的信封版本: {}", env.v);
         ensure!(env.alg == ALG, "不支持的算法: {}", env.alg);
         ensure!(env.kid == self.kid, "信封不是发给本设备的（kid 不匹配）");
@@ -277,7 +283,7 @@ impl Identity {
             .decapsulate(&kem_ct)
             .map_err(|_| anyhow!("ML-KEM 解封装失败"))?;
         let x_ss = self.x_sk.diffie_hellman(&PublicKey::from(eph));
-        let key = derive_key(x_ss.as_bytes(), kem_ss.as_slice())?;
+        let key = derive_key(x_ss.as_bytes(), kem_ss.as_slice(), HKDF_INFO)?;
         let nonce: [u8; 24] = URL_SAFE_NO_PAD
             .decode(&env.nonce)?
             .as_slice()
@@ -301,13 +307,13 @@ impl Identity {
     }
 }
 
-fn derive_key(x_ss: &[u8; 32], kem_ss: &[u8]) -> Result<[u8; 32]> {
+fn derive_key(x_ss: &[u8; 32], kem_ss: &[u8], info: &[u8]) -> Result<[u8; 32]> {
     let mut ikm = Vec::with_capacity(64);
     ikm.extend_from_slice(x_ss);
     ikm.extend_from_slice(kem_ss);
     let hk = Hkdf::<Sha256>::new(None, &ikm);
     let mut key = [0u8; 32];
-    hk.expand(HKDF_INFO, &mut key)
+    hk.expand(info, &mut key)
         .map_err(|_| anyhow!("HKDF 派生失败"))?;
     Ok(key)
 }
@@ -338,6 +344,256 @@ impl std::fmt::Debug for Identity {
             .field("path", &self.path)
             .finish_non_exhaustive()
     }
+}
+
+/// 可公开分发的设备公钥（邮件头 / 配对二维码里传的就是它）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicIdentity {
+    pub kid: String,
+    /// base64url(X25519 公钥)
+    pub x: String,
+    /// base64url(ML-KEM-768 封装公钥)
+    pub kem: String,
+    /// base64url(Ed25519 验签公钥)
+    pub spk: String,
+}
+
+impl PublicIdentity {
+    /// 压成一行 base64url(JSON)，放进 `X-Ru41-Pubkey` 邮件头。
+    pub fn to_header(&self) -> Result<String> {
+        Ok(URL_SAFE_NO_PAD.encode(serde_json::to_vec(self)?))
+    }
+
+    pub fn from_header(value: &str) -> Result<Self> {
+        let raw = URL_SAFE_NO_PAD
+            .decode(value.trim())
+            .context("公钥头不是 base64url")?;
+        let key: Self = serde_json::from_slice(&raw).context("公钥头 JSON 解析失败")?;
+        ensure!(!key.kid.is_empty(), "公钥头缺少 kid");
+        Ok(key)
+    }
+
+    fn x_bytes(&self) -> Result<[u8; 32]> {
+        URL_SAFE_NO_PAD
+            .decode(&self.x)?
+            .as_slice()
+            .try_into()
+            .map_err(|_| anyhow!("X25519 公钥长度错误"))
+    }
+
+    fn kem_key(&self) -> Result<EncapsulationKey<MlKem768Params>> {
+        let bytes = URL_SAFE_NO_PAD.decode(&self.kem)?;
+        let enc = bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| anyhow!("ML-KEM 公钥长度错误"))?;
+        Ok(EncapsulationKey::<MlKem768Params>::from_bytes(&enc))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Wrap {
+    kid: String,
+    eph: String,
+    kem: String,
+    nonce: String,
+    ct: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Envelope2 {
+    v: u32,
+    alg: String,
+    sender: String,
+    wraps: Vec<Wrap>,
+    nonce: String,
+    ct: String,
+    sig: String,
+}
+
+impl Identity {
+    /// 导出可公开分发的公钥。
+    pub fn public(&self) -> PublicIdentity {
+        let ek = self.mlkem_dk.encapsulation_key();
+        PublicIdentity {
+            kid: self.kid.clone(),
+            x: URL_SAFE_NO_PAD.encode(PublicKey::from(&self.x_sk).as_bytes()),
+            kem: URL_SAFE_NO_PAD.encode(ek.as_bytes()),
+            spk: URL_SAFE_NO_PAD.encode(self.sign_sk.verifying_key().as_bytes()),
+        }
+    }
+
+    /// 一封信封给多个收件人：内容密钥随机生成，每个收件人各封装一次。
+    pub fn seal_multi(
+        &self,
+        plaintext: &[u8],
+        aad: &[u8],
+        recipients: &[PublicIdentity],
+    ) -> Result<String> {
+        ensure!(!recipients.is_empty(), "至少需要一个收件人公钥");
+        let mut rng = OsRng;
+        let mut content_key = [0u8; 32];
+        rng.fill_bytes(&mut content_key);
+
+        let mut wraps = Vec::with_capacity(recipients.len());
+        for recipient in recipients {
+            let eph = StaticSecret::random_from_rng(OsRng);
+            let ek = recipient.kem_key()?;
+            let (kem_ct, kem_ss) = ek
+                .encapsulate(&mut rng)
+                .map_err(|_| anyhow!("ML-KEM 封装失败"))?;
+            let x_ss = eph.diffie_hellman(&PublicKey::from(recipient.x_bytes()?));
+            let kek = derive_key(x_ss.as_bytes(), kem_ss.as_slice(), b"ru41-pqc-wrap-v1")?;
+            let mut nonce = [0u8; 24];
+            rng.fill_bytes(&mut nonce);
+            let cipher = XChaCha20Poly1305::new((&kek).into());
+            let mut wrap_aad = Vec::from(aad);
+            wrap_aad.extend_from_slice(recipient.kid.as_bytes());
+            let ct = cipher
+                .encrypt(
+                    XNonce::from_slice(&nonce),
+                    Payload {
+                        msg: &content_key,
+                        aad: &wrap_aad,
+                    },
+                )
+                .map_err(|_| anyhow!("封装内容密钥失败"))?;
+            wraps.push(Wrap {
+                kid: recipient.kid.clone(),
+                eph: URL_SAFE_NO_PAD.encode(PublicKey::from(&eph).as_bytes()),
+                kem: URL_SAFE_NO_PAD.encode(kem_ct.as_slice()),
+                nonce: URL_SAFE_NO_PAD.encode(nonce),
+                ct: URL_SAFE_NO_PAD.encode(ct),
+            });
+        }
+
+        let mut nonce = [0u8; 24];
+        rng.fill_bytes(&mut nonce);
+        let cipher = XChaCha20Poly1305::new((&content_key).into());
+        let ct = cipher
+            .encrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: plaintext,
+                    aad,
+                },
+            )
+            .map_err(|_| anyhow!("加密正文失败"))?;
+
+        let mut envelope = Envelope2 {
+            v: 2,
+            alg: ALG.to_owned(),
+            sender: URL_SAFE_NO_PAD.encode(self.sign_sk.verifying_key().as_bytes()),
+            wraps,
+            nonce: URL_SAFE_NO_PAD.encode(nonce),
+            ct: URL_SAFE_NO_PAD.encode(&ct),
+            sig: String::new(),
+        };
+        envelope.sig =
+            URL_SAFE_NO_PAD.encode(self.sign_sk.sign(&signing_bytes2(&envelope)?).to_bytes());
+        Ok(format!(
+            "{PREFIX}{}",
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&envelope)?)
+        ))
+    }
+}
+
+impl Identity {
+    fn open_multi(&self, env: &Envelope2, aad: &[u8]) -> Result<Vec<u8>> {
+        ensure!(env.alg == ALG, "不支持的算法: {}", env.alg);
+        let spk: [u8; 32] = URL_SAFE_NO_PAD
+            .decode(&env.sender)?
+            .as_slice()
+            .try_into()
+            .map_err(|_| anyhow!("发送方公钥长度错误"))?;
+        let verifying = VerifyingKey::from_bytes(&spk)?;
+        let sig: [u8; 64] = URL_SAFE_NO_PAD
+            .decode(&env.sig)?
+            .as_slice()
+            .try_into()
+            .map_err(|_| anyhow!("签名长度错误"))?;
+        verifying
+            .verify_strict(&signing_bytes2(env)?, &Signature::from_bytes(&sig))
+            .map_err(|_| anyhow!("信封签名校验失败"))?;
+
+        let wrap = env
+            .wraps
+            .iter()
+            .find(|wrap| wrap.kid == self.kid)
+            .ok_or_else(|| anyhow!("信封没有给本设备的密钥封装（kid 不匹配）"))?;
+        let eph: [u8; 32] = URL_SAFE_NO_PAD
+            .decode(&wrap.eph)?
+            .as_slice()
+            .try_into()
+            .map_err(|_| anyhow!("临时公钥长度错误"))?;
+        let kem_ct: ml_kem::Ciphertext<MlKem768> = URL_SAFE_NO_PAD
+            .decode(&wrap.kem)?
+            .as_slice()
+            .try_into()
+            .map_err(|_| anyhow!("ML-KEM 密文长度错误"))?;
+        let kem_ss = self
+            .mlkem_dk
+            .decapsulate(&kem_ct)
+            .map_err(|_| anyhow!("ML-KEM 解封装失败"))?;
+        let x_ss = self.x_sk.diffie_hellman(&PublicKey::from(eph));
+        let kek = derive_key(x_ss.as_bytes(), kem_ss.as_slice(), b"ru41-pqc-wrap-v1")?;
+        let mut wrap_aad = Vec::from(aad);
+        wrap_aad.extend_from_slice(wrap.kid.as_bytes());
+        let nonce: [u8; 24] = URL_SAFE_NO_PAD
+            .decode(&wrap.nonce)?
+            .as_slice()
+            .try_into()
+            .map_err(|_| anyhow!("nonce 长度错误"))?;
+        let cipher = XChaCha20Poly1305::new((&kek).into());
+        let content_key = cipher
+            .decrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: &URL_SAFE_NO_PAD.decode(&wrap.ct)?,
+                    aad: &wrap_aad,
+                },
+            )
+            .map_err(|_| anyhow!("解封装内容密钥失败"))?;
+        let key: [u8; 32] = content_key
+            .as_slice()
+            .try_into()
+            .map_err(|_| anyhow!("内容密钥长度错误"))?;
+        let nonce: [u8; 24] = URL_SAFE_NO_PAD
+            .decode(&env.nonce)?
+            .as_slice()
+            .try_into()
+            .map_err(|_| anyhow!("nonce 长度错误"))?;
+        let cipher = XChaCha20Poly1305::new((&key).into());
+        cipher
+            .decrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: &URL_SAFE_NO_PAD.decode(&env.ct)?,
+                    aad,
+                },
+            )
+            .map_err(|_| anyhow!("解密正文失败"))
+    }
+}
+
+fn signing_bytes2(env: &Envelope2) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    out.extend_from_slice(env.v.to_string().as_bytes());
+    out.push(b'|');
+    out.extend_from_slice(env.alg.as_bytes());
+    out.push(b'|');
+    out.extend_from_slice(env.sender.as_bytes());
+    out.push(b'|');
+    for wrap in &env.wraps {
+        for part in [&wrap.kid, &wrap.eph, &wrap.kem, &wrap.nonce, &wrap.ct] {
+            out.extend_from_slice(part.as_bytes());
+            out.push(b'|');
+        }
+    }
+    out.extend_from_slice(env.nonce.as_bytes());
+    out.push(b'|');
+    out.extend_from_slice(env.ct.as_bytes());
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -394,6 +650,36 @@ mod tests {
         assert_eq!(first.kid(), second.kid());
         let sealed = first.seal(b"x", b"ctx").unwrap();
         assert_eq!(second.open(&sealed, b"ctx").unwrap(), b"x");
+    }
+
+    #[test]
+    fn multi_recipients_each_can_open() {
+        let (_a, alice) = identity();
+        let (_b, bob) = identity();
+        let (_c, carol) = identity();
+        let recipients = vec![alice.public(), bob.public()];
+        let sealed = alice
+            .seal_multi(b"hello both", b"mail:bob@gzus.edu.cn", &recipients)
+            .unwrap();
+        assert!(Identity::is_envelope(&sealed));
+        assert_eq!(
+            alice.open(&sealed, b"mail:bob@gzus.edu.cn").unwrap(),
+            b"hello both"
+        );
+        assert_eq!(
+            bob.open(&sealed, b"mail:bob@gzus.edu.cn").unwrap(),
+            b"hello both"
+        );
+        assert!(carol.open(&sealed, b"mail:bob@gzus.edu.cn").is_err());
+        assert!(bob.open(&sealed, b"mail:other").is_err());
+    }
+
+    #[test]
+    fn public_identity_header_roundtrip() {
+        let (_dir, id) = identity();
+        let header = id.public().to_header().unwrap();
+        let parsed = PublicIdentity::from_header(&header).unwrap();
+        assert_eq!(parsed, id.public());
     }
 
     #[test]

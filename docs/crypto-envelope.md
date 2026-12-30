@@ -12,6 +12,7 @@
 | 环节 | 选择 |
 |---|---|
 | 密钥交换 | `X25519`（临时密钥）**混合** `ML-KEM-768`（FIPS 203） |
+| 多收件人 | 内容密钥随机生成，按收件人各封装一次（信封 `v2`） |
 | 派生 | `HKDF-SHA256`，info = `ru41-pqc-v1` |
 | 加密 | `XChaCha20-Poly1305`（24B 随机 nonce，AAD 绑定上下文） |
 | 签名 | `Ed25519`（设备身份；后续可加 ML-DSA 双签） |
@@ -40,6 +41,18 @@ AAD（防跨通道重放）：
 - 智慧树：`zhs:<会话 id>`
 - 邮件：`mail:<对端地址>`
 
+## 收件人公钥（内部邮件给他人）
+
+- 每封我们发出的邮件都带一行头 `X-Ru41-Pubkey: <base64url(JSON)>`，内容是
+  `{kid, x, kem, spk}`（X25519 / ML-KEM / Ed25519 公钥）；
+- 收到的内部邮件若带这个头，自动记进 `mail_contacts.json`（与身份文件同目录，0600）；
+- 发给**还没有公钥**的人时：
+  1. 先自动发一封明文「公钥交换请求」（也带我们的公钥头）；
+  2. 本次发送直接报错，不把明文内部邮件静默发出去；
+  3. 对方用 ru41 客户端回一封信后，公钥自动学到，重发即可；
+- 信封 `v2` 的每个收件人各有一条 `wrap`；正文只加密一次，收件人用自己的
+  ML-KEM 私钥解出内容密钥。
+
 ## 密钥
 
 - 路径：`$RU41_CRYPTO_IDENTITY` → `$RU41_HOME/data/pqc/identity.json`
@@ -63,6 +76,6 @@ RU41_CRYPTO=0    # 临时关闭（自建群/内部邮件退回明文，仅调试
 ## 测试
 
 ```bash
-cargo test --manifest-path crates/ru41-crypto/Cargo.toml   # 6 条：往返/AAD/篡改/换设备/持久化
+cargo test --manifest-path crates/ru41-crypto/Cargo.toml   # 8 条：往返/AAD/篡改/换设备/持久化/多收件人/公钥头
 cargo test --lib mail                                      # 含信封解密渲染
 ```

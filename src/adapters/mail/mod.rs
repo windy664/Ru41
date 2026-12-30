@@ -192,6 +192,8 @@ pub struct MailMessage {
     /// HTML 转过 Markdown，或原始纯文本；没有正文时为空串。
     pub body_markdown: String,
     pub attachments: Vec<MailAttachment>,
+    /// 发件人公布的 PQC 公钥（`X-Ru41-Pubkey`，base64url JSON）。
+    pub pubkey: Option<String>,
     /// 己方发出的（来自已发送文件夹）。
     pub outgoing: bool,
 }
@@ -288,12 +290,13 @@ impl MailAccount {
     }
 
     /// 发一封纯文本邮件（主题由调用方给，已做过头注入清洗）。
-    pub fn send(&self, to: &str, subject: &str, body: &str) -> Result<()> {
+    pub fn send(&self, to: &str, subject: &str, body: &str, pubkey: Option<&str>) -> Result<()> {
         let account = self.clone();
         let to = to.to_owned();
         let subject = subject.to_owned();
         let body = body.to_owned();
-        block_on(async move { account.send_async(&to, &subject, &body).await })
+        let pubkey = pubkey.map(str::to_owned);
+        block_on(async move { account.send_async(&to, &subject, &body, pubkey).await })
     }
 
     /// 当前解析到的密码（环境变量或密码文件）。
@@ -523,8 +526,17 @@ impl MailAccount {
         })
     }
 
-    async fn send_async(self, to: &str, subject: &str, body: &str) -> Result<()> {
-        use lettre::message::{Mailbox, header::ContentType};
+    async fn send_async(
+        self,
+        to: &str,
+        subject: &str,
+        body: &str,
+        pubkey: Option<String>,
+    ) -> Result<()> {
+        use lettre::message::{
+            Mailbox,
+            header::{ContentType, HeaderName, HeaderValue},
+        };
         use lettre::transport::smtp::authentication::Credentials;
         use lettre::transport::smtp::client::{Tls, TlsParameters};
         use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
@@ -535,13 +547,18 @@ impl MailAccount {
             .with_context(|| format!("发件地址非法: {}", self.user))?;
         let recipient: lettre::Address =
             to.parse().with_context(|| format!("收件地址非法: {to}"))?;
-        let email = lettre::Message::builder()
+        let mut builder = lettre::Message::builder()
             .from(Mailbox::new(self.from_name.clone(), from))
             .to(Mailbox::new(None, recipient))
             .subject(sanitize_subject(subject))
-            .header(ContentType::TEXT_PLAIN)
-            .body(body.to_owned())
-            .context("构造邮件失败")?;
+            .header(ContentType::TEXT_PLAIN);
+        if let Some(pubkey) = pubkey {
+            builder = builder.raw_header(HeaderValue::new(
+                HeaderName::new_from_ascii_str("X-Ru41-Pubkey"),
+                pubkey,
+            ));
+        }
+        let email = builder.body(body.to_owned()).context("构造邮件失败")?;
 
         let tls = TlsParameters::new(self.smtp_host.clone())
             .with_context(|| format!("初始化 SMTP TLS 参数失败: {}", self.smtp_host))?;
@@ -589,6 +606,11 @@ fn parse_message(
         .or(internal_date)
         .unwrap_or_default();
     let body_markdown = render_body(&parsed);
+    let pubkey = parsed
+        .headers()
+        .value("X-Ru41-Pubkey")
+        .and_then(|value| value.as_text())
+        .map(str::to_owned);
     let attachments: Vec<MailAttachment> = parsed
         .attachments()
         .enumerate()
@@ -615,6 +637,7 @@ fn parse_message(
         subject,
         body_markdown,
         attachments,
+        pubkey,
         outgoing,
     })
 }

@@ -9,7 +9,8 @@
 //! 外域邮件、自己发给自己的邮件都不产生会话。
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -56,6 +57,9 @@ pub struct MailChatService {
     pool: Mutex<Option<(Instant, Arc<Vec<MailMessage>>)>>,
     /// 后量子信封：只用于广软内部邮件（postmaster 除外）。
     crypto: Option<Arc<ru41_crypto::Identity>>,
+    /// 收件人公钥（`X-Ru41-Pubkey`），key = 小写邮箱地址。
+    contacts: Mutex<HashMap<String, String>>,
+    contacts_path: Option<PathBuf>,
 }
 
 impl MailChatService {
@@ -83,11 +87,24 @@ impl MailChatService {
                 }
             }
         };
+        let (contacts, contacts_path) = match &crypto {
+            Some(identity) => {
+                let path = identity
+                    .path()
+                    .parent()
+                    .map(|dir| dir.join("mail_contacts.json"));
+                let contacts = path.as_deref().map(load_contacts).unwrap_or_default();
+                (contacts, path)
+            }
+            None => (HashMap::new(), None),
+        };
         Ok(Some(Self {
             account,
             media,
             pool: Mutex::new(None),
             crypto,
+            contacts: Mutex::new(contacts),
+            contacts_path,
         }))
     }
 
@@ -104,7 +121,9 @@ impl MailChatService {
                 return Ok(pool.clone());
             }
         }
-        let pool = Arc::new(self.account.fetch_recent()?);
+        let messages = self.account.fetch_recent()?;
+        self.learn_public_keys(&messages);
+        let pool = Arc::new(messages);
         let mut guard = self
             .pool
             .lock()
@@ -119,6 +138,34 @@ impl MailChatService {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *guard = None;
+    }
+
+    /// 从最近邮件里学 `X-Ru41-Pubkey`（只认本校域发件人）。
+    fn learn_public_keys(&self, messages: &[MailMessage]) {
+        let Some(_) = self.crypto else { return };
+        let mut contacts = self
+            .contacts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut changed = false;
+        for message in messages {
+            let Some(pubkey) = &message.pubkey else {
+                continue;
+            };
+            for address in &message.from {
+                let email = address.email.trim().to_ascii_lowercase();
+                if !crate::bootstrap::config::mail_domain_allowed(&email, &self.account.domains) {
+                    continue;
+                }
+                if contacts.get(&email) != Some(pubkey) {
+                    contacts.insert(email, pubkey.clone());
+                    changed = true;
+                }
+            }
+        }
+        if changed && let Some(path) = &self.contacts_path {
+            let _ = save_contacts(path, &contacts);
+        }
     }
 
     fn ensure_allowed(&self, address: &str) -> Result<()> {
@@ -237,13 +284,48 @@ impl MessagingBackend for MailChatService {
         let subject = subject_from_text(text);
         // 内部邮件（本校域、非 postmaster）走 PQC 信封；外域保持明文。
         let local = peer.split('@').next().unwrap_or_default();
+        let aad = format!("mail:{peer}");
+        let mut pubkey_header = None;
         let wire = match (&self.crypto, local != "postmaster") {
-            (Some(identity), true) => identity
-                .seal(text.as_bytes(), format!("mail:{peer}").as_bytes())
-                .context("PQC 加密失败，已拒绝发送明文")?,
+            (Some(identity), true) => {
+                let ours = identity.public();
+                pubkey_header = Some(ours.to_header()?);
+                let mut recipients = vec![ours];
+                if !peer.eq_ignore_ascii_case(&self.account.user) {
+                    let header = self
+                        .contacts
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .get(&peer)
+                        .cloned();
+                    match header {
+                        Some(header) => recipients.push(
+                            ru41_crypto::PublicIdentity::from_header(&header)
+                                .context("缓存的收件人公钥损坏")?,
+                        ),
+                        None => {
+                            // 对方还没公布公钥：发一封公钥交换请求（明文，带我们的公钥头），
+                            // 然后拒绝本次发送，避免把明文内部邮件当加密邮件静默发出去。
+                            let _ = self.account.send(
+                                &peer,
+                                "[ru41] PQC 公钥交换请求",
+                                "你的客户端还没有把 PQC 公钥发给我。请用 ru41 客户端给我回一封信（任意内容），我会自动学到你的公钥，然后重发。",
+                                pubkey_header.as_deref(),
+                            );
+                            bail!(
+                                "{peer} 尚未公布 PQC 公钥：已发公钥交换请求，等对方用客户端回信后重试"
+                            );
+                        }
+                    }
+                }
+                identity
+                    .seal_multi(text.as_bytes(), aad.as_bytes(), &recipients)
+                    .context("PQC 加密失败，已拒绝发送明文")?
+            }
             _ => text.to_owned(),
         };
-        self.account.send(&peer, &subject, &wire)?;
+        self.account
+            .send(&peer, &subject, &wire, pubkey_header.as_deref())?;
         self.invalidate();
 
         let timestamp = now_millis();
@@ -515,6 +597,27 @@ fn now_millis() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+fn load_contacts(path: &Path) -> HashMap<String, String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_contacts(path: &Path, contacts: &HashMap<String, String>) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).ok();
+    }
+    std::fs::write(path, serde_json::to_vec_pretty(contacts)?)
+        .with_context(|| format!("写入联系人公钥失败: {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).ok();
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -548,6 +651,7 @@ mod tests {
             subject: "主题".to_owned(),
             body_markdown: "正文".to_owned(),
             attachments: Vec::new(),
+            pubkey: None,
             outgoing,
         }
     }
@@ -772,6 +876,8 @@ mod tests {
             media: Arc::new(MediaRegistry::new()),
             pool: Mutex::new(None),
             crypto: None,
+            contacts: Mutex::new(HashMap::new()),
+            contacts_path: None,
         };
         assert!(
             service
@@ -840,6 +946,8 @@ mod tests {
             media: Arc::new(MediaRegistry::new()),
             pool: Mutex::new(None),
             crypto: None,
+            contacts: Mutex::new(HashMap::new()),
+            contacts_path: None,
         };
         let reference = MediaRef {
             platform: "mail".to_owned(),
@@ -870,6 +978,8 @@ mod tests {
             media: Arc::new(MediaRegistry::new()),
             pool: Mutex::new(None),
             crypto: None,
+            contacts: Mutex::new(HashMap::new()),
+            contacts_path: None,
         };
         assert!(service.ensure_allowed("teacher@gzus.edu.cn").is_ok());
         assert!(service.ensure_allowed("teacher@mail.gzus.edu.cn").is_ok());
@@ -892,6 +1002,8 @@ mod tests {
             media: Arc::new(MediaRegistry::new()),
             pool: Mutex::new(Some((Instant::now(), Arc::new(pool)))),
             crypto: None,
+            contacts: Mutex::new(HashMap::new()),
+            contacts_path: None,
         };
         let people = service.search_people("teacher").unwrap();
         assert_eq!(people.len(), 1);
