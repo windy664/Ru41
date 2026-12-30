@@ -253,18 +253,7 @@ impl ZhihuishuChatService {
                 mime,
             }
         });
-        let text = match crypto.filter(|_| ru41_crypto::Identity::is_envelope(&message.text)) {
-            Some(identity) => {
-                match identity.open(&message.text, format!("zhs:{conversation_id}").as_bytes()) {
-                    Ok(bytes) => {
-                        eprintln!("[zhihuishu] PQC 信封已解密（kid={}）", identity.kid());
-                        String::from_utf8_lossy(&bytes).into_owned()
-                    }
-                    Err(_) => "[加密消息：无法解密]".to_owned(),
-                }
-            }
-            None => message.text,
-        };
+        let text = decrypt_text(crypto, conversation_id, message.text);
         ConversationMessage {
             platform: "zhihuishu".to_owned(),
             id,
@@ -785,6 +774,27 @@ impl MessagingBackend for ZhihuishuChatService {
             .collect();
         ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
         Ok(ranked.into_iter().map(|(_, person)| person).collect())
+    }
+}
+
+/// 入站文本：能解的信封解出明文，否则原样返回。
+fn decrypt_text(
+    crypto: Option<&ru41_crypto::Identity>,
+    conversation_id: &str,
+    text: String,
+) -> String {
+    let Some(identity) = crypto else {
+        return text;
+    };
+    if !ru41_crypto::Identity::is_envelope(&text) {
+        return text;
+    }
+    match identity.open(&text, format!("zhs:{conversation_id}").as_bytes()) {
+        Ok(bytes) => {
+            eprintln!("[zhihuishu] PQC 信封已解密（kid={}）", identity.kid());
+            String::from_utf8_lossy(&bytes).into_owned()
+        }
+        Err(_) => "[加密消息：无法解密]".to_owned(),
     }
 }
 
