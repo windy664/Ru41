@@ -1,31 +1,25 @@
 name: CI
 
-# 一次 push = 一条运行记录。点进去是一张图：7 个节点全部**一开始就可见**，
-# 检查 / 镜像 / 三平台产物并行跑，最后汇进 release 收口。
+# 一次 push = 一条运行记录。两类产物不要混：
 #
-#   check ───────────┐
-#   check / ffi ─────┤
-#   check / gateway ─┤  （非阻塞，只作为 release 的上游哨兵）
-#   image ───────────┼─→ release / latest   （全绿才把 :sha 重打成 :latest）
-#                    │
-#   cli / linux-x86_64 ─┐
-#   cli / macos-universal ├ 终端产物（三平台安装包），不等任何人
-#   cli / windows-x86_64 ─┘
+#   A. 交付物（给人装的）
+#     1 secret scan ─→ 2 check / ffi / gateway（并列）
+#        └→ 3 plugins / linux|macos|windows（并列）
+#        └→ 4 cli / linux|macos|windows、mobile / android*|ios（并列）
+#             └→ 5 smoke / linux|macos|windows（真跑二进制）
+#                  └→ 6 frontend / linux|windows|macos|android|ios（GZSpace）
+#                       └→ 7 bundle / linux|windows|macos|android|ios
 #
-#   mobile / android-* ─┐  FFI 瘦核心产物（Android .so、iOS .a/XCFramework）
-#   mobile / ios        ─┘
-#   plugins / linux|macos|windows   插件跨平台编译（cdylib 三平台都能出）
+#   B. 运行形态（给人部署的）
+#     image / backend       官方后端镜像（ru41 + 27 插件 + 技能）
+#       └→ container / all-in-one   单容器全栈（+browserd/sidecar/ASR/chromium）
 #
-# ⚠️ 为什么构建不挂 `needs: check`（2026-12-27 实测）：GitHub 的 `needs`
-#   会把下游 job 藏起来——上游没跑完，运行页的 job 列表里**看不到**这些节点
-#   （check 完成、ffi 还在跑时，cli 三格就是不出现的）。要「所有节点一眼看全」，
-#   并行是唯一选项。构建失败本身没有副作用（`:sha` 没人拉，`:latest` 只在 release 动），
-#   所以闸门放在 release，不放在构建前面。
+# all-in-one 不在 1-7 主链上：它不是平台产物，而是 **生产部署镜像**——
+# 宿主机只跑这一层容器，里面跑整个端；CI 负责「能构建 + 能启动 + API/browser 冒烟」。
 #
-# 写法约定（对齐 uv / tokio 这类成熟仓库，见 2026-12-27 调研）：
-#   · job 名一律 `区域 / 主题` 小写短语 —— 图上不会被截断，也不用读中文长句；
-#   · 唯一可变项（Rust 版本）集中在 env:，不在二十处重复 1.99；
-#   · step 名只写动作（fmt / clippy / test / pack），不写「Run cargo clippy on Ubuntu」。
+# ⚠️ `needs` 的取舍（2026-12-27 / 12-30 两次调整）：阶段之间用 needs 表达顺序
+#   （脱敏 → 检查 → 编译 → 冒烟 → 前端 → 打包）；**阶段内部一律并行**。
+#   插件编译与主体编译之间没有依赖，二者同层并行。
 #
 # 触发口径：文档类提交整体跳过；PR 不推镜像、不打包三平台；
 # sidecar 不在这里（只由 crates/zhihuishu-sidecar 与 sidecar/** 改动触发，见 sidecar-rust.yml）。
@@ -336,7 +330,7 @@ jobs:
   # 实现只有一份：build-image.yml（也能手动 Run 单独出镜像），这里复用。
   # 与 check 并行；盯部署进度时只等这个节点即可，不必等 cli。
   image:
-    name: image
+    name: image / backend
     needs: [secret-scan, check]
     if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/')
     permissions:
@@ -353,7 +347,7 @@ jobs:
   # 跨平台用户态镜像不在这里跑：Windows 容器只能在 Windows 宿主运行，
   # Android 容器需要专门的用户态基础镜像。
   all-in-one:
-    name: all-in-one / linux
+    name: container / all-in-one
     if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/')
     needs: [image]
     runs-on: ubuntu-latest
