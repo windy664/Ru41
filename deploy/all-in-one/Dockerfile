@@ -6,6 +6,9 @@
 #     --build-arg BASE=ghcr.io/windy664/ru41:<40位SHA> \
 #     -t ru41-all:<短SHA> .
 ARG BASE=ghcr.io/windy664/ru41:latest
+# 构建期镜像源：国内默认阿里云/清华；GitHub runner 用 deb.debian.org/pypi.org。
+ARG APT_MIRROR=mirrors.aliyun.com
+ARG PIP_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple
 
 # ── 伴生二进制：共享浏览器 / 智慧树 sidecar / 刷课器 ──
 FROM rust:1.98-trixie AS extra
@@ -27,13 +30,16 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cp /src/target-shared/release/ru41-zhs-brush /out/
 
 FROM ${BASE}
+# 在阶段内重新声明，构建期才能用到这两个 ARG（Docker 规则）。
+ARG APT_MIRROR
+ARG PIP_INDEX
 
 USER root
 # chromium + Xvfb：browserd 的 headed 实例（Playwright 走 CDP 复用），以及
 # ASR 需要的 ffmpeg 已在基础镜像里。字体给中文页面用。
 RUN set -eux; \
-    if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
-      sed -i 's|deb.debian.org|mirrors.aliyun.com|g; s|security.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources; \
+    if [ "$APT_MIRROR" != "deb.debian.org" ] && [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+      sed -i "s|deb.debian.org|$APT_MIRROR|g; s|security.debian.org|$APT_MIRROR|g" /etc/apt/sources.list.d/debian.sources; \
     fi; \
     apt-get update; \
     apt-get install -y --no-install-recommends chromium xvfb fonts-noto-cjk python3-venv; \
@@ -42,7 +48,7 @@ RUN set -eux; \
 # 本地 ASR（sherpa-onnx int8，纯 CPU）：模型用卷挂到 /models。
 RUN set -eux; \
     python3 -m venv /opt/asr/venv; \
-    /opt/asr/venv/bin/pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
+    /opt/asr/venv/bin/pip install --no-cache-dir -i "$PIP_INDEX" \
       sherpa-onnx soundfile fastapi 'uvicorn[standard]' python-multipart numpy
 # 基础镜像的 uid 1000 是 node（home=/home/node），而我们把宿主的 /home/windy2
 # 挂进来当 HOME。OpenSSH 用 passwd 里的 home 解析 ~/.ssh（不认 $HOME），

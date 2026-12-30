@@ -65,8 +65,19 @@ defaults:
     shell: bash
 
 jobs:
+  # 1) 脱敏/密钥扫描：唯一的前置闸门。快（几十秒），失败就不必烧编译。
+  secret-scan:
+    name: secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: plugin locks
+        run: bash deploy/check-plugin-locks.sh
+
   check:
     name: check
+    needs: [secret-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     services:
@@ -105,6 +116,7 @@ jobs:
   # Flutter FFI 瘦核心：独立 Cargo 包，不与主 crate 同 workspace。契约见 docs/ffi-api.md。
   ffi:
     name: check / ffi
+    needs: [secret-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -140,6 +152,7 @@ jobs:
   #   （lipo 合成一个）打成 XCFramework。
   mobile:
     name: mobile / ${{ matrix.asset }}
+    needs: [secret-scan, check, plugins]
     if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
@@ -296,6 +309,7 @@ jobs:
   # 不能连累核心的 check 与镜像（所以 release 也不等它）。
   gateway:
     name: check / gateway
+    needs: [secret-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true
@@ -314,6 +328,7 @@ jobs:
   # 与 check 并行；盯部署进度时只等这个节点即可，不必等 cli。
   image:
     name: image
+    needs: [secret-scan, check, plugins]
     if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/')
     permissions:
       contents: read
@@ -351,6 +366,8 @@ jobs:
           set -euo pipefail
           docker build -f deploy/all-in-one/Dockerfile \
             --build-arg BASE=ghcr.io/windy664/ru41:${{ github.sha }} \
+            --build-arg APT_MIRROR=deb.debian.org \
+            --build-arg PIP_INDEX=https://pypi.org/simple \
             -t ru41-all:ci .
       - name: image contents
         shell: bash
@@ -415,6 +432,7 @@ jobs:
   # 与 image 同层、并行起跑：三平台安装包是终端产物，不参与 release 的闸门。
   cli:
     name: cli / ${{ matrix.asset }}
+    needs: [secret-scan, check, plugins]
     if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
@@ -527,6 +545,7 @@ jobs:
   # 可用的插件包 `ru41-plugins-<版本>-<平台>.{zip,tar.gz}`（打包布局见 pack 步骤）。
   plugins:
     name: plugins / ${{ matrix.asset }}
+    needs: [secret-scan, check]
     if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
@@ -643,6 +662,252 @@ jobs:
   # 用 imagetools 重打标签，不重新构建（几秒 vs 几分钟）。
   # 失败安全：本 job 挂了或条件不满足 ⇒ latest 停在最后一个绿灯镜像 ⇒
   # 生产机不更新。宁可晚点更新，不要坏镜像。
+  # 4) 各平台冒烟：产物在对应 runner 上真正执行（--version / config check / --help）。
+  smoke:
+    name: smoke / ${{ matrix.asset }}
+    if: github.event_name != 'pull_request'
+    needs: [cli]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            asset: linux-x86_64
+          - os: macos-latest
+            asset: macos-universal
+          - os: windows-latest
+            asset: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: ref
+        id: ref
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: ru41-${{ steps.ref.outputs.name }}-${{ matrix.asset }}
+          path: dist
+      - name: run
+        run: |
+          set -euo pipefail
+          cd dist
+          if [[ "${{ matrix.asset }}" == "windows-x86_64" ]]; then
+            powershell -Command "Expand-Archive -Path (Get-ChildItem *.zip)[0].FullName -DestinationPath . -Force"
+          else
+            tar xzf *.tar.gz
+          fi
+          bin=./ru41
+          [[ "${{ matrix.asset }}" == "windows-x86_64" ]] && bin=./ru41.exe
+          chmod +x "$bin" 2>/dev/null || true
+          "$bin" --version
+          "$bin" --help > /dev/null
+          "$bin" --config ru41.example.toml config check
+
+  # 5) 前端 Flutter（GZSpace）：各平台构建产物与后端同批出。
+  frontend:
+    name: frontend / ${{ matrix.asset }}
+    if: github.event_name != 'pull_request'
+    needs: [smoke]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            asset: linux-x86_64
+          - os: macos-latest
+            asset: macos-universal
+          - os: windows-latest
+            asset: windows-x86_64
+          - os: ubuntu-22.04
+            asset: android
+          - os: macos-latest
+            asset: ios
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: windy664/GZSpace
+          ref: main
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: deps (linux desktop)
+        if: matrix.asset == 'linux-x86_64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libsecret-1-dev
+      - name: pub get
+        run: flutter pub get
+      - name: build (linux)
+        if: matrix.asset == 'linux-x86_64'
+        run: |
+          flutter config --enable-linux-desktop
+          flutter build linux --release
+      - name: build (windows)
+        if: matrix.asset == 'windows-x86_64'
+        run: flutter build windows --release
+      - name: build (macos)
+        if: matrix.asset == 'macos-universal'
+        run: flutter build macos --release
+      - name: build (android)
+        if: matrix.asset == 'android'
+        run: flutter build apk --release
+      - name: build (ios)
+        if: matrix.asset == 'ios'
+        run: flutter build ios --release --no-codesign
+      - name: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: gzspace-${{ matrix.asset }}
+          path: |
+            build/linux/x64/release/bundle
+            build/windows/x64/runner/Release
+            build/macos/Build/Products/Release/*.app
+            build/app/outputs/flutter-apk/*.apk
+            build/ios/iphoneos/*.app
+          if-no-files-found: error
+          retention-days: 30
+
+  # 6) 完整各平台产物：后端二进制 + 全量插件 + 前端，合成一个交付包。
+  # 7) 完整各平台产物：后端/插件/前端（以及移动端 FFI）合成一个交付包。
+  bundle:
+    name: bundle / ${{ matrix.asset }}
+    if: github.event_name != 'pull_request'
+    needs: [cli, plugins, frontend, mobile]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            asset: linux-x86_64
+            kind: desktop-tar
+          - os: macos-latest
+            asset: macos-universal
+            kind: desktop-tar
+          - os: windows-latest
+            asset: windows-x86_64
+            kind: desktop-zip
+          - os: ubuntu-22.04
+            asset: android
+            kind: android
+          - os: macos-latest
+            asset: ios
+            kind: ios
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: ref
+        id: ref
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          fi
+      # 桌面：后端 + 全量插件 + 前端
+      - uses: actions/download-artifact@v4
+        if: startsWith(matrix.kind, 'desktop')
+        with:
+          name: ru41-${{ steps.ref.outputs.name }}-${{ matrix.asset }}
+          path: backend
+      - uses: actions/download-artifact@v4
+        if: startsWith(matrix.kind, 'desktop')
+        with:
+          name: ru41-plugins-${{ steps.ref.outputs.name }}-${{ matrix.asset }}
+          path: plugins
+      - uses: actions/download-artifact@v4
+        with:
+          name: gzspace-${{ matrix.asset }}
+          path: frontend
+      # Android：前端 APK + FFI .so
+      - uses: actions/download-artifact@v4
+        if: matrix.kind == 'android'
+        with:
+          name: ru41-ffi-android-arm64
+          path: ffi-arm64
+      - uses: actions/download-artifact@v4
+        if: matrix.kind == 'android'
+        with:
+          name: ru41-ffi-android-x86_64
+          path: ffi-x86_64
+      # iOS：前端 .app + FFI XCFramework
+      - uses: actions/download-artifact@v4
+        if: matrix.kind == 'ios'
+        with:
+          name: ru41-ffi-ios-xcframework
+          path: ffi-ios
+      - name: assemble (desktop)
+        if: startsWith(matrix.kind, 'desktop')
+        run: |
+          set -euo pipefail
+          out="ru41-complete-${GITHUB_REF_NAME:-${GITHUB_SHA::12}}-${{ matrix.asset }}"
+          mkdir -p "$out"
+          cd backend
+          if [[ "${{ matrix.kind }}" == "desktop-zip" ]]; then
+            powershell -Command "Expand-Archive -Path (Get-ChildItem *.zip)[0].FullName -DestinationPath . -Force"
+          else
+            tar xzf *.tar.gz
+          fi
+          cd ..
+          if [[ "${{ matrix.kind }}" == "desktop-zip" ]]; then
+            cp -a backend/ru41.exe backend/ru41-gateway.exe backend/ru41.example.toml "$out"/
+          else
+            cp -a backend/ru41 backend/ru41-gateway backend/ru41.example.toml "$out"/
+          fi
+          mkdir -p "$out/plugins"
+          tp=$(find plugins -name '*.tar.gz' | head -1)
+          tar xzf "$tp" -C plugins
+          cp -a plugins/plugins/*.so "$out/plugins/" 2>/dev/null || true
+          cp -a plugins/plugins/*.dll "$out/plugins/" 2>/dev/null || true
+          cp -a plugins/plugins/*.dylib "$out/plugins/" 2>/dev/null || true
+          mkdir -p "$out/frontend"
+          cp -a frontend/. "$out/frontend/"
+          if [[ "${{ matrix.kind }}" == "desktop-zip" ]]; then
+            powershell -Command "Compress-Archive -Path '$out/*' -DestinationPath '$out.zip' -Force"
+          else
+            tar czf "$out.tar.gz" "$out"
+          fi
+      - name: assemble (android)
+        if: matrix.kind == 'android'
+        run: |
+          set -euo pipefail
+          out="ru41-complete-${GITHUB_REF_NAME:-${GITHUB_SHA::12}}-android"
+          mkdir -p "$out/jniLibs/arm64-v8a" "$out/jniLibs/x86_64"
+          cp frontend/build/app/outputs/flutter-apk/*.apk "$out"/ 2>/dev/null || cp $(find frontend -name '*.apk' | head -1) "$out"/
+          cp ffi-arm64/libru41_ffi.so "$out/jniLibs/arm64-v8a/"
+          cp ffi-x86_64/libru41_ffi.so "$out/jniLibs/x86_64/"
+          tar czf "$out.tar.gz" "$out"
+      - name: assemble (ios)
+        if: matrix.kind == 'ios'
+        run: |
+          set -euo pipefail
+          out="ru41-complete-${GITHUB_REF_NAME:-${GITHUB_SHA::12}}-ios"
+          mkdir -p "$out"
+          cp -a $(find frontend -maxdepth 4 -name '*.app' | head -1) "$out"/ || true
+          cp ffi-ios/*.zip "$out"/
+          tar czf "$out.tar.gz" "$out"
+      - name: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ru41-complete-${{ steps.ref.outputs.name }}-${{ matrix.asset }}
+          path: |
+            ru41-complete-*.tar.gz
+            ru41-complete-*.zip
+          if-no-files-found: error
+          retention-days: 30
+
   release:
     name: release / latest
     needs: [check, ffi, gateway, image]
