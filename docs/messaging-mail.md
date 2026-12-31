@@ -30,7 +30,7 @@
 - 会话名字优先用对方显示名（如「教务处」），没有就用地址；
 - 只收**本校域**邮件：`[mail].domains`，默认 `gzus.edu.cn`
   （子域如 `mail.gzus.edu.cn` 也算）；外域邮件不产生会话，也**不允许**成为发信对象；
-- 自己发给自己的邮件不产生会话；
+- 自己发给自己的邮件是**独立会话**（手机 ↔ 电脑的多设备通道）；
 - 历史 = 收件箱（`INBOX`）里 `From` 是对方 + 已发送文件夹里 `To` 是对方的邮件，
   按 `days` 窗口过滤后走通用 `paginate_messages` 分页（和聊天一致）。
 
@@ -146,3 +146,9 @@ RU41_MAIL_USER='...' RU41_MAIL_PASSWORD='...' \
 HTML 营销邮件转 Markdown 后不再带 CSS，外域（HSBC / Springer）不进消息接口。
 2026-12-30 起 mail-noreply 已被整封屏蔽（会话只剩 chkcode / Postmaster 这类真实对象），
 群发邮件尾部声明被剥掉，附件开始给 media token（首附件）。
+
+
+## 加密（2026-12-31 起）
+
+本校内部邮件（`postmaster` 除外）正文走 PQC 信封（X25519 + ML-KEM-768 + XChaCha20），
+详见 `docs/crypto-envelope.md`。平台侧只看到 `RU41ENC1:…`，消息接口读出明文。

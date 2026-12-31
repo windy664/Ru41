@@ -3,7 +3,8 @@
 2026-12-30 起，两条「我们自己能控制格式」的通道启用端到端加密：
 
 1. **智慧树自建群**（会话 id 以 `@TGS#` 开头；课程群保持明文，官方前端要能读）；
-2. **广软内部邮件**（收件人是本校域，且 local part 不是 `postmaster`）。
+2. **广软内部邮件**（收件人是本校域，且 local part 不是 `postmaster`）；
+   自己发给自己的邮件现在会成为一个独立会话，就是手机 ↔ 电脑的多设备通道。
 
 其他通道（课程群、学习通消息、外域邮件、官网前端）**不做加密**，避免官方客户端读不了。
 
@@ -79,3 +80,28 @@ RU41_CRYPTO=0    # 临时关闭（自建群/内部邮件退回明文，仅调试
 cargo test --manifest-path crates/ru41-crypto/Cargo.toml   # 8 条：往返/AAD/篡改/换设备/持久化/多收件人/公钥头
 cargo test --lib mail                                      # 含信封解密渲染
 ```
+
+
+## 生产验证（2026-12-31）
+
+```text
+容器：ghcr.io/windy664/ru41:764a250…
+平台：chaoxing / mail / zhihuishu
+任务：32 个 job（25 ok / 7 未到点）
+端口：4141 / 3001 / 9100 / 50001 全部 LISTEN
+
+邮件：
+  POST /messages/mail/conversations/<self>/messages  → 200
+  发件箱原始正文：RU41ENC1:…（密文）
+  历史接口：**[PQC 验证 …] 这是一封内部邮件…**（解密后明文）
+  日志：[mail] 内部邮件已加密（kid=9df37b443d034b87，收件人 1，2767 字节）
+        [mail] PQC 信封已解密（kid=9df37b443d034b87）
+
+智慧树自建群 @TGS#1IG5LOLVB：
+  POST …/messages → 200
+  平台侧原始历史：RU41ENC1:…（密文，未解密前实测）
+  历史接口：'[PQC 验证 …] 自建群消息应只以密文出现在平台上。'
+  日志：[zhihuishu] 自建群消息已加密（kid=…，2561 字节）
+        [zhihuishu] PQC 信封已解密（kid=…）
+
+课程群：保持明文（单测 self_group_is_encrypted_course_group_is_not）。
