@@ -25,9 +25,12 @@
 | 加密/解密 | `Device::encrypt` / `Device::decrypt`，自动处理 PreKey/Whisper |
 | 身份信任 | TOFU：`identities.json` 记录对端身份公钥，变更会返回 `ReplacedExisting` |
 
-未做（下一步）：
+已做：
 
-- 把 `PreKeyBundle` 通过邮件头/IM 传输（线格式：JSON + base64）；
+- **Bundle 线格式** `BundleWire`（JSON + base64，可放邮件头 `X-Ru41-Signal-Bundle`）；
+- `Device::bundle_wire()` / `encrypt_base64` / `decrypt_base64`（prekey/whisper 自动区分）。
+
+未做（下一步）：
 - 把内部邮件 1:1 通道从 `ru41-crypto` 信封切到 Signal 会话；
 - 多设备（每设备一个身份 + 设备列表）。
 
@@ -35,7 +38,7 @@
 
 ```bash
 cargo test --manifest-path crates/ru41-signal/Cargo.toml
-# 3 passed：Alice↔Bob 往返（PreKey → Whisper）、重启后仍能解密、身份稳定
+# 4 passed：Alice↔Bob 往返（PreKey → Whisper）、重启后仍能解密、身份稳定、Bundle 线格式往返
 ```
 
 ## 目录布局

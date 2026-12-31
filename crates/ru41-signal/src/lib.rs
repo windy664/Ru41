@@ -572,6 +572,123 @@ fn block<F: std::future::Future>(future: F) -> F::Output {
     runtime.block_on(future)
 }
 
+// ───────────────────────── Bundle 线格式 ─────────────────────────
+
+/// `PreKeyBundle` 的可传输形式（JSON + base64），用于邮件头/IM 信令。
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct BundleWire {
+    pub registration_id: u32,
+    pub device_id: u8,
+    pub pre_key_id: Option<u32>,
+    pub pre_key_public: Option<String>,
+    pub signed_pre_key_id: u32,
+    pub signed_pre_key_public: String,
+    pub signed_pre_key_signature: String,
+    pub kyber_pre_key_id: u32,
+    pub kyber_pre_key_public: String,
+    pub kyber_pre_key_signature: String,
+    pub identity_key: String,
+}
+
+impl BundleWire {
+    pub fn from_bundle(bundle: &PreKeyBundle) -> Result<Self> {
+        Ok(Self {
+            registration_id: bundle.registration_id()?,
+            device_id: u8::from(bundle.device_id()?),
+            pre_key_id: bundle.pre_key_id()?.map(u32::from),
+            pre_key_public: bundle
+                .pre_key_public()?
+                .map(|key| B64.encode(key.serialize())),
+            signed_pre_key_id: u32::from(bundle.signed_pre_key_id()?),
+            signed_pre_key_public: B64.encode(bundle.signed_pre_key_public()?.serialize()),
+            signed_pre_key_signature: B64.encode(bundle.signed_pre_key_signature()?),
+            kyber_pre_key_id: u32::from(bundle.kyber_pre_key_id()?),
+            kyber_pre_key_public: B64.encode(bundle.kyber_pre_key_public()?.serialize()),
+            kyber_pre_key_signature: B64.encode(bundle.kyber_pre_key_signature()?),
+            identity_key: B64.encode(bundle.identity_key()?.serialize()),
+        })
+    }
+
+    pub fn to_bundle(&self) -> Result<PreKeyBundle> {
+        let identity_key = IdentityKey::decode(&B64.decode(&self.identity_key)?)?;
+        let pre_key_public = self
+            .pre_key_public
+            .as_deref()
+            .map(|value| B64.decode(value).map_err(anyhow::Error::from))
+            .transpose()?
+            .map(|bytes| PublicKey::deserialize(&bytes))
+            .transpose()?;
+        let pre_key = match (self.pre_key_id.map(PreKeyId::from), pre_key_public) {
+            (Some(id), Some(key)) => Some((id, key)),
+            _ => None,
+        };
+        let signed_public = PublicKey::deserialize(&B64.decode(&self.signed_pre_key_public)?)?;
+        let kyber_public = kem::PublicKey::deserialize(&B64.decode(&self.kyber_pre_key_public)?)?;
+        Ok(PreKeyBundle::new(
+            self.registration_id,
+            DeviceId::new(self.device_id).map_err(|e| anyhow!("device id: {e}"))?,
+            pre_key,
+            SignedPreKeyId::from(self.signed_pre_key_id),
+            signed_public,
+            B64.decode(&self.signed_pre_key_signature)?,
+            KyberPreKeyId::from(self.kyber_pre_key_id),
+            kyber_public,
+            B64.decode(&self.kyber_pre_key_signature)?,
+            identity_key,
+        )?)
+    }
+
+    /// 放进邮件头的一行（base64url JSON）。
+    pub fn to_header(&self) -> Result<String> {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        Ok(URL_SAFE_NO_PAD.encode(serde_json::to_vec(self)?))
+    }
+
+    pub fn from_header(value: &str) -> Result<Self> {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        Ok(serde_json::from_slice(
+            &URL_SAFE_NO_PAD.decode(value.trim())?,
+        )?)
+    }
+}
+
+impl Device {
+    /// 生成自己的 bundle 线格式。
+    pub fn bundle_wire(&mut self) -> Result<BundleWire> {
+        BundleWire::from_bundle(&self.prekey_bundle()?)
+    }
+
+    /// 文本便捷封装：密文用 base64 传输。
+    pub fn encrypt_base64(
+        &mut self,
+        remote: &ProtocolAddress,
+        text: &str,
+    ) -> Result<(String, String)> {
+        let (kind, bytes) = self.encrypt(remote, text.as_bytes())?;
+        let kind = match kind {
+            CiphertextMessageType::PreKey => "prekey",
+            CiphertextMessageType::Whisper => "whisper",
+            other => return Err(anyhow!("不支持的密文类型: {other:?}")),
+        };
+        Ok((kind.to_owned(), B64.encode(bytes)))
+    }
+
+    pub fn decrypt_base64(
+        &mut self,
+        remote: &ProtocolAddress,
+        kind: &str,
+        body: &str,
+    ) -> Result<String> {
+        let kind = match kind {
+            "prekey" => CiphertextMessageType::PreKey,
+            "whisper" => CiphertextMessageType::Whisper,
+            other => return Err(anyhow!("不支持的密文类型: {other}")),
+        };
+        let plain = self.decrypt(remote, kind, &B64.decode(body)?)?;
+        String::from_utf8(plain).map_err(Into::into)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -617,6 +734,26 @@ mod tests {
         let mut bob = Device::open(&bob_dir).unwrap();
         let plain = bob.decrypt(&alice_addr, kind, &ciphertext).unwrap();
         assert_eq!(plain, b"after restart");
+    }
+
+    #[test]
+    fn bundle_wire_roundtrip_and_use() {
+        let base = tempfile::tempdir().unwrap();
+        let mut alice = Device::open(base.path().join("alice")).unwrap();
+        let mut bob = Device::open(base.path().join("bob")).unwrap();
+        let bob_addr = Device::address("bob@gzus.edu.cn").unwrap();
+        let alice_addr = Device::address("alice@gzus.edu.cn").unwrap();
+
+        let wire = bob.bundle_wire().unwrap();
+        let header = wire.to_header().unwrap();
+        let parsed = BundleWire::from_header(&header).unwrap();
+        let bundle = parsed.to_bundle().unwrap();
+        alice.process_bundle(&bob_addr, &bundle).unwrap();
+
+        let (kind, body) = alice.encrypt_base64(&bob_addr, "hi bob").unwrap();
+        assert_eq!(kind, "prekey");
+        let text = bob.decrypt_base64(&alice_addr, &kind, &body).unwrap();
+        assert_eq!(text, "hi bob");
     }
 
     #[test]
