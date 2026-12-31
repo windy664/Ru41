@@ -193,7 +193,7 @@ mod tests {
     fn parses_user_page_with_missing_optional_fields() {
         let body = r#"{"total":27211,"rows":[
             {"SortNumber":"1","WF_LastModified":"2025-09-02 12:07","JobTitle":"学生","FolderName":"23级国际经济与贸易1班","WF_OrUnid":"2340812137","Userid":"2340812137","CnName":"周哲宇"},
-            {"SortNumber":"1","JobTitle":"教职工","FolderName":"教务处","Userid":"90746","CnName":"赖淑丽","PhoneNumber":"13800000000"}
+            {"SortNumber":"1","JobTitle":"教职工","FolderName":"教务处","Userid":"90746","CnName":"赖淑丽","PhoneNumber":"00000000000"}
         ]}"#;
         let page = parse_user_page(body).unwrap();
         assert_eq!(page.total, 27211);
@@ -201,7 +201,7 @@ mod tests {
         assert_eq!(page.rows[0].userid, "2340812137");
         assert_eq!(page.rows[0].name, "周哲宇");
         assert!(page.rows[0].folder_id.is_empty());
-        assert_eq!(page.rows[1].phone, "13800000000");
+        assert_eq!(page.rows[1].phone, "00000000000");
     }
 
     #[test]
