@@ -37,7 +37,13 @@ use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 /// 信封前缀；用于「这是不是一条加密消息」的快速判断。
-pub const PREFIX: &str = "RU41ENC1:";
+///
+/// 故意**不带产品名**：开源项目的前缀会被平台/爬虫当指纹识别，
+/// 但安全性不依赖它（Kerckhoffs：算法公开、密钥保密）。
+/// 旧消息仍是 `RU41ENC1:`，读取同时兼容。
+pub const PREFIX: &str = "E2EE1:";
+/// 兼容旧前缀（2026-12-31 之前写入的消息）。
+pub const LEGACY_PREFIX: &str = "RU41ENC1:";
 const ALG: &str = "x25519+mlkem768/xchacha20poly1305+ed25519";
 const HKDF_INFO: &[u8] = b"ru41-pqc-v1";
 
@@ -240,7 +246,8 @@ impl Identity {
         let body = envelope
             .trim()
             .strip_prefix(PREFIX)
-            .ok_or_else(|| anyhow!("不是 ru41 加密信封"))?;
+            .or_else(|| envelope.trim().strip_prefix(LEGACY_PREFIX))
+            .ok_or_else(|| anyhow!("不是端到端加密信封"))?;
         let raw = URL_SAFE_NO_PAD.decode(body)?;
         if let Ok(env2) = serde_json::from_slice::<Envelope2>(&raw)
             && env2.v == 2
@@ -301,9 +308,10 @@ impl Identity {
             .map_err(|_| anyhow!("解密失败（密钥或 AAD 不匹配）"))
     }
 
-    /// 是否是本模块生成的信封。
+    /// 是否是本模块生成的信封（新旧前缀都算）。
     pub fn is_envelope(text: &str) -> bool {
-        text.trim_start().starts_with(PREFIX)
+        let text = text.trim_start();
+        text.starts_with(PREFIX) || text.starts_with(LEGACY_PREFIX)
     }
 }
 
@@ -650,6 +658,16 @@ mod tests {
         assert_eq!(first.kid(), second.kid());
         let sealed = first.seal(b"x", b"ctx").unwrap();
         assert_eq!(second.open(&sealed, b"ctx").unwrap(), b"x");
+    }
+
+    #[test]
+    fn legacy_prefix_still_opens() {
+        let (_dir, id) = identity();
+        let sealed = id.seal(b"old", b"ctx").unwrap();
+        assert!(sealed.starts_with(PREFIX));
+        let legacy = format!("RU41ENC1:{}", &sealed[PREFIX.len()..]);
+        assert!(Identity::is_envelope(&legacy));
+        assert_eq!(id.open(&legacy, b"ctx").unwrap(), b"old");
     }
 
     #[test]

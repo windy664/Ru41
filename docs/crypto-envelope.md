@@ -92,14 +92,14 @@ cargo test --lib mail                                      # 含信封解密渲�
 
 邮件：
   POST /messages/mail/conversations/<self>/messages  → 200
-  发件箱原始正文：RU41ENC1:…（密文）
+  发件箱原始正文：E2EE1:…（密文）
   历史接口：**[PQC 验证 …] 这是一封内部邮件…**（解密后明文）
   日志：[mail] 内部邮件已加密（kid=9df37b443d034b87，收件人 1，2767 字节）
         [mail] PQC 信封已解密（kid=9df37b443d034b87）
 
 智慧树自建群 @TGS#1IG5LOLVB：
   POST …/messages → 200
-  平台侧原始历史：RU41ENC1:…（密文，未解密前实测）
+  平台侧原始历史：E2EE1:…（密文，未解密前实测）
   历史接口：'[PQC 验证 …] 自建群消息应只以密文出现在平台上。'
   日志：[zhihuishu] 自建群消息已加密（kid=…，2561 字节）
         [zhihuishu] PQC 信封已解密（kid=…）

@@ -151,4 +151,4 @@ HTML 营销邮件转 Markdown 后不再带 CSS，外域（HSBC / Springer）不�
 ## 加密（2026-12-31 起）
 
 本校内部邮件（`postmaster` 除外）正文走 PQC 信封（X25519 + ML-KEM-768 + XChaCha20），
-详见 `docs/crypto-envelope.md`。平台侧只看到 `RU41ENC1:…`，消息接口读出明文。
+详见 `docs/crypto-envelope.md`。平台侧只看到 `E2EE1:…（旧 RU41ENC1 兼容）`，消息接口读出明文。
