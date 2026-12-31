@@ -343,7 +343,7 @@ impl ZhihuishuChatService {
                         sender_id: message.sender_id,
                         sender_name: message.sender_name,
                         timestamp: message.timestamp,
-                        text: message.text,
+                        text: decrypt_text(self.crypto.as_deref(), conversation_id, message.text),
                         kind: message.kind,
                         media: media_ref,
                     }
