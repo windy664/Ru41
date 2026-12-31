@@ -342,6 +342,21 @@ pub fn scheduled_jobs(config: &Config) -> Vec<ScheduledJob> {
         .collect()
 }
 
+/// 调度账本的「注册表」视图：插件 job + 内建 `todo-remind`。
+///
+/// 平台后台（Android WorkManager / iOS BGTask）与 `engine.status`、客户端
+/// 启动时的「下次什么时候跑」共用这一份，避免三处各拼一遍清单。
+pub fn engine_registry(config: &Config) -> Vec<(String, u64)> {
+    let mut rows: Vec<(String, u64)> = scheduled_jobs(config)
+        .into_iter()
+        .map(|job| (job.name, job.interval_secs.unwrap_or(300)))
+        .collect();
+    if !rows.iter().any(|(name, _)| name == "todo-remind") {
+        rows.push(("todo-remind".to_owned(), 60));
+    }
+    rows
+}
+
 /// 按任务名构造对应追踪器（papers/rss/ecard/zhihuishu）；未登记的名字返回 Ok(None)。
 /// schedule run 与各模块 run 命令共用这一份构造，入口侧不再重复 match。
 pub fn tracker_job(

@@ -217,16 +217,29 @@ impl TodoService {
                 TodoView::LongTerm => self.bucket(&item, now) == Some(TodoBucket::LongTerm),
                 TodoView::Overdue => self.bucket(&item, now) == Some(TodoBucket::Overdue),
                 TodoView::Inbox => self.bucket(&item, now) == Some(TodoBucket::Inbox),
+                TodoView::Completed => item.status == TodoStatus::Completed,
             };
             if include {
                 items.push(item);
             }
         }
-        sort_active(&mut items);
-        // 未完成条目优先占配额：已完成/已取消的历史条目会把 limit 挤满，
-        // 刚记下或还没做的条目直接被截断掉——清单里看不见（2026-12-09 生产实测）。
-        // sort_by_key 是稳定排序：两个组内部保持 sort_active 的顺序。
-        items.sort_by_key(|item| item.status != TodoStatus::Active);
+        if view == TodoView::Completed {
+            // 「最近完成的 N 条」：按完成时间倒序。这里全是历史条目，
+            // 不适用 sort_active（那是未完成的截止时间序），也不做未完成优先。
+            items.sort_by(|a, b| {
+                b.completed_at
+                    .unwrap_or(b.updated_at)
+                    .cmp(&a.completed_at.unwrap_or(a.updated_at))
+                    .then_with(|| b.created_at.cmp(&a.created_at))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+        } else {
+            sort_active(&mut items);
+            // 未完成条目优先占配额：已完成/已取消的历史条目会把 limit 挤满，
+            // 刚记下或还没做的条目直接被截断掉——清单里看不见（2026-12-09 生产实测）。
+            // sort_by_key 是稳定排序：两个组内部保持 sort_active 的顺序。
+            items.sort_by_key(|item| item.status != TodoStatus::Active);
+        }
         items.truncate(limit);
         Ok(items)
     }

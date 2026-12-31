@@ -10,8 +10,10 @@ name = "ru41_ffi"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
-# 瘦核心：SQLite + 无 HTTP/Postgres。
-ru41 = { path = "../..", default-features = false }
+# 核心库：SQLite + 进程内本地栈（HTTP on 127.0.0.1）+ 纯 Rust agent（goose）。
+# 这是 C1 之后的形态：前端不再假设「远端有一台 ru41 serve」，
+# 本机进程就是那台服务器（端口/令牌随机，由 `local.start` 回写）。
+ru41 = { path = "../..", default-features = false, features = ["http"] }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -22,22 +24,43 @@ ru41-plugin-jobs = { path = "../../plugins/jobs", optional = true }
 ru41-plugin-events = { path = "../../plugins/events", optional = true }
 ru41-plugin-papers = { path = "../../plugins/papers", optional = true }
 ru41-plugin-rss = { path = "../../plugins/rss", optional = true }
+ru41-plugin-jwxt = { path = "../../plugins/jwxt", optional = true }
+ru41-plugin-chaoxing = { path = "../../plugins/chaoxing", optional = true }
+ru41-plugin-zhihuishu = { path = "../../plugins/zhihuishu", optional = true }
+ru41-plugin-homework = { path = "../../plugins/homework", optional = true }
+ru41-plugin-ecard = { path = "../../plugins/ecard", optional = true }
+ru41-plugin-library = { path = "../../plugins/library", optional = true }
+ru41-plugin-competitions = { path = "../../plugins/competitions", optional = true }
+ru41-plugin-notices = { path = "../../plugins/notices", optional = true }
 
 rusqlite = { version = "0.40", features = ["bundled"] }
+# `ru41_engine_run_once` 自建 runtime 跑一轮后台任务（不能复用调用方线程）。
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 
 [features]
+# 默认不带 agent：OHOS 等平台可以先只有数据面（HTTP/网络），不拉 goose/rustls/aws-lc。
 default = []
+# 纯 Rust agent（goose）。桌面/Android/iOS 的完整客户端构建要开。
+agent = ["ru41/goose"]
 static-plugins = [
   "dep:ru41-plugin-obsidian",
   "dep:ru41-plugin-jobs",
   "dep:ru41-plugin-events",
   "dep:ru41-plugin-papers",
   "dep:ru41-plugin-rss",
+  "dep:ru41-plugin-jwxt",
+  "dep:ru41-plugin-chaoxing",
+  "dep:ru41-plugin-zhihuishu",
+  "dep:ru41-plugin-homework",
+  "dep:ru41-plugin-ecard",
+  "dep:ru41-plugin-library",
+  "dep:ru41-plugin-competitions",
+  "dep:ru41-plugin-notices",
 ]
 
 [dev-dependencies]
 tempfile = "3"
-ru41 = { path = "../..", features = ["http"] }
+ru41 = { path = "../..", default-features = false, features = ["http"] }
 axum = "0.8"
 tower = { version = "0.5", features = ["util"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

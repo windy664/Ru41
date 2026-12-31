@@ -136,6 +136,203 @@ jobs:
             -o /tmp/ru41-ffi-smoke
           LD_LIBRARY_PATH=crates/ru41-ffi/target/release /tmp/ru41-ffi-smoke
 
+  # 桌面端 FFI 产物（C7）：Windows .dll / macOS .dylib / Linux .so。
+  # 之前只有 ubuntu 编 `ffi`（检查用），桌面客户端拿不到库——五端 FFI 名不副实。
+  ffi-desktop:
+    name: ffi-desktop / ${{ matrix.asset }}
+    needs: [secret-scan]
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            asset: linux-x86_64
+            lib: libru41_ffi.so
+          - os: macos-latest
+            asset: macos-universal
+            lib: libru41_ffi.dylib
+          - os: windows-latest
+            asset: windows-x86_64
+            lib: ru41_ffi.dll
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ffi-desktop-${{ matrix.asset }}
+      - name: rust
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal
+      - name: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.asset }}" == "macos-universal" ]]; then
+            rustup target add --toolchain "$RUST_VERSION" aarch64-apple-darwin x86_64-apple-darwin
+            for t in aarch64-apple-darwin x86_64-apple-darwin; do
+              cargo +"$RUST_VERSION" build --locked --release --features static-plugins,agent --manifest-path crates/ru41-ffi/Cargo.toml --target "$t"
+            done
+            lipo -create -output crates/ru41-ffi/target/release/libru41_ffi.dylib               crates/ru41-ffi/target/aarch64-apple-darwin/release/libru41_ffi.dylib               crates/ru41-ffi/target/x86_64-apple-darwin/release/libru41_ffi.dylib
+            codesign --force --sign - crates/ru41-ffi/target/release/libru41_ffi.dylib
+          else
+            cargo +"$RUST_VERSION" build --locked --release --features static-plugins,agent --manifest-path crates/ru41-ffi/Cargo.toml
+          fi
+      - name: verify symbols
+        shell: bash
+        run: |
+          set -euo pipefail
+          lib="crates/ru41-ffi/target/release/${{ matrix.lib }}"
+          ls -lh "$lib"
+          if [[ "${{ matrix.asset }}" == "windows-x86_64" ]]; then
+            dumpbin //EXPORTS "$lib" | grep -q ru41_open
+          else
+            nm -D "$lib" 2>/dev/null | grep -q ru41_open || nm -gU "$lib" | grep -q _ru41_open
+          fi
+      - name: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ru41-ffi-${{ matrix.asset }}
+          path: crates/ru41-ffi/target/release/${{ matrix.lib }}
+          if-no-files-found: error
+          retention-days: 30
+
+  # 单进程静态客户端（无 dlopen / 无 Docker）：三平台真编 + Linux 端到端冒烟。
+  client:
+    name: client / ${{ matrix.asset }}
+    needs: [secret-scan]
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            asset: linux-x86_64
+          - os: macos-latest
+            asset: macos-universal
+          - os: windows-latest
+            asset: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: client-${{ matrix.asset }}
+          workspaces: crates/ru41-client -> target
+      - name: rust
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal
+      - name: build
+        run: cargo +"$RUST_VERSION" build --release --manifest-path crates/ru41-client/Cargo.toml
+      - name: smoke (linux)
+        if: matrix.asset == 'linux-x86_64'
+        run: bash crates/ru41-client/smoke.sh
+      - name: serve smoke (linux)
+        if: matrix.asset == 'linux-x86_64'
+        run: bash crates/ru41-client/serve-smoke.sh
+      - name: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ru41-client-${{ matrix.asset }}
+          path: |
+            crates/ru41-client/target/release/ru41-client
+            crates/ru41-client/target/release/ru41-client.exe
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # 鸿蒙（OHOS）数据面：aarch64-unknown-linux-ohos 的 cdylib。
+  # 不带 agent（goose/rustls→aws-lc 在 OHOS 上不可编）；依赖图已无 aws-lc。
+  # 工具链用华为 Command Line Tools 自带的 native clang（宿主 cc 不认 EM:183）。
+  ohos:
+    name: ohos / aarch64
+    needs: [secret-scan]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      OHOS_CLT_URL: https://repo.huaweicloud.com/harmonyos/ohpm/5.1.0/commandline-tools-linux-x64-5.1.0.840.zip
+    steps:
+      - uses: actions/checkout@v4
+      - name: free disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+          df -h /
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ohos
+      - name: rust + ohos target
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup target add --toolchain "$RUST_VERSION" aarch64-unknown-linux-ohos
+      - name: cache Command Line Tools
+        uses: actions/cache@v4
+        with:
+          path: $HOME/ohos
+          key: ohos-clt-${{ hashFiles('.github/workflows/ci.yml') }}
+      - name: download Command Line Tools
+        run: |
+          set -euo pipefail
+          if [ -f "$HOME/ohos/.ready" ]; then
+            echo "CLT cache hit"
+            exit 0
+          fi
+          curl -L --retry 3 --retry-delay 5 -o /tmp/ohos-clt.zip "$OHOS_CLT_URL"
+          mkdir -p "$HOME/ohos"
+          unzip -q /tmp/ohos-clt.zip -d "$HOME/ohos"
+          rm -f /tmp/ohos-clt.zip
+      - name: configure toolchain
+        run: |
+          set -euo pipefail
+          native="$(find "$HOME/ohos" -type d -path '*native/llvm/bin' | head -1)"
+          [ -x "$native/clang" ] || { echo "找不到 OHOS native clang" >&2; find "$HOME/ohos" -maxdepth 6 -type d | head -30; exit 1; }
+          native_root="$(dirname "$(dirname "$native")")"
+          printf '#!/bin/sh\nexec "%s" --target=aarch64-linux-ohos --sysroot="%s/sysroot" "$@"\n' \
+            "$native/clang" "$native_root" > "$RUNNER_TEMP/ohos-clang"
+          chmod +x "$RUNNER_TEMP/ohos-clang"
+          echo "OHOS_NATIVE=$native_root" >> "$GITHUB_ENV"
+          {
+            echo "CC_aarch64_unknown_linux_ohos=$RUNNER_TEMP/ohos-clang"
+            echo "CXX_aarch64_unknown_linux_ohos=$RUNNER_TEMP/ohos-clang"
+            echo "AR_aarch64_unknown_linux_ohos=$native/llvm-ar"
+            echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER=$RUNNER_TEMP/ohos-clang"
+          } >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/ohos-clang" --version | head -2
+          touch "$HOME/ohos/.ready"
+      - name: build cdylib (data plane, no agent)
+        run: |
+          set -euo pipefail
+          cargo +"$RUST_VERSION" rustc --locked --release \
+            --manifest-path crates/ru41-ffi/Cargo.toml \
+            --lib --crate-type cdylib \
+            --target aarch64-unknown-linux-ohos \
+            --no-default-features
+      - name: verify
+        run: |
+          set -euo pipefail
+          so="crates/ru41-ffi/target/aarch64-unknown-linux-ohos/release/libru41_ffi.so"
+          ls -lh "$so"
+          file "$so"
+          nm -D "$so" > /tmp/ohos-symbols.txt
+          grep -qw ru41_open /tmp/ohos-symbols.txt
+          grep -qw ru41_engine_run_once /tmp/ohos-symbols.txt
+      - name: build with static plugins (experimental)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          cargo +"$RUST_VERSION" rustc --locked --release \
+            --manifest-path crates/ru41-ffi/Cargo.toml \
+            --lib --crate-type cdylib \
+            --target aarch64-unknown-linux-ohos \
+            --no-default-features --features static-plugins
+      - name: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ru41-ffi-ohos-aarch64
+          path: crates/ru41-ffi/target/aarch64-unknown-linux-ohos/release/libru41_ffi.so
+          if-no-files-found: error
+          retention-days: 30
+
   # 手机端瘦核心：ru41-ffi 是 Flutter 前端直接调用的 C ABI 库
   # （契约与平台形态见 docs/ffi-api.md §10）。这里只编产物、不跑测试
   # （真机/模拟器上跑一轮的探针在 crates/ru41-goose-probe + goose-mobile.yml）。
@@ -221,7 +418,7 @@ jobs:
           export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
           cargo +"$RUST_VERSION" rustc --locked --release \
             --manifest-path crates/ru41-ffi/Cargo.toml \
-            --lib --crate-type cdylib --target "$triple" --features static-plugins
+            --lib --crate-type cdylib --target "$triple" --features static-plugins,agent
       - name: check symbols + 16KB page (android)
         if: matrix.target != 'apple-ios'
         shell: bash
@@ -236,6 +433,7 @@ jobs:
           "$nm" -D "$so" > /tmp/symbols.txt
           grep -qw 'ru41_open' /tmp/symbols.txt
           grep -qw 'ru41_call' /tmp/symbols.txt
+          grep -qw 'ru41_engine_run_once' /tmp/symbols.txt
           "$readelf" -l "$so" | awk '$1 == "LOAD" { print $NF }' | tee /tmp/align.txt
           if [[ ! -s /tmp/align.txt ]]; then
             echo "llvm-readelf 没解析到 LOAD 段" >&2
@@ -256,7 +454,7 @@ jobs:
           for triple in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios; do
             cargo +"$RUST_VERSION" rustc --locked --release \
               --manifest-path crates/ru41-ffi/Cargo.toml \
-              --lib --crate-type staticlib --target "$triple" --features static-plugins
+              --lib --crate-type staticlib --target "$triple" --features static-plugins,agent
           done
           mkdir -p crates/ru41-ffi/target/ios-sim/release
           lipo -create \
@@ -276,6 +474,19 @@ jobs:
           fi
           grep -qw '_ru41_open' /tmp/ios-symbols.txt
           grep -qw '_ru41_call' /tmp/ios-symbols.txt
+          # 平台后台入口（BGAppRefreshTask/WorkManager 用它跑一轮引擎）。
+          grep -qw '_ru41_engine_run_once' /tmp/ios-symbols.txt
+      - name: swift typecheck (ios ffi)
+        if: matrix.target == 'apple-ios'
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun swiftc -typecheck \
+            -target arm64-apple-ios14.0 \
+            -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -import-objc-header crates/ru41-ffi/include/ru41_ffi.h \
+            deploy/ios-ffi-smoke.swift
+          echo "iOS C ABI Swift typecheck ok"
       - name: xcframework (ios)
         if: matrix.target == 'apple-ios'
         shell: bash
@@ -747,6 +958,27 @@ jobs:
         run: |
           flutter config --jdk-dir "$JAVA_HOME"
           flutter build apk --release
+      # iOS：把 Ru41 的静态库链进 App（AppDelegate 里调用 ru41_engine_run_once）。
+      # 只有 GZSpace 已经带上 tool/ios_link_ffi.sh 时才启用，避免旧前端仓库被卡红。
+      - uses: actions/checkout@v4
+        if: matrix.asset == 'ios'
+        with:
+          repository: windy664/Ru41
+          path: ru41-src
+      - name: link ru41 ffi (ios)
+        if: matrix.asset == 'ios'
+        run: |
+          set -euo pipefail
+          if [ ! -f tool/ios_link_ffi.sh ]; then
+            echo "GZSpace 还没有 ios_link_ffi.sh，跳过 FFI 链接"
+            exit 0
+          fi
+          rustup target add aarch64-apple-ios
+          cargo build --release --manifest-path ru41-src/crates/ru41-ffi/Cargo.toml \
+            --lib --crate-type staticlib --target aarch64-apple-ios \
+            --features static-plugins,agent
+          bash tool/ios_link_ffi.sh \
+            ru41-src/crates/ru41-ffi/target/aarch64-apple-ios/release/libru41_ffi.a
       - name: build (ios)
         if: matrix.asset == 'ios'
         run: flutter build ios --release --no-codesign
@@ -768,7 +1000,7 @@ jobs:
   bundle:
     name: bundle / ${{ matrix.asset }}
     if: github.event_name != 'pull_request'
-    needs: [cli, plugins, frontend, mobile]
+    needs: [cli, plugins, frontend, mobile, ffi-desktop]
     strategy:
       fail-fast: false
       matrix:
@@ -812,6 +1044,12 @@ jobs:
         with:
           name: ru41-plugins-${{ steps.ref.outputs.name }}-${{ matrix.asset }}
           path: plugins
+      # 桌面 FFI：与前端同目录，GZSpace 自动发现（Linux .so / macOS .dylib / Windows .dll）。
+      - uses: actions/download-artifact@v4
+        if: startsWith(matrix.kind, 'desktop')
+        with:
+          name: ru41-ffi-${{ matrix.asset }}
+          path: ffi
       - uses: actions/download-artifact@v4
         with:
           name: gzspace-${{ matrix.asset }}
@@ -859,6 +1097,7 @@ jobs:
           cp -a plugins/plugins/*.dylib "$out/plugins/" 2>/dev/null || true
           mkdir -p "$out/frontend"
           cp -a frontend/. "$out/frontend/"
+          cp -a ffi/* "$out/frontend/" 
           if [[ "${{ matrix.kind }}" == "desktop-zip" ]]; then
             powershell -Command "Compress-Archive -Path '$out/*' -DestinationPath '$out.zip' -Force"
           else

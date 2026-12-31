@@ -3,10 +3,15 @@
 use crate::{HandleState, error::FfiError};
 use ru41::{
     app::{interactions::InteractionService, task::TaskService},
+    bootstrap::assembly,
     domain::{
         Task,
         schedule::{EventInput, EventRecurrence, EventSource},
         todo::{TodoInput, TodoPriority, TodoSource, TodoView},
+    },
+    runtime::{
+        engine,
+        local::{LocalOptions, LocalStack},
     },
 };
 use serde::de::DeserializeOwned;
@@ -200,6 +205,12 @@ pub fn dispatch(state: &HandleState, request_json: &str) -> Result<Value, FfiErr
         "tasks.retry" => tasks_retry(state, parse(params)?),
         "interactions.list" => interactions_list(state, parse(params)?),
         "interactions.reply" => interactions_reply(state, parse(params)?),
+        "local.start" => local_start(state, parse(params)?),
+        "local.status" => local_status(state),
+        "local.stop" => local_stop(state),
+        "engine.status" => engine_status(state, parse(params)?),
+        "notifications.list" => notifications_list(state, parse(params)?),
+        "notifications.read" => notifications_read(state, parse(params)?),
         other => Err(FfiError::unknown_method(other)),
     }
 }
@@ -469,4 +480,123 @@ fn interactions_reply(
 
 fn json_error(error: serde_json::Error) -> FfiError {
     FfiError::internal(format!("serialize response: {error}"))
+}
+
+// ── 进程内本地栈（C1）───────────────────────────────────────────────────
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct LocalStartParams {
+    port: Option<u16>,
+    token: Option<String>,
+    engine: Option<bool>,
+    jobs: Option<Vec<String>>,
+    once: Option<bool>,
+    interval_secs: Option<u64>,
+    concurrency: Option<usize>,
+    timeout_secs: Option<u64>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct NotificationsListParams {
+    limit: Option<usize>,
+    since: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NotificationIdParams {
+    id: String,
+}
+
+fn notifications_list(
+    state: &HandleState,
+    params: NotificationsListParams,
+) -> Result<Value, FfiError> {
+    let rows = ru41::runtime::local_notify::list(
+        state.ru41.store().as_ref(),
+        params.limit.unwrap_or(50),
+        params.since,
+    )
+    .map_err(FfiError::from_anyhow)?;
+    Ok(json!(rows))
+}
+
+fn notifications_read(
+    state: &HandleState,
+    params: NotificationIdParams,
+) -> Result<Value, FfiError> {
+    let updated = ru41::runtime::local_notify::mark_read(state.ru41.store().as_ref(), &params.id)
+        .map_err(FfiError::from_anyhow)?;
+    Ok(json!({ "id": params.id, "read": true, "updated": updated }))
+}
+
+fn local_info(stack: &LocalStack) -> Value {
+    json!({
+        "running": stack.is_running(),
+        "base_url": stack.base_url,
+        "token": stack.token,
+        "port": stack.port,
+        "jobs": stack.jobs,
+    })
+}
+
+/// 起进程内 HTTP + Agent 执行器（+ 可选调度引擎）。
+///
+/// 幂等：已经在跑就返回现有端口与令牌，不重复监听。
+fn local_start(state: &HandleState, params: LocalStartParams) -> Result<Value, FfiError> {
+    let mut guard = state
+        .local
+        .lock()
+        .map_err(|_| FfiError::internal("local stack lock poisoned"))?;
+    if let Some(stack) = guard.as_ref() {
+        return Ok(local_info(stack));
+    }
+
+    let config = state.reload_config()?;
+    let mut options = LocalOptions::new(config, state.ru41.store(), state.store_options.clone());
+    options.port = params.port.unwrap_or(0);
+    options.token = params.token;
+    options.engine = params.engine.unwrap_or(false);
+    options.jobs = params.jobs.unwrap_or_default();
+    options.once = params.once.unwrap_or(false);
+    options.interval_override = params.interval_secs;
+    options.concurrency = params.concurrency.unwrap_or(4);
+    options.timeout_secs = params.timeout_secs.unwrap_or(1_800);
+
+    let stack = ru41::runtime::local::start(options)
+        .map_err(|error| FfiError::internal(format!("local stack: {error:#}")))?;
+    let info = local_info(&stack);
+    *guard = Some(stack);
+    Ok(info)
+}
+
+fn local_status(state: &HandleState) -> Result<Value, FfiError> {
+    let guard = state
+        .local
+        .lock()
+        .map_err(|_| FfiError::internal("local stack lock poisoned"))?;
+    match guard.as_ref() {
+        Some(stack) => Ok(local_info(stack)),
+        None => Ok(json!({ "running": false })),
+    }
+}
+
+fn local_stop(state: &HandleState) -> Result<Value, FfiError> {
+    let mut guard = state
+        .local
+        .lock()
+        .map_err(|_| FfiError::internal("local stack lock poisoned"))?;
+    let stopped = guard.take().is_some();
+    Ok(json!({ "stopped": stopped, "running": false }))
+}
+
+/// 调度账本视图（平台后台调度器按 `due_in_secs` 决定下一次唤醒）。
+fn engine_status(state: &HandleState, _: EmptyParams) -> Result<Value, FfiError> {
+    let config = state.reload_config()?;
+    let registered = assembly::engine_registry(&config);
+    let rows = engine::status(state.ru41.store().as_ref(), &registered, engine::unix_now())
+        .map_err(FfiError::from_anyhow)?;
+    serde_json::to_value(rows).map_err(json_error)
 }

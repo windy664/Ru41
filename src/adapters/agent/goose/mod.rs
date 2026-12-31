@@ -172,8 +172,13 @@ pub struct GooseAgent {
     options: GooseOptions,
     /// 测试注入；生产为 None，运行时按 options 构造。
     provider: Option<Arc<dyn Provider>>,
-    /// 工具 Operation；生产默认为空（暂无宿主工具接线）。
+    /// 工具 Operation；生产默认为空（用内置 `HostTools`）。
     tools: Option<Arc<dyn Operation<GooseSession, GooseEffect>>>,
+    /// 宿主工具白名单；None = 全部。移动端必须收窄（没有 shell / 可写沙箱）。
+    tool_policy: Option<Vec<String>>,
+    /// App 数据（待办/日程）的只读入口；None = 不暴露这两个工具。
+    app_store: Option<Arc<dyn crate::ports::storage::TaskStore>>,
+    todo_options: Option<crate::domain::todo::TodoOptions>,
 }
 
 impl GooseAgent {
@@ -197,6 +202,9 @@ impl GooseAgent {
             },
             provider: None,
             tools: None,
+            tool_policy: None,
+            app_store: None,
+            todo_options: None,
         }
     }
 
@@ -249,6 +257,43 @@ impl GooseAgent {
             options,
             provider: Some(provider),
             tools: None,
+            tool_policy: None,
+            app_store: None,
+            todo_options: None,
+        }
+    }
+
+    /// 暴露只读的 App 数据工具（`app_todos` / `app_calendar`）。
+    ///
+    /// 工具只读：写操作仍走 App 自己的服务与审批，模型不能绕过界面直接改数据。
+    pub fn with_app_data(
+        mut self,
+        store: Arc<dyn crate::ports::storage::TaskStore>,
+        todo_options: crate::domain::todo::TodoOptions,
+    ) -> Self {
+        self.app_store = Some(store);
+        self.todo_options = Some(todo_options);
+        self
+    }
+
+    /// 宿主工具白名单（移动端：`read`/`web_fetch`，不含 `bash`/`write`/`edit`）。
+    pub fn with_tool_policy(mut self, allowed: Vec<String>) -> Self {
+        self.tool_policy = Some(allowed);
+        self
+    }
+
+    /// 从 `RU41_GOOSE_TOOLS`（逗号分隔）读白名单；未设置 = 全部。
+    pub fn with_tool_policy_from_env(self) -> Self {
+        match std::env::var("RU41_GOOSE_TOOLS") {
+            Ok(raw) if !raw.trim().is_empty() => {
+                let allowed: Vec<String> = raw
+                    .split(',')
+                    .map(|name| name.trim().to_owned())
+                    .filter(|name| !name.is_empty())
+                    .collect();
+                self.with_tool_policy(allowed)
+            }
+            _ => self,
         }
     }
 
@@ -426,7 +471,13 @@ impl GooseAgent {
         }
         let tools: Arc<dyn Operation<GooseSession, GooseEffect>> = match &self.tools {
             Some(tools) => tools.clone(),
-            None => Arc::new(ToolOperation::new().with_provider(Arc::new(HostTools))),
+            None => {
+                let mut host = HostTools::new(self.tool_policy.clone());
+                if let (Some(store), Some(options)) = (self.app_store.clone(), self.todo_options) {
+                    host = host.with_app_data(store, options);
+                }
+                Arc::new(ToolOperation::new().with_provider(Arc::new(host)))
+            }
         };
         steps.push(Step::Operation(tools));
         let model_config = model_config_for(&wire_model, self.options.max_tokens);
@@ -688,7 +739,40 @@ fn compact_skills_index(skills: &[crate::skills::SkillPackage], prompt: &str) ->
     out
 }
 
-struct HostTools;
+/// 内置宿主工具。`allow` 收窄可用工具（移动端没有 shell / 写权限）；
+/// `store` 存在时额外暴露只读的 `app_todos` / `app_calendar`。
+#[derive(Default)]
+struct HostTools {
+    allow: Option<Vec<String>>,
+    store: Option<Arc<dyn crate::ports::storage::TaskStore>>,
+    todo_options: Option<crate::domain::todo::TodoOptions>,
+}
+
+impl HostTools {
+    fn new(allow: Option<Vec<String>>) -> Self {
+        Self {
+            allow,
+            store: None,
+            todo_options: None,
+        }
+    }
+
+    fn with_app_data(
+        mut self,
+        store: Arc<dyn crate::ports::storage::TaskStore>,
+        todo_options: crate::domain::todo::TodoOptions,
+    ) -> Self {
+        self.store = Some(store);
+        self.todo_options = Some(todo_options);
+        self
+    }
+
+    fn allowed(&self, name: &str) -> bool {
+        self.allow
+            .as_ref()
+            .is_none_or(|allow| allow.iter().any(|item| item == name))
+    }
+}
 
 fn tool_schema(value: serde_json::Value) -> Arc<serde_json::Map<String, serde_json::Value>> {
     Arc::new(serde_json::from_value(value).expect("tool schema must be a JSON object"))
@@ -858,6 +942,66 @@ async fn tool_bash(
     Ok(truncate_text(text, 200_000))
 }
 
+/// 只读待办：与 `todos.list` 同一份服务与视图语义。
+async fn tool_app_todos(
+    tools: &HostTools,
+    args: &serde_json::Map<String, serde_json::Value>,
+) -> Result<String, String> {
+    let store = tools
+        .store
+        .clone()
+        .ok_or("app data unavailable（没有挂 store）")?;
+    let options = tools
+        .todo_options
+        .ok_or("app data unavailable（没有 todo options）")?;
+    let view: crate::domain::todo::TodoView =
+        match args.get("view").and_then(|value| value.as_str()) {
+            Some(raw) => serde_json::from_value(json!(raw)).map_err(|_| {
+                format!("unknown view: {raw}（today/recent/long_term/overdue/inbox/all）")
+            })?,
+            None => crate::domain::todo::TodoView::All,
+        };
+    let limit = args
+        .get("limit")
+        .and_then(|value| value.as_u64())
+        .unwrap_or(50)
+        .clamp(1, 200) as usize;
+    let items = crate::app::todo::TodoService::new(store, options)
+        .list(view, crate::util::now(), limit)
+        .map_err(|error| format!("{error:#}"))?;
+    let text = serde_json::to_string(&items).map_err(|error| error.to_string())?;
+    Ok(truncate_text(text, 200_000))
+}
+
+/// 只读日程：未来 `days` 天内的事件发生。
+async fn tool_app_calendar(
+    tools: &HostTools,
+    args: &serde_json::Map<String, serde_json::Value>,
+) -> Result<String, String> {
+    let store = tools
+        .store
+        .clone()
+        .ok_or("app data unavailable（没有挂 store）")?;
+    let options = tools
+        .todo_options
+        .ok_or("app data unavailable（没有 todo options）")?;
+    let days = args
+        .get("days")
+        .and_then(|value| value.as_i64())
+        .unwrap_or(7)
+        .clamp(1, 31);
+    let limit = args
+        .get("limit")
+        .and_then(|value| value.as_u64())
+        .unwrap_or(50)
+        .clamp(1, 200) as usize;
+    let items = crate::app::schedule::ScheduleService::new(store, options)
+        .upcoming(crate::util::now(), days, limit)
+        .map_err(|error| format!("{error:#}"))?;
+    let text = serde_json::to_string(&items).map_err(|error| error.to_string())?;
+    Ok(truncate_text(text, 200_000))
+}
+
 async fn tool_web_fetch(
     args: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<String, String> {
@@ -885,7 +1029,7 @@ async fn tool_web_fetch(
 #[async_trait]
 impl ToolProvider<GooseSession> for HostTools {
     async fn tools(&self, _session: &GooseSession) -> Result<Vec<Tool>> {
-        Ok(vec![
+        let mut all = vec![
             define_tool(
                 "read",
                 "读取 UTF-8 文本文件；offset/limit 按行（1-based）。路径相对工作目录或绝对路径。",
@@ -945,7 +1089,35 @@ impl ToolProvider<GooseSession> for HostTools {
                     "required": ["url"]
                 }),
             ),
-        ])
+        ];
+        if self.store.is_some() {
+            all.push(define_tool(
+                "app_todos",
+                "只读查询本机待办。view: today/recent/long_term/overdue/inbox/all（默认 all）；limit 默认 50。",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "view": {"type": "string"},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 200}
+                    }
+                }),
+            ));
+            all.push(define_tool(
+                "app_calendar",
+                "只读查询未来日程。days 默认 7（最多 31）；limit 默认 50。",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "days": {"type": "integer", "minimum": 1, "maximum": 31},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 200}
+                    }
+                }),
+            ));
+        }
+        Ok(all
+            .into_iter()
+            .filter(|tool| self.allowed(tool.name.as_ref()))
+            .collect())
     }
 
     async fn call(
@@ -962,6 +1134,8 @@ impl ToolProvider<GooseSession> for HostTools {
             "edit" => tool_edit(session, &args).await,
             "bash" => tool_bash(session, &args).await,
             "web_fetch" => tool_web_fetch(&args).await,
+            "app_todos" => tool_app_todos(self, &args).await,
+            "app_calendar" => tool_app_calendar(self, &args).await,
             other => Err(format!("unknown tool: {other}")),
         };
         Ok(match result {
@@ -1305,7 +1479,7 @@ pub mod tests {
         let (tx, _rx) = mpsc::unbounded_channel();
         let emit = Emitter::new(tx, CancellationToken::new());
 
-        let write = HostTools
+        let write = HostTools::default()
             .call(
                 &session,
                 "1",
@@ -1316,7 +1490,7 @@ pub mod tests {
             .unwrap();
         assert!(!write.is_error.unwrap_or(false), "{write:?}");
 
-        let read = HostTools
+        let read = HostTools::default()
             .call(
                 &session,
                 "2",
@@ -1328,7 +1502,7 @@ pub mod tests {
         let text = format!("{:?}", read.content);
         assert!(text.contains("hello"), "{text}");
 
-        let edit = HostTools
+        let edit = HostTools::default()
             .call(
                 &session,
                 "3",
@@ -1342,7 +1516,7 @@ pub mod tests {
             .unwrap();
         assert!(!edit.is_error.unwrap_or(false), "{edit:?}");
 
-        let bash = HostTools
+        let bash = HostTools::default()
             .call(
                 &session,
                 "4",
@@ -1356,6 +1530,28 @@ pub mod tests {
 
         let content = std::fs::read_to_string(dir.path().join("a.txt")).unwrap();
         assert_eq!(content, "HELLO\nworld");
+    }
+
+    /// 移动端策略：白名单之外的工具不能出现在模型可见的工具表里。
+    #[tokio::test]
+    async fn tool_allowlist_hides_everything_else() {
+        let session = GooseSession {
+            conversation: Conversation::new_unvalidated([Message::user().with_text("x")]),
+            run_dir: std::env::temp_dir(),
+            approval: None,
+        };
+        let tools = HostTools::new(Some(vec!["read".into(), "web_fetch".into()]))
+            .tools(&session)
+            .await
+            .unwrap();
+        let names: Vec<String> = tools.iter().map(|tool| tool.name.to_string()).collect();
+        assert_eq!(names, vec!["read".to_owned(), "web_fetch".to_owned()]);
+
+        let empty = HostTools::new(Some(Vec::new()))
+            .tools(&session)
+            .await
+            .unwrap();
+        assert!(empty.is_empty(), "{empty:?}");
     }
 
     #[test]
@@ -1406,5 +1602,122 @@ pub mod tests {
             Err(error) => error,
         };
         assert!(error.to_string().contains("未配置模型"), "{error:#}");
+    }
+}
+
+#[cfg(test)]
+mod app_data_tools {
+    use super::*;
+    use crate::{
+        adapters::database::sqlite::SqliteTaskStore,
+        app::{schedule::ScheduleService, todo::TodoService},
+        domain::{
+            schedule::{EventInput, EventRecurrence},
+            todo::{TodoInput, TodoPriority, TodoSource},
+        },
+        ports::storage::TaskStore,
+    };
+    use serde_json::json;
+
+    fn tool_call(name: &str, args: serde_json::Value) -> CallToolRequestParams {
+        CallToolRequestParams::new(name.to_string())
+            .with_arguments(args.as_object().expect("tool args").clone())
+    }
+
+    fn content_text(result: &CallToolResult) -> String {
+        format!("{:?}", result.content)
+    }
+
+    /// 只读工具必须真的读同一份 SQLite：待办与日程各写一条，工具能查回来。
+    #[tokio::test]
+    async fn app_todos_and_calendar_read_the_same_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn TaskStore> =
+            Arc::new(SqliteTaskStore::open(&dir.path().join("state.db")).unwrap());
+        let options = crate::domain::todo::TodoOptions::default();
+        let now = crate::util::now();
+
+        TodoService::new(store.clone(), options)
+            .add(
+                TodoInput {
+                    title: "取快递".into(),
+                    priority: TodoPriority::Normal,
+                    labels: Vec::new(),
+                    due_at: Some(now + 3_600),
+                    remind_at: Some(now + 1_800),
+                    source: Some(TodoSource {
+                        channel: "cli".into(),
+                        source_id: None,
+                    }),
+                },
+                now,
+            )
+            .unwrap();
+        ScheduleService::new(store.clone(), options)
+            .add(
+                EventInput {
+                    title: "组会".into(),
+                    starts_at: now + 7_200,
+                    ends_at: now + 10_800,
+                    location: Some("A101".into()),
+                    recurrence: EventRecurrence::None,
+                    source: None,
+                },
+                now,
+            )
+            .unwrap();
+
+        let tools = HostTools::new(None).with_app_data(store, options);
+        let session = GooseSession {
+            conversation: Conversation::new_unvalidated([Message::user().with_text("x")]),
+            run_dir: dir.path().to_path_buf(),
+            approval: None,
+        };
+        let names: Vec<String> = tools
+            .tools(&session)
+            .await
+            .unwrap()
+            .iter()
+            .map(|tool| tool.name.to_string())
+            .collect();
+        assert!(names.iter().any(|name| name == "app_todos"), "{names:?}");
+        assert!(names.iter().any(|name| name == "app_calendar"), "{names:?}");
+
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let emit = Emitter::new(tx, CancellationToken::new());
+
+        let todos = tools
+            .call(&session, "1", tool_call("app_todos", json!({})), &emit)
+            .await
+            .unwrap();
+        assert!(!todos.is_error.unwrap_or(false), "{todos:?}");
+        assert!(content_text(&todos).contains("取快递"), "{todos:?}");
+
+        let calendar = tools
+            .call(
+                &session,
+                "2",
+                tool_call("app_calendar", json!({"days": 1})),
+                &emit,
+            )
+            .await
+            .unwrap();
+        assert!(!calendar.is_error.unwrap_or(false), "{calendar:?}");
+        assert!(content_text(&calendar).contains("组会"), "{calendar:?}");
+        assert!(content_text(&calendar).contains("A101"), "{calendar:?}");
+
+        // 白名单依然生效：只留 read，App 数据工具不出现。
+        let restricted = HostTools::new(Some(vec!["read".into()])).with_app_data(
+            Arc::new(SqliteTaskStore::open(&dir.path().join("state.db")).unwrap()),
+            options,
+        );
+        let names: Vec<String> = restricted
+            .tools(&session)
+            .await
+            .unwrap()
+            .iter()
+            .map(|tool| tool.name.to_string())
+            .collect();
+        assert_eq!(names, vec!["read".to_owned()], "{names:?}");
     }
 }

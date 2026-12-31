@@ -110,7 +110,7 @@ echo "=== 账本"
 client --status
 
 echo "=== 没有 .so / 插件目录 / 容器路径"
-find "$WORK" -name '*.so' | grep -q . && {
+find "$WORK" -path '*/target/*' -prune -o -name '*.so' -print | grep -q . && {
   echo "发现了 .so —— 这不是静态客户端" >&2
   exit 1
 }

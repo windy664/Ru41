@@ -33,3 +33,7 @@ __pycache__/
 docs/assets/campusrun-track-map.png
 docs/assets/campusrun-latest-track-map.png
 crates/*/target/
+
+# 客户端/实验构建目录（M1/M3 期间生成，体积大且可再生）
+/target-*/
+crates/*/.ru41/

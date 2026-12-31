@@ -36,6 +36,14 @@ static PLUGINS: &[&ru41::modules::ModuleDef] = &[
     &ru41_plugin_events::DEF,
     &ru41_plugin_papers::DEF,
     &ru41_plugin_rss::DEF,
+    &ru41_plugin_jwxt::DEF,
+    &ru41_plugin_chaoxing::DEF,
+    &ru41_plugin_zhihuishu::DEF,
+    &ru41_plugin_homework::DEF,
+    &ru41_plugin_ecard::DEF,
+    &ru41_plugin_library::DEF,
+    &ru41_plugin_competitions::DEF,
+    &ru41_plugin_notices::DEF,
 ];
 
 /// 客户端内建（非插件）任务：与宿主 `ru41 engine` 一致。
@@ -112,6 +120,12 @@ fn main() -> Result<()> {
     );
     paths::ensure_data_dir(&layout)?;
 
+    // `--serve`：进程内本地栈（回环 HTTP + 引擎），桌面客户端的单进程后端。
+    // 它自己建 runtime，所以必须在下面这个 runtime 之前返回。
+    if args.serve {
+        return run_local_server(args, config, layout.db);
+    }
+
     // hydrate 已完成；从这里开始是多线程 runtime。
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -126,7 +140,7 @@ async fn run(
     credential_backend: &'static str,
 ) -> Result<()> {
     let store_config =
-        ru41::bootstrap::store::resolve(Some("sqlite".to_owned()), Some(db), None, &config);
+        ru41::bootstrap::store::resolve(Some("sqlite".to_owned()), Some(db.clone()), None, &config);
     let store = ru41::bootstrap::store::open_store(&store_config)?;
 
     if args.status {
@@ -160,7 +174,20 @@ async fn run(
         return Ok(());
     }
 
-    let specs = build_jobs(&config, store.clone(), &args.jobs, args.interval_secs)?;
+    if let Some(prompt) = args.chat.clone() {
+        return run_chat(&config, store, &args, prompt, &db).await;
+    }
+
+    // 插件 tracker 内部会构造 `reqwest::blocking::Client`，**不能在 tokio runtime 里**
+    // 建（会 panic）。放到普通线程上装配，和 `ru41 serve` 的阻塞服务同一口径。
+    let specs = std::thread::scope(|scope| {
+        let store = store.clone();
+        let jobs = args.jobs.clone();
+        scope
+            .spawn(move || build_jobs(&config, store, &jobs, args.interval_secs))
+            .join()
+            .expect("装配任务线程失败")
+    })?;
     anyhow::ensure!(
         !specs.is_empty(),
         "没有可运行的任务：用 --list 查看注册表，用 --jobs a,b 显式指定"
@@ -192,6 +219,126 @@ async fn run(
     if args.once && !report.all_ok() {
         std::process::exit(1);
     }
+    Ok(())
+}
+
+/// 在客户端进程内跑一条 Agent 任务：入库 → DirectChat 认领执行 → 打印终态。
+///
+/// 全程不经过 HTTP、不经过服务器：底座（goose/pi/codex）由客户端自己拉起，
+/// 直连上游模型端点，和 codex 在本地跑是一个道理。
+async fn run_chat(
+    config: &ru41::bootstrap::config::Config,
+    store: std::sync::Arc<dyn ru41::ports::storage::TaskStore>,
+    args: &Args,
+    prompt: String,
+    db: &PathBuf,
+) -> Result<()> {
+    let backend = args
+        .backend
+        .clone()
+        .unwrap_or_else(|| config.agent.default_backend().to_owned());
+    let key = format!(
+        "client:chat:{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis()
+    );
+    eprintln!("[client] chat backend={backend} key={key}");
+
+    let enqueued = store.enqueue_for(
+        &key,
+        &prompt,
+        &backend,
+        ru41::domain::RunContract::AnalysisV1,
+    )?;
+    let task_id = enqueued.task.id;
+
+    let backends = std::sync::Arc::new(ru41::bootstrap::agents::registry(
+        &config.agent,
+        ru41::bootstrap::agents::AgentOverrides {
+            app_store: Some(store.clone()),
+            todo_options: Some(config.todo.options()?),
+            ..Default::default()
+        },
+    )?);
+    let runs_dir = db.with_file_name("runs");
+    std::fs::create_dir_all(&runs_dir)?;
+    let chat = ru41::runtime::worker::DirectChat {
+        store: store.clone(),
+        backends,
+        sanitizer: std::sync::Arc::new(ru41::privacy::NoopSanitizer),
+        knowledge: None,
+        silent_sources: Vec::new(),
+        run_events: None,
+        config: ru41::runtime::worker::WorkerConfig {
+            worker_id: format!("client-{}", std::process::id()),
+            runs_dir,
+            timeout: Duration::from_secs(args.timeout_secs),
+            lease_secs: 120,
+            retry_delay_secs: 30,
+            deferred_retry_delay_secs: 600,
+        },
+    };
+    chat.run_task(task_id).await?;
+
+    let task = store.get(task_id)?.context("任务不见了")?;
+    let summary = task
+        .result
+        .as_ref()
+        .map(|result| result.summary.clone())
+        .unwrap_or_default();
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "task_id": task_id,
+            "status": task.status,
+            "summary": summary,
+            "error": task.last_error,
+        }))?
+    );
+    Ok(())
+}
+
+/// 桌面客户端的单进程后端：同进程里跑 API + 引擎，前台等待 Ctrl-C。
+fn run_local_server(
+    args: Args,
+    config: ru41::bootstrap::config::Config,
+    db: PathBuf,
+) -> Result<()> {
+    let store_options =
+        ru41::bootstrap::store::resolve(Some("sqlite".to_owned()), Some(db), None, &config);
+    let store = ru41::bootstrap::store::open_store(&store_options)?;
+    let mut options = ru41::runtime::local::LocalOptions::new(config, store, store_options);
+    options.engine = !args.no_engine;
+    options.port = args.port;
+    options.token = args
+        .token
+        .clone()
+        .or_else(|| std::env::var("RU41_API_TOKEN").ok())
+        .filter(|token| !token.trim().is_empty());
+    options.jobs = args.jobs.clone();
+    options.interval_override = args.interval_secs;
+    options.concurrency = args.concurrency;
+    options.timeout_secs = args.timeout_secs;
+
+    let stack = ru41::runtime::local::start(options)?;
+    // 只打印连接信息（前端要用）：令牌是本次随机的，只进 stdout。
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "base_url": stack.base_url,
+            "token": stack.token,
+            "port": stack.port,
+            "jobs": stack.jobs,
+            "pid": std::process::id(),
+        }))?
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(tokio::signal::ctrl_c())?;
+    eprintln!("[client] 收到 Ctrl-C，停止本地栈");
+    stack.stop();
     Ok(())
 }
 
@@ -373,6 +520,18 @@ struct Args {
     credential: Vec<String>,
     require_env: Vec<String>,
     credentials: Option<CredentialsCommand>,
+    /// 进程内跑一条 Agent 对话（不经过 HTTP / 服务器 worker）。
+    chat: Option<String>,
+    /// 指定底座（缺省用配置里的 `[agent].default_backend`）。
+    backend: Option<String>,
+    /// 进程内起本地栈（回环 HTTP + 引擎），供桌面前端直连。
+    serve: bool,
+    /// `--serve` 的监听端口（默认 4141，与 `ru41 serve` 一致）。
+    port: u16,
+    /// `--serve` 的固定令牌；缺省读 `RU41_API_TOKEN`，再缺省随机生成。
+    token: Option<String>,
+    /// `--serve` 时不跑调度（只提供 API）。
+    no_engine: bool,
 }
 
 impl Args {
@@ -380,6 +539,7 @@ impl Args {
         let mut args = Self {
             concurrency: 4,
             timeout_secs: 1_800,
+            port: 4141,
             ..Self::default()
         };
         let mut raw = std::env::args().skip(1).peekable();
@@ -406,6 +566,12 @@ impl Args {
                 "--list" => args.list = true,
                 "--status" => args.status = true,
                 "--print-paths" => args.print_paths = true,
+                "--chat" => args.chat = Some(value("--chat")?),
+                "--backend" => args.backend = Some(value("--backend")?),
+                "--serve" => args.serve = true,
+                "--port" => args.port = value("--port")?.parse()?,
+                "--token" => args.token = Some(value("--token")?),
+                "--no-engine" => args.no_engine = true,
                 "--help" | "-h" => args.help = true,
                 "credentials" => {
                     args.credentials = Some(parse_credentials(&mut raw)?);

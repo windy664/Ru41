@@ -53,8 +53,14 @@ unsafe impl Sync for Subscription {}
 pub struct HandleState {
     ru41: Ru41,
     db_path: PathBuf,
+    config_path: Option<PathBuf>,
+    store_options: ru41::bootstrap::store::StoreOptions,
     todo_offset_minutes: i64,
     default_backend: String,
+    /// 进程内本地栈（`local.start` 起、`local.stop` 停）；未启动时 None。
+    local: std::sync::Mutex<Option<ru41::runtime::local::LocalStack>>,
+    /// 后台一次运行是否在进行（平台调度器可能并发触发）。
+    engine_running: AtomicBool,
     subscriptions: RwLock<HashMap<u64, Subscription>>,
     next_subscription: AtomicU64,
     changes: AtomicU32,
@@ -64,6 +70,26 @@ pub struct HandleState {
 }
 
 impl HandleState {
+    /// 重新加载配置（与 `ru41_open` 同一套覆盖：SQLite 路径、时区、默认底座）。
+    ///
+    /// `Config` 不是 `Clone`，`local.start` 需要一份自己的配置，所以按路径重读
+    /// 再套用打开时的覆盖项——不缓存第二份可变配置。
+    fn reload_config(&self) -> Result<Config, FfiError> {
+        let mut config = match &self.config_path {
+            Some(path) => Config::load(Some(path))
+                .map(|(config, _)| config)
+                .map_err(|error| FfiError::invalid_argument(format!("load config: {error:#}")))?,
+            None => Config::default(),
+        };
+        config.plugins.enabled = Some(false);
+        config.store.kind = Some("sqlite".to_owned());
+        config.store.path = Some(self.db_path.clone());
+        config.store.url = None;
+        config.todo.utc_offset_minutes = Some(self.todo_offset_minutes);
+        config.agent.default_backend = Some(self.default_backend.clone());
+        Ok(config)
+    }
+
     fn emit(&self, kind: &str) {
         if self.closed.load(Ordering::SeqCst) {
             return;
@@ -185,13 +211,21 @@ fn open_state(config_json: Option<&str>) -> Result<Arc<HandleState>, FfiError> {
             &ru41_plugin_events::DEF,
             &ru41_plugin_papers::DEF,
             &ru41_plugin_rss::DEF,
+            &ru41_plugin_jwxt::DEF,
+            &ru41_plugin_chaoxing::DEF,
+            &ru41_plugin_zhihuishu::DEF,
+            &ru41_plugin_homework::DEF,
+            &ru41_plugin_ecard::DEF,
+            &ru41_plugin_library::DEF,
+            &ru41_plugin_competitions::DEF,
+            &ru41_plugin_notices::DEF,
         ]);
         eprintln!("[ffi] 静态插件 {registered} 个已注册");
     }
 
     let ru41 = Ru41::builder()
         .config(config)
-        .config_path(config_path)
+        .config_path(config_path.clone())
         .todo_options(todo_options)
         .load_plugins(false)
         .build()
@@ -199,8 +233,12 @@ fn open_state(config_json: Option<&str>) -> Result<Arc<HandleState>, FfiError> {
     Ok(Arc::new(HandleState {
         ru41,
         db_path,
+        config_path,
+        store_options,
         todo_offset_minutes,
         default_backend,
+        local: std::sync::Mutex::new(None),
+        engine_running: AtomicBool::new(false),
         subscriptions: RwLock::new(HashMap::new()),
         next_subscription: AtomicU64::new(1),
         changes: AtomicU32::new(0),
@@ -550,4 +588,158 @@ pub unsafe extern "C" fn ru41_unsubscribe(handle: *mut Ru41Handle, sub_id: u64) 
         Ok(Err(error)) => error.rc,
         Err(_) => RC_PANIC,
     }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct RunOnceRequest {
+    /// 要跑哪些 job；空 = 全部 enabled + 内建 todo-remind。
+    jobs: Vec<String>,
+    /// 单轮超时（秒），默认 240；平台后台一般给 120–600。
+    timeout_secs: Option<u64>,
+    concurrency: Option<usize>,
+    interval_secs: Option<u64>,
+    /// 新鲜度守卫（秒）：上次结束不到这么久就跳过；默认 60，0 = 不守卫。
+    min_gap_secs: Option<u64>,
+}
+
+/// # Safety
+/// `handle` must come from `ru41_open`; `request_json` must be NULL or a valid
+/// NUL-terminated UTF-8 string; `out_resp` must be a valid writable pointer.
+///
+/// 平台后台的入口：**同步跑一轮引擎**（任务抓取 + 到点提醒），返回账本摘要。
+/// 不走 `ru41_call`，因为它有自己的 10 秒看门狗——后台抓取经常要几十秒。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ru41_engine_run_once(
+    handle: *mut Ru41Handle,
+    request_json: *const c_char,
+    out_resp: *mut *mut c_char,
+) -> i32 {
+    if out_resp.is_null() {
+        return RC_INVALID_ARGUMENT;
+    }
+    unsafe {
+        *out_resp = std::ptr::null_mut();
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let state = handle_state(handle)?.clone();
+        if state.closed.load(Ordering::SeqCst) {
+            return Err(FfiError::invalid_argument("handle is closed"));
+        }
+        let request = if request_json.is_null() {
+            RunOnceRequest::default()
+        } else {
+            let text = unsafe { CStr::from_ptr(request_json) }
+                .to_str()
+                .map_err(|error| FfiError::invalid_json(error.to_string()))?;
+            if text.trim().is_empty() {
+                RunOnceRequest::default()
+            } else {
+                serde_json::from_str(text)
+                    .map_err(|error| FfiError::invalid_json(error.to_string()))?
+            }
+        };
+        if state
+            .engine_running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err(FfiError::busy("engine run_once is already in flight"));
+        }
+        let guard = EngineGuard(&state.engine_running);
+        let output = run_engine_once(&state, request);
+        drop(guard);
+        output
+    }));
+
+    match result {
+        Ok(Ok(value)) => match write_value(out_resp, &value) {
+            Ok(()) => RC_OK,
+            Err(error) => {
+                let _ = write_value(out_resp, &error.to_json());
+                error.rc
+            }
+        },
+        Ok(Err(error)) => {
+            let _ = write_value(out_resp, &error.to_json());
+            error.rc
+        }
+        Err(payload) => {
+            let error = FfiError::panic(panic_message(payload));
+            let _ = write_value(out_resp, &error.to_json());
+            error.rc
+        }
+    }
+}
+
+struct EngineGuard<'a>(&'a AtomicBool);
+
+impl Drop for EngineGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn run_engine_once(state: &HandleState, request: RunOnceRequest) -> Result<Value, FfiError> {
+    use ru41::bootstrap::assembly;
+    use ru41::runtime::{engine, local::engine_specs};
+
+    let config = state.reload_config()?;
+    let todo_options = config
+        .todo
+        .options()
+        .map_err(|error| FfiError::invalid_argument(format!("todo options: {error:#}")))?;
+    let store = state.ru41.store();
+    let specs = engine_specs(
+        &config,
+        store.clone(),
+        &request.jobs,
+        request.interval_secs,
+        todo_options,
+    )
+    .map_err(|error| FfiError::internal(format!("build jobs: {error:#}")))?;
+    if specs.is_empty() {
+        return Err(FfiError::invalid_argument(
+            "no jobs to run（插件是否静态编入？）",
+        ));
+    }
+
+    let timeout = Duration::from_secs(request.timeout_secs.unwrap_or(240));
+    let engine_config = engine::EngineConfig {
+        concurrency: request.concurrency.unwrap_or(4).max(1),
+        timeout,
+        min_interval_secs: 1,
+        jitter: false,
+        once: true,
+        max_runs_per_job: None,
+        force_due: true,
+        skip_if_finished_within_secs: Some(request.min_gap_secs.unwrap_or(60)),
+    };
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .thread_name("ru41-ffi-engine")
+        .build()
+        .map_err(|error| FfiError::internal(format!("build runtime: {error}")))?;
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    let report = runtime
+        .block_on(engine::run(specs, store.clone(), engine_config, rx))
+        .map_err(|error| FfiError::internal(format!("engine: {error:#}")))?;
+
+    let registry = assembly::engine_registry(&config);
+    let rows = engine::status(store.as_ref(), &registry, engine::unix_now())
+        .map_err(FfiError::from_anyhow)?;
+    let next_due_in_secs = rows
+        .iter()
+        .filter_map(|row| row.due_in_secs)
+        .filter(|secs| *secs >= 0)
+        .min();
+
+    Ok(serde_json::json!({
+        "jobs": report.jobs,
+        "all_ok": report.all_ok(),
+        "elapsed_ms": report.elapsed_ms,
+        "next_due_in_secs": next_due_in_secs,
+    }))
 }

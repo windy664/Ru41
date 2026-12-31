@@ -5,7 +5,13 @@
 //! 不把 Cookie/JWT 交给前端；launch 只返回一次性 ST 的启动 URL。
 
 use crate::{
-    adapters::cas_login::{CasClient, CasConfig, Session, host_of, truncate},
+    adapters::{
+        bpm_directory::{
+            ALL_USERS_PATH, BpmOrgNode, BpmUser, BpmUserPage, DEPARTMENT_USERS_PATH, ORG_TREE_PATH,
+            parse_org_nodes, parse_user_page,
+        },
+        cas_login::{CasClient, CasConfig, Session, host_of, truncate},
+    },
     bootstrap::config::Config,
 };
 use anyhow::{Context, Result, bail};
@@ -243,11 +249,114 @@ impl EhallClient {
         Ok(body)
     }
 
+    /// 人员选择器（传阅/选人弹窗）左侧的组织架构树。
+    ///
+    /// `parent = None` 取根节点；传父节点会按 `id` 展开它的直接子部门。
+    /// 节点 `state=closed` 表示还有下一级，需要再用该节点请求一次。
+    pub async fn bpm_org_nodes(&self, parent: Option<&BpmOrgNode>) -> Result<Vec<BpmOrgNode>> {
+        let mut path = ORG_TREE_PATH.to_owned();
+        if let Some(parent) = parent {
+            path.push_str("&id=");
+            path.push_str(&encode_uri_component(&parent.id));
+            if !parent.org_class.is_empty() {
+                path.push_str("&OrgClass=");
+                path.push_str(&encode_uri_component(&parent.org_class));
+            }
+            if !parent.dtype.is_empty() {
+                path.push_str("&dtype=");
+                path.push_str(&encode_uri_component(&parent.dtype));
+            }
+        }
+        let body = self.get_authed_text(&path).await?;
+        parse_org_nodes(&body)
+    }
+
+    /// 人员选择器的「所有用户列表」（与传阅弹窗右侧完全同一个数据源）。
+    ///
+    /// `search` 交给服务端 `searchStr`，**只匹配 Userid 前缀，不匹配中文名**。
+    pub async fn bpm_users(
+        &self,
+        page: u32,
+        rows: u32,
+        search: Option<&str>,
+    ) -> Result<BpmUserPage> {
+        let mut path = format!(
+            "{ALL_USERS_PATH}&page={}&rows={}&sort=SortNumber&order=asc",
+            page.max(1),
+            rows.clamp(1, 5000)
+        );
+        if let Some(search) = search.filter(|value| !value.trim().is_empty()) {
+            path.push_str("&searchStr=");
+            path.push_str(&encode_uri_component(search.trim()));
+        }
+        let body = self.get_authed_text(&path).await?;
+        parse_user_page(&body)
+    }
+
+    /// 部门下的人员列表（人员选择器点开某个部门/班级）。
+    pub async fn bpm_department_users(
+        &self,
+        org_class: &str,
+        folder_id: &str,
+        page: u32,
+        rows: u32,
+        search: Option<&str>,
+    ) -> Result<BpmUserPage> {
+        let mut path = format!(
+            "{DEPARTMENT_USERS_PATH}&OrgClass={}&Folderid={}&page={}&rows={}&sort=SortNumber&order=asc",
+            encode_uri_component(org_class),
+            encode_uri_component(folder_id),
+            page.max(1),
+            rows.clamp(1, 5000)
+        );
+        if let Some(search) = search.filter(|value| !value.trim().is_empty()) {
+            path.push_str("&searchStr=");
+            path.push_str(&encode_uri_component(search.trim()));
+        }
+        let body = self.get_authed_text(&path).await?;
+        parse_user_page(&body)
+    }
+
+    /// 全量拉取所有用户（分页串行，避免单次响应过大）。
+    ///
+    /// 27k 人约 28 页（默认每页 1000）。返回 `(total, users)`，以服务端
+    /// `total` 为准；若中途页为空则提前结束（上游异常时不无限循环）。
+    pub async fn bpm_all_users(&self, rows_per_page: u32) -> Result<(usize, Vec<BpmUser>)> {
+        let rows = rows_per_page.clamp(1, 5000);
+        let mut page = 1u32;
+        let mut users = Vec::new();
+        let total = loop {
+            let chunk = self.bpm_users(page, rows, None).await?;
+            let total = chunk.total;
+            if chunk.rows.is_empty() {
+                break total;
+            }
+            users.extend(chunk.rows);
+            if users.len() >= total || page >= 1000 {
+                break total;
+            }
+            page += 1;
+        };
+        Ok((total, users))
+    }
+
     /// 取 BPM 审批/规则页（`/bpm/rule?wf_num=...&wf_docunid=...`）。
     /// 用于读取审批意见里平台回填的邮箱重置密码。
     pub async fn bpm_rule_html(&self, wf_num: &str, doc_unid: &str) -> Result<String> {
         let path = format!("/bpm/rule?wf_num={wf_num}&wf_docunid={doc_unid}");
         self.get_authed_text(&path).await
+    }
+
+    /// 通用 BPM POST（草稿保存、退回等非 `EndUserTask` 动作）。
+    ///
+    /// `path_and_query` 例如 `rule?wf_num=R_S003_B031`（暂存）；
+    /// 正常提交仍走 [`Self::bpm_submit`]。
+    pub async fn bpm_post_form(
+        &self,
+        path_and_query: &str,
+        fields: &[(String, String)],
+    ) -> Result<String> {
+        self.post_bpm_form(path_and_query, fields).await
     }
 
     /// 我发起的流程（「申请中」）：`data.list[].orunid` 即 BPM 的 `wf_docunid`。

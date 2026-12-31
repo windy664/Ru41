@@ -11,14 +11,23 @@ publish = false
 [workspace]
 
 [dependencies]
-# 瘦核心：SQLite + 无 HTTP/Postgres。
-ru41 = { path = "../..", default-features = false }
+# 瘦核心：SQLite + 无 HTTP/Postgres；`goose` 是纯 Rust 的 agent 运行时，
+# 客户端自己直连上游模型端点（与 codex 一样），不需要回服务器。
+ru41 = { path = "../..", default-features = false, features = ["http", "goose"] }
 # 静态编入的插件（rlib，不经 dlopen）。加插件只需在这里加一行 + main.rs 的清单。
 ru41-plugin-obsidian = { path = "../../plugins/obsidian" }
 ru41-plugin-jobs = { path = "../../plugins/jobs" }
 ru41-plugin-events = { path = "../../plugins/events" }
 ru41-plugin-papers = { path = "../../plugins/papers" }
 ru41-plugin-rss = { path = "../../plugins/rss" }
+ru41-plugin-jwxt = { path = "../../plugins/jwxt" }
+ru41-plugin-chaoxing = { path = "../../plugins/chaoxing" }
+ru41-plugin-zhihuishu = { path = "../../plugins/zhihuishu" }
+ru41-plugin-homework = { path = "../../plugins/homework" }
+ru41-plugin-ecard = { path = "../../plugins/ecard" }
+ru41-plugin-library = { path = "../../plugins/library" }
+ru41-plugin-competitions = { path = "../../plugins/competitions" }
+ru41-plugin-notices = { path = "../../plugins/notices" }
 
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

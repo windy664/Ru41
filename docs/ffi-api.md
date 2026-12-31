@@ -29,12 +29,17 @@ FFI v1 只做**瘦核心**：SQLite 上的个人数据读写，不跑 Agent、�
 | 交互存储 `interactions.*`（查询/答复） | ✅ | ✅ |
 | 本地变更通知 `ru41_subscribe` | ✅（仅同 handle） | ✅（SSE，持久化） |
 | 元信息 `meta.status` | ✅ | 部分 |
-| Agent 执行 / Worker | ❌ | ✅ |
-| 插件 / `schedule` / 通知渠道 | ❌ | ✅ |
+| Agent 执行 / Worker | ✅ 经 `local.start`（§10.5） | ✅ |
+| 插件 / `schedule` / 通知渠道 | ✅ 经 `local.start`（静态插件 + 本地通知） | ✅ |
 | 知识库 `knowledge.search` | ❌（需要嵌入模型） | ✅ |
 | 凭据 `secret` | ❌（只走 CLI） | ❌ |
 | Obsidian / Vault / Git | ❌ | ✅ |
 | `ru41 serve` / OpenAPI | ❌ | ✅ |
+
+> **2027-01-01 更新**：客户端化 C1 之后，FFI 除了瘦核心读写的 21 个方法，
+> 还能用 `local.start` 在进程内起完整的 `ru41 serve`（回环 HTTP + Agent +
+> 可选调度），前端走现有 40 个 HTTP 方法。下面的「v1 为什么这么切」保留为历史
+> 决策记录；能力对照以上表与 §10.5 为准。
 
 ### 1.2 为什么这么切
 
@@ -299,7 +304,9 @@ resp = NULL;
 { "method": "interactions.reply", "params": { "id": "int_xxx", "response": { "decision": "accept" } } }
 ```
 
-- `todos.list.view`：`today|recent|long_term|overdue|inbox|all`，默认 `all`。
+- `todos.list.view`：`today|recent|long_term|overdue|inbox|completed|all`，默认 `all`。
+  `completed` 只返回已完成（不含取消/未完成），按完成时间倒序——「最近完成的 N 条」用它配 `limit`；
+  不设时间窗口（QQ `#` 清单的「近 7 天已完成、最多 5 条」是插件侧展示规则，与这里不同）。
 - `limit` 默认 `100`，范围 `1..500`（tasks 为 `1..1000`）。
 - `todos.postpone.due` 与 CLI 同一套文本解析（`今天/明天/N天后/YYYY-MM-DD…`）。
 - **时区偏移单位统一为「分钟」**：`ru41_open.todo_offset_minutes`、`meta.status.todo_offset_minutes`
@@ -516,13 +523,13 @@ export "CC_${upper}=$cc" "AR_${upper}=$(command -v llvm-ar)"
 export "CARGO_TARGET_${upper}_LINKER=$cc"
 export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
 cargo rustc --locked --release --manifest-path crates/ru41-ffi/Cargo.toml \
-  --lib --crate-type cdylib --target "$triple"
+  --lib --crate-type cdylib --target "$triple" --features static-plugins,agent
 # 验收：llvm-readelf -l .../libru41_ffi.so | grep LOAD  ⇒ 每段 Align 都是 0x4000
 
 # iOS：device + simulator 静态库 → XCFramework
 for t in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios; do
   cargo rustc --locked --release --manifest-path crates/ru41-ffi/Cargo.toml \
-    --lib --crate-type staticlib --target "$t"
+    --lib --crate-type staticlib --target "$t" --features static-plugins,agent
 done
 lipo -create .../aarch64-apple-ios-sim/release/libru41_ffi.a \
              .../x86_64-apple-ios/release/libru41_ffi.a \
@@ -537,6 +544,58 @@ CI 产物（Actions artifact，留 30 天）：`ru41-ffi-android-arm64`、
 `ru41-ffi-android-x86_64`（各一个 `libru41_ffi.so`）、
 `ru41-ffi-ios-xcframework`（`ru41-ffi-ios.xcframework.zip`）。
 
+
+## 10.5 进程内本地栈（C1，2027-01-01 落地）
+
+> 前文 §1 的「FFI 只做瘦核心、不跑 Agent、不起 HTTP」是 **v1 的历史口径**。
+> 现在 Agent 是 **feature `agent`**（默认关）：完整客户端构建用
+> `--features static-plugins,agent`；OHOS 等先只做数据面时可以不带 agent，
+> 依赖图里也就没有 `aws-lc-sys`（goose 的 rustls 是它的唯一来源）。
+> 客户端化（C1）之后，FFI 仍然是瘦核心的**写入口**，但多了一个可选能力：
+> **在 App 进程内起一整台 `ru41 serve`**，监听 `127.0.0.1`，前端改走 HTTP。
+
+### 10.5.1 为什么要它
+
+前端实际使用 40 个方法，FFI v1 只实现了 21 个（缺 affairs / messages /
+zhihuishu 登录 / backends / 课表，以及 SSE 与附件）。与其把接口实现两遍，
+不如复用已经稳定的 HTTP 面：`runtime::local::start` 把存储、消息/日程/办事服务、
+Agent 执行器（`DirectChat`）、可选调度引擎装配在**同一进程**里，只绑回环地址。
+
+### 10.5.2 方法
+
+| 方法 | 参数 | 返回 |
+|---|---|---|
+| `local.start` | `{ port?, token?, engine?, jobs?, once?, interval_secs?, concurrency?, timeout_secs? }` | `{ running, base_url, token, port, jobs }` |
+| `local.status` | `{}` | 同上；未启动时 `{ running: false }` |
+| `local.stop` | `{}` | `{ stopped, running: false }` |
+| `engine.status` | `{}` | 调度账本数组（`next_due` / `due_in_secs`，平台后台据此唤醒）；HTTP 同口径 `GET /api/v1/engine/status` |
+| `notifications.list` | `{ limit?, since? }` | 本机通知数组（最新在前） |
+| `notifications.read` | `{ id }` | `{ id, read: true, updated }` |
+| `ru41_engine_run_once`（C 函数，不是 `ru41_call` 方法） | `{ jobs?, timeout_secs?, concurrency?, interval_secs?, min_gap_secs? }` | `{ jobs, all_ok, elapsed_ms, next_due_in_secs }` |
+
+约束与语义：
+
+- **幂等**：已在跑时 `local.start` 返回同一个端口/令牌，不重复监听。
+- **端口**：默认 `0`（内核分配）；令牌默认随机 48 hex，只回写给前端，不落盘。
+- **`engine`**：默认 `false`。为 `true` 时按注册表调度插件 job，并**总是**带上
+  内建 `todo-remind`（客户端没有 QQ/TG 网关，提醒写本机通知表）。
+- **`jobs`**：空 = 全部 enabled；`["todo-remind"]` 只跑内建提醒。
+- **阻塞客户端**：消息/日程/云日程服务内部是 `reqwest::blocking`，必须在
+  tokio runtime 之外装配（`runtime::local` 已处理）。
+- **生命周期**：`local.stop` 或句柄关闭时优雅停机并关闭 runtime；重新打开句柄
+  需要重新 `local.start`（端口会变）。
+- **后台一次运行**：`ru41_engine_run_once` 同步跑一轮（`once=true` + `force_due`），
+  不受账本相位影响，也不占 `ru41_call` 的 10 秒看门狗。Android WorkManager /
+  iOS BGAppRefreshTask 用它，跑完读 `next_due_in_secs` 排下一次。
+- **新鲜度守卫**：`min_gap_secs`（默认 60，0 关闭）——上次结束不到这么久就记
+  `idle` 跳过，避免前台刚跑完、后台闹钟紧接着又跑一遍。
+
+### 10.5.3 本机通知（C3）
+
+`channel = "local"` 的 `NotifyChannel` 把提醒写进
+`records(kind = "notification")`，前端拉 `GET /api/v1/notifications`（或 FFI
+`notifications.list`）后交给 `flutter_local_notifications` 弹出；已读走
+`POST /api/v1/notifications/{id}/read`（revision CAS）。
 
 ## 11. 多进程共用 SQLite
 

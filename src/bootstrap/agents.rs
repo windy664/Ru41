@@ -5,7 +5,7 @@ use crate::{
     ports::agent::BackendRegistry,
 };
 use anyhow::Result;
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 fn codex_agent(
     bin: PathBuf,
@@ -36,10 +36,15 @@ fn codex_agent(
 }
 
 /// CLI 覆盖项；现有 --model 和 --codex-bin 仍只影响 Codex。
-#[derive(Default)]
+///
+/// `app_store` / `todo_options` 给 goose 的只读 App 数据工具用
+/// （`app_todos` / `app_calendar`）；None 时不暴露这两个工具。
+#[derive(Default, Clone)]
 pub struct AgentOverrides {
     pub codex_bin: Option<PathBuf>,
     pub codex_model: Option<String>,
+    pub app_store: Option<Arc<dyn crate::ports::storage::TaskStore>>,
+    pub todo_options: Option<crate::domain::todo::TodoOptions>,
 }
 
 /// 装配所有已配置底座；不启动进程，也不调用模型。
@@ -81,6 +86,10 @@ pub fn registry_with_gateway(
     gateway_models: &[String],
     overrides: AgentOverrides,
 ) -> Result<BackendRegistry> {
+    #[cfg(feature = "goose")]
+    let app_store = overrides.app_store.clone();
+    #[cfg(feature = "goose")]
+    let todo_options = overrides.todo_options;
     let codex = codex_agent(
         overrides
             .codex_bin
@@ -261,7 +270,11 @@ pub fn registry_with_gateway(
     // 显式 `[agent.pi]` 主模型不覆盖，网关模型通过任务 `model` 选择。
     #[cfg(feature = "goose")]
     {
-        let mut goose = crate::adapters::agent::goose::GooseAgent::from_pi(pi);
+        let mut goose =
+            crate::adapters::agent::goose::GooseAgent::from_pi(pi).with_tool_policy_from_env();
+        if let (Some(store), Some(options)) = (app_store, todo_options) {
+            goose = goose.with_app_data(store, options);
+        }
         if let Some(gateway) = gateway.filter(|gateway| gateway.pi_enabled()) {
             let provider_id = gateway.pi_provider_or_default();
             let default_model = gateway

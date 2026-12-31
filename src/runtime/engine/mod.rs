@@ -16,6 +16,7 @@
 //! 刻意「不」做的事：不做 cron 表达式、不做分布式锁、不做任务持久队列。
 //! 这些等真有需求再加，现在只需要「一个进程、一份相位、一个写者」。
 
+pub mod lease;
 pub mod ledger;
 pub mod schedule;
 
@@ -33,6 +34,7 @@ use tokio::sync::{Semaphore, watch};
 
 use crate::ports::storage::TaskStore;
 
+pub use lease::EngineLease;
 pub use ledger::{JobLedger, JobStatus, LEDGER_KIND};
 pub use schedule::{Due, JobClock, MIN_INTERVAL_SECS};
 
@@ -98,6 +100,16 @@ pub struct EngineConfig {
     pub once: bool,
     /// 每个 job 最多跑多少轮后退出（测试与自检用）。
     pub max_runs_per_job: Option<u64>,
+    /// 忽略账本相位，立刻跑一轮（平台后台「现在醒一次」用）。
+    ///
+    /// 默认 false：相位按上轮结束推进；后台唤醒不能因为 `next_due` 还剩
+    /// 40 秒就空等——系统给的时间片很短。
+    pub force_due: bool,
+    /// 强制到期时的「新鲜度」守卫：上次结束不到这么多秒就跳过。
+    ///
+    /// 前台常驻引擎与后台唤醒共用同一份库：后台闹钟可能紧接着前台刚跑完
+    /// 的那一轮触发，没有守卫就会重复抓取/重复提醒。
+    pub skip_if_finished_within_secs: Option<u64>,
 }
 
 impl Default for EngineConfig {
@@ -109,6 +121,8 @@ impl Default for EngineConfig {
             jitter: true,
             once: false,
             max_runs_per_job: None,
+            force_due: false,
+            skip_if_finished_within_secs: None,
         }
     }
 }
@@ -154,11 +168,21 @@ pub async fn run(
     let permits = Arc::new(Semaphore::new(config.concurrency.max(1)));
     let config = Arc::new(config);
 
+    // 每个引擎运行一个唯一 owner：跨进程靠它识别「这次是我持有的租约」。
+    let owner: Arc<str> = Arc::from(format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
     let mut set = tokio::task::JoinSet::new();
     for spec in specs {
         let store = store.clone();
         let config = config.clone();
         let permits = permits.clone();
+        let owner = owner.clone();
         let mut shutdown = shutdown.clone();
         set.spawn(async move {
             let clock = if config.jitter {
@@ -166,7 +190,7 @@ pub async fn run(
             } else {
                 JobClock::new(spec.interval_secs, config.min_interval_secs)
             };
-            job_loop(spec, clock, store, config, permits, &mut shutdown).await
+            job_loop(spec, clock, store, config, permits, &owner, &mut shutdown).await
         });
     }
 
@@ -205,6 +229,7 @@ async fn job_loop(
     store: Arc<dyn TaskStore>,
     config: Arc<EngineConfig>,
     permits: Arc<Semaphore>,
+    owner: &str,
     shutdown: &mut watch::Receiver<bool>,
 ) -> JobOutcome {
     let name = spec.name.clone();
@@ -230,7 +255,35 @@ async fn job_loop(
         }
 
         let now = unix_now();
-        let due = clock.due(last_run, anchor, now);
+        if config.force_due
+            && let Some(guard) = config.skip_if_finished_within_secs
+            && let Some(finished) = last_run
+            && now.saturating_sub(finished) < guard as i64
+        {
+            eprintln!(
+                "[engine] {name} {}s 前刚跑完（守卫 {guard}s），本轮跳过",
+                now - finished
+            );
+            last_status = JobStatus::Idle;
+            last_error = Some(format!("fresh: finished {}s ago", now - finished));
+            if config.once {
+                break;
+            }
+            tokio::select! {
+                _ = shutdown.changed() => break,
+                _ = tokio::time::sleep(Duration::from_secs(30)) => {}
+            }
+            continue;
+        }
+        let due = if config.force_due {
+            Due {
+                at: now,
+                overdue_secs: 0,
+                missed: 0,
+            }
+        } else {
+            clock.due(last_run, anchor, now)
+        };
         if !due.is_due(now) {
             let wait = Duration::from_secs(due.wait_secs(now).max(0) as u64);
             tokio::select! {
@@ -251,6 +304,36 @@ async fn job_loop(
         let _permit = tokio::select! {
             permit = permits.acquire() => match permit { Ok(p) => p, Err(_) => break },
             _ = shutdown.changed() => break,
+        };
+
+        // 跨进程互斥：同一个 job 只允许一个持有者执行（TTL 覆盖单轮超时）。
+        let lease = match EngineLease::acquire(
+            store.clone(),
+            &name,
+            owner,
+            config.timeout.as_secs() + 60,
+        ) {
+            Ok(Some(lease)) => Some(lease),
+            Ok(None) => {
+                eprintln!("[engine] {name} 由另一个进程执行中，本轮跳过");
+                last_status = JobStatus::Idle;
+                last_error = Some("lease held by another process".to_owned());
+                if config.once {
+                    break;
+                }
+                tokio::select! {
+                    _ = shutdown.changed() => break,
+                    _ = tokio::time::sleep(Duration::from_secs(30)) => {}
+                }
+                continue;
+            }
+            Err(error) => {
+                eprintln!("[engine] {name} 取租约失败，按可执行处理: {error:#}");
+                // 取租约失败（磁盘/锁冲突）不应让任务永远不跑；继续执行，
+                // 由 SQLite 的账本 CAS 兜底。
+                let _ = error;
+                None
+            }
         };
 
         let started_at = unix_now();
@@ -313,6 +396,7 @@ async fn job_loop(
             ledger.updated_at = finished_at;
         });
 
+        drop(lease);
         if config.once || config.max_runs_per_job.is_some_and(|max| runs >= max) {
             break;
         }

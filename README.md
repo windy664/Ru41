@@ -6,11 +6,11 @@
 
 **连接你的信息、Agent 与日常工作。**
 
-Rust 编写的个人自动化宿主，接入 Codex / Pi，串联消息、信息来源与持久化任务。
+Rust 编写的个人自动化宿主，内置 Agent 底座（默认 goose），串联消息、信息来源与持久化任务。
 
 [![Rust checks](https://github.com/windy664/Ru41/actions/workflows/ci.yml/badge.svg)](https://github.com/windy664/Ru41/actions/workflows/ci.yml)
 ![Rust](https://img.shields.io/badge/Rust-2024-d99a6c?style=flat-square)
-![Agents](https://img.shields.io/badge/Agents-Codex_%2F_Pi-62bda8?style=flat-square)
+![Agents](https://img.shields.io/badge/Agents-Goose-62bda8?style=flat-square)
 ![Storage](https://img.shields.io/badge/Storage-SQLite_%2F_PostgreSQL-779fc5?style=flat-square)
 
 [功能](#能做什么) · [快速开始](#快速开始) · [架构](#如何运转) · [部署与配置](docs/usage.md) · [插件开发](docs/plugin-development.md)
@@ -21,11 +21,11 @@ Rust 编写的个人自动化宿主，接入 Codex / Pi，串联消息、信息�
 
 个人想法散落在聊天和笔记中，论文与订阅源不断更新，宿舍水电也需要定期查看。Ru41 希望把这些日常需求接到同一个可持续运行的系统里：采集信息、交给 Agent 分析、保存结果，再送到你使用的渠道。
 
-**Ru41 负责宿主，Codex / Pi 负责 Agent。** 任务调度、数据库、脱敏、事件和消息渠道由 Rust 管理；底座通过统一接口接入，业务模块可以独立扩展。
+**Ru41 负责宿主，Agent 底座负责分析。** 任务调度、数据库、脱敏、事件和消息渠道由 Rust 管理；底座通过统一接口接入，业务模块可以独立扩展。
 
 > **开发中 · v0.2**
 >
-> 已实现任务执行、QQ / 飞书通知、论文 / RSS、水电、私人待办与 Obsidian Vault 闭环（Git 轮询 → Agent 归档 → 提交推送）。Codex 任务以 yolo 模式执行，只应部署在隔离环境中。[查看实现边界 →](docs/core-status.md)
+> 已实现任务执行、QQ / 飞书通知、论文 / RSS、水电、私人待办与 Obsidian Vault 闭环（Git 轮询 → Agent 归档 → 提交推送）。Agent 任务的执行权限由访问模式控制，长期运行只应部署在隔离环境中。[查看实现边界 →](docs/core-status.md)
 
 ## 能做什么
 
@@ -62,7 +62,7 @@ Rust 编写的个人自动化宿主，接入 Codex / Pi，串联消息、信息�
 
 ### 1. 准备环境
 
-安装支持 **Rust 2024 edition** 的工具链，以及已完成认证的 **Codex CLI**。首次运行使用默认 SQLite；Pi 可在后续配置中启用。
+安装支持 **Rust 2024 edition** 的工具链即可，默认底座 goose 随二进制内置。首次运行使用默认 SQLite，模型供应商在配置中填写。
 
 ```bash
 git clone https://github.com/windy664/Ru41.git
@@ -97,7 +97,7 @@ cargo run --locked -- qq doctor     # QQ 凭证与 gateway，不发消息
 ```bash
 cargo run --locked -- task add \
   --key demo:1 \
-  --backend codex \
+  --backend goose \
   --prompt "给个人论文阅读计划列出三个建议"
 
 cargo run --locked -- worker --once
@@ -132,7 +132,7 @@ Worker 会真实调用 Agent 并消耗对应额度。`--once` 最多领取一个
 
 | 宿主能力 | 设计方式 |
 | :--- | :--- |
-| **Agent 可替换** | `AgentBackend` 统一边界；按任务底座路由，当前实现 Codex 与可选 Pi |
+| **Agent 可替换** | `AgentBackend` 统一边界；按任务底座路由，默认 goose，其他底座适配可选 |
 | **存储可替换** | 存储接口隔离业务与数据库，支持 SQLite / PostgreSQL |
 | **执行可追踪** | 持久化任务、运行与尝试记录，支持租约、退避重试和取消 |
 | **隐私边界** | 调用前替换为随机同类假值，输出回填；映射只留宿主内存 |
@@ -146,7 +146,7 @@ Worker 会真实调用 Agent 并消耗对应额度。`--once` 最多领取一个
 
 **Task** 表达工作目标，**AgentRun** 表达一次底座运行，**Interaction** 表达底座发出的用户交互请求。一次底座运行成功并不直接等于任务成功。
 
-现有 QQ / 飞书通知经 `NotifyDispatcher` 派发，尚未迁移到事件消费者。QQ 审批命令尚未开放。两个底座当前均不支持会话续接；Pi 首版不支持工具或审批。
+现有 QQ / 飞书通知经 `NotifyDispatcher` 派发，尚未迁移到事件消费者。QQ 审批命令尚未开放。底座目前以文本任务为主，宿主工具与审批仍在演进中。
 
 脱敏不等于完整隔离：回填后的结果和运行日志仍需按私人数据管理。运行数据默认位于 `.ru41/state.db` 和 `.ru41/runs/`，不应放入 Vault。
 
@@ -160,8 +160,8 @@ Worker 会真实调用 Agent 并消耗对应额度。`--once` 最多领取一个
 
 | 可选项 | 默认方式 | 扩展方式 |
 | :--- | :--- | :--- |
-| Agent | Codex | [启用 Pi](docs/agent-pi.md) |
-| 模型服务 | Codex 原生认证 | [自定义供应商 API](docs/usage.md#自定义模型-api) |
+| Agent | goose（内置） | [接入其他底座](docs/agent-backends.md) |
+| 模型服务 | 配置中的供应商端点 | [自定义供应商 API](docs/usage.md#自定义模型-api) |
 | 数据库 | SQLite 本地文件 | [PostgreSQL](docs/usage.md#存储选择) |
 | 运行方式 | 本机 CLI 进程 | [Docker / Compose](deploy/README.md) |
 | 外部集成 | CLI / QQ | [HTTP API 与 OpenAPI](docs/usage.md#http-api) |

@@ -20,9 +20,9 @@ use ru41::{
     domain::schedule::{EventInput, EventSource, parse_event_when},
     domain::todo::{TodoInput, parse_due},
     ingress::cli::{
-        Cli, Command, EngineCommand, EventCommand, KnowledgeCommand, MailPasswordCommand,
-        QqCommand, ScheduleCommand, SecretCommand, ServiceCommand, TaskCommand, TelegramCommand,
-        TodoCommand, TrackerCommand,
+        AffairsCommand, Cli, Command, EngineCommand, EventCommand, KnowledgeCommand,
+        MailPasswordCommand, QqCommand, ScheduleCommand, SecretCommand, ServiceCommand,
+        TaskCommand, TelegramCommand, TodoCommand, TrackerCommand,
     },
     ingress::cli_ops,
     privacy::{NoopSanitizer, RandomSanitizer, Sanitizer},
@@ -190,7 +190,12 @@ async fn main() -> Result<()> {
                     &config.agent,
                     gateway.as_ref().map(|_| &config.gateway),
                     &gateway_models,
-                    AgentOverrides::default(),
+                    AgentOverrides {
+                        // goose 的只读 App 数据工具（待办/日程）。
+                        app_store: Some(store.clone()),
+                        todo_options: Some(config.todo.options()?),
+                        ..Default::default()
+                    },
                 )?);
                 let knowledge = knowledge_service(&config).ok().flatten();
                 let sanitizer: Arc<dyn Sanitizer> = if config.worker.sanitize.unwrap_or(true) {
@@ -294,6 +299,7 @@ async fn main() -> Result<()> {
                 .with_db_path(store_config.1.clone())
                 .with_run_events(run_events)
                 .with_affairs(affairs)
+                .with_engine_jobs(ru41::bootstrap::assembly::engine_registry(&config))
                 .with_direct_chat(Some(direct_chat));
                 // 后台任务执行器并入 serve：一个进程同时提供 API 与跑 agent 任务，
                 // 省掉独立的 worker 容器。任务认领是数据库原子的，旧 worker 容器
@@ -421,6 +427,7 @@ async fn main() -> Result<()> {
                 .as_ref()
                 .map(ru41::gateway_process::GatewayProcess::model_ids)
                 .unwrap_or_default();
+            let worker_store = open_store(&store_config)?;
             let backends = registry_with_gateway(
                 &config.agent,
                 gateway.as_ref().map(|_| &config.gateway),
@@ -428,6 +435,8 @@ async fn main() -> Result<()> {
                 AgentOverrides {
                     codex_bin,
                     codex_model: model,
+                    app_store: Some(worker_store.clone()),
+                    todo_options: Some(config.todo.options()?),
                 },
             )?;
             let sanitize = if no_sanitize {
@@ -442,7 +451,7 @@ async fn main() -> Result<()> {
             };
             let run_events = open_run_events_logged(&store_config).await;
             let mut worker = Worker {
-                store: open_store(&store_config)?,
+                store: worker_store,
                 backends: Arc::new(backends),
                 sanitizer,
                 // 知识库初始化失败（模型缓存损坏等）不拖垮 worker，降级为无注入。
@@ -629,6 +638,91 @@ async fn main() -> Result<()> {
             }
             TelegramCommand::Doctor => unreachable!("handled by cli_ops"),
         },
+        Command::Affairs { command } => {
+            let client = ru41::adapters::ehall::EhallClient::new(
+                ru41::adapters::ehall::EhallConfig::from_config(&config)?,
+            );
+            match command {
+                AffairsCommand::Users {
+                    search,
+                    page,
+                    rows,
+                    dept,
+                    org_class,
+                    all,
+                    out,
+                    local_search,
+                } => {
+                    if all {
+                        let (total, mut users) = client.bpm_all_users(rows.max(1000)).await?;
+                        if let Some(query) = local_search
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty())
+                        {
+                            let needle = query.to_lowercase();
+                            users.retain(|user| {
+                                user.name.to_lowercase().contains(&needle)
+                                    || user.userid.to_lowercase().contains(&needle)
+                                    || user.department.to_lowercase().contains(&needle)
+                                    || user.job_title.to_lowercase().contains(&needle)
+                            });
+                        }
+                        let value = serde_json::json!({
+                            "total": total,
+                            "returned": users.len(),
+                            "users": users,
+                        });
+                        if let Some(path) = out {
+                            std::fs::write(&path, serde_json::to_vec_pretty(&value)?)?;
+                            serde_json::json!({
+                                "total": total,
+                                "returned": users.len(),
+                                "out": path.display().to_string(),
+                            })
+                        } else {
+                            value
+                        }
+                    } else {
+                        let result = if let Some(folder) = dept.as_deref() {
+                            client
+                                .bpm_department_users(
+                                    &org_class,
+                                    folder,
+                                    page,
+                                    rows,
+                                    search.as_deref(),
+                                )
+                                .await?
+                        } else {
+                            client.bpm_users(page, rows, search.as_deref()).await?
+                        };
+                        serde_json::json!({
+                            "total": result.total,
+                            "page": page,
+                            "rows": rows,
+                            "users": result.rows,
+                        })
+                    }
+                }
+                AffairsCommand::Org {
+                    id,
+                    org_class,
+                    dtype,
+                } => {
+                    let parent = id.map(|id| ru41::adapters::bpm_directory::BpmOrgNode {
+                        id,
+                        text: String::new(),
+                        org_class,
+                        dtype,
+                        state: "closed".to_owned(),
+                        children: Vec::new(),
+                    });
+                    let nodes = client.bpm_org_nodes(parent.as_ref()).await?;
+                    serde_json::json!({"count": nodes.len(), "nodes": nodes})
+                }
+            }
+        }
         Command::Notify => {
             let store = open_store(&store_config)?;
             let channels = notify_channels(&config, store.clone(), None, None)?;
@@ -1051,6 +1145,8 @@ async fn main() -> Result<()> {
                     jitter: !no_jitter && !once,
                     once,
                     max_runs_per_job: max_runs,
+                    force_due: false,
+                    skip_if_finished_within_secs: None,
                 };
                 let report = engine::run(specs, store, engine_config, shutdown_channel()?).await?;
                 let healthy = report.all_ok();

@@ -11,6 +11,7 @@ mod stream;
 use events::events;
 mod knowledge;
 mod messages;
+mod notifications;
 mod openapi;
 mod timetable;
 mod todos;
@@ -69,6 +70,8 @@ pub struct ApiState {
     pub affairs: Option<Arc<crate::app::affairs::AffairsService>>,
     /// 前端交互聊天直连执行器；None 时退回任务队列（兼容旧部署）。
     pub direct_chat: Option<Arc<crate::runtime::worker::DirectChat>>,
+    /// 调度注册表（插件 job + 内建 todo-remind），`/engine/status` 用它拼账本视图。
+    pub engine_jobs: Vec<(String, u64)>,
     token: Arc<str>,
 }
 impl ApiState {
@@ -108,6 +111,7 @@ impl ApiState {
             run_events: None,
             affairs: None,
             direct_chat: None,
+            engine_jobs: vec![("todo-remind".to_owned(), 60)],
             token: token.into(),
         })
     }
@@ -183,6 +187,12 @@ impl ApiState {
         self
     }
 
+    /// 注入调度注册表（`runtime::local` / `ru41 serve` 用同一份清单）。
+    pub fn with_engine_jobs(mut self, jobs: Vec<(String, u64)>) -> Self {
+        self.engine_jobs = jobs;
+        self
+    }
+
     /// 挂载前端交互聊天直连执行器（`ru41 serve` 注入）。
     pub fn with_direct_chat(
         mut self,
@@ -202,6 +212,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/v1/tasks/{id}/retry", post(retry_task))
         .route("/api/v1/tasks/{id}/stream", get(stream::stream))
         .route("/api/v1/status", get(status))
+        .route("/api/v1/engine/status", get(engine_status))
         .route(
             "/api/v1/zhihuishu/login/status",
             get(zhihuishu_login::status),
@@ -219,6 +230,11 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/v1/runs", get(runs))
         .route("/api/v1/interactions", get(interactions))
         .route("/api/v1/interactions/{id}/reply", post(reply))
+        .route("/api/v1/notifications", get(notifications::list))
+        .route(
+            "/api/v1/notifications/{id}/read",
+            post(notifications::mark_read),
+        )
         .route("/api/v1/events", get(events))
         .route("/api/v1/events/cursor", get(events::cursor))
         .route("/api/v1/todos", get(todos::list).post(todos::create))
@@ -698,6 +714,17 @@ async fn status(State(s): State<ApiState>) -> Result<Json<Value>, ApiError> {
         "default_backend": s.default_backend,
         "store": if s.db_path.is_some() { "sqlite" } else { "unknown" },
     })))
+}
+
+/// 调度账本：`next_due` / `due_in_secs`，平台后台与前端「下次刷新」共用。
+async fn engine_status(State(s): State<ApiState>) -> Result<Json<Value>, ApiError> {
+    let store = s.store.clone();
+    let jobs = s.engine_jobs.clone();
+    let rows = blocking(move || {
+        crate::runtime::engine::status(store.as_ref(), &jobs, crate::runtime::engine::unix_now())
+    })
+    .await?;
+    Ok(Json(json!(rows)))
 }
 
 fn worker_active(path: &std::path::Path, now: i64) -> bool {

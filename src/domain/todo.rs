@@ -125,6 +125,11 @@ pub enum TodoView {
     LongTerm,
     Overdue,
     Inbox,
+    /// 已完成历史，按完成时间倒序——「最近完成的 N 条」用这个视图 + limit。
+    ///
+    /// 只含 `Completed`（不含 `Cancelled`，也不含未完成）；
+    /// 与 QQ `#` 清单的「近 7 天已完成」不同，这里不设时间窗口，N 由调用方给。
+    Completed,
     All,
 }
 

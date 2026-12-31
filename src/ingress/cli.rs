@@ -106,6 +106,11 @@ pub enum Command {
     /// 长驻运行终态通知派发；按配置注册渠道（当前为飞书 webhook）。
     /// QQ 网关在 qq run 内自带派发，此命令用于不跑 QQ 的部署。
     Notify,
+    /// 办事大厅（ehall）：人员选择器名单（传阅/下一步选人的同一数据源）。
+    Affairs {
+        #[command(subcommand)]
+        command: AffairsCommand,
+    },
     /// 附属通用入口：`ru41 <模块名> poll|run|<专属子命令>`（模块名见 `schedule list`；
     /// 所有附属（含内建 planner/obsidian）的专属子命令一律走各自 cli 钩子）。
     #[command(external_subcommand)]
@@ -227,6 +232,50 @@ pub enum ScheduleCommand {
         /// 通知目标，仅 todo-remind 使用；缺省取 [notify] 默认出口。
         #[arg(long)]
         target: Option<String>,
+    },
+}
+
+/// 办事大厅（ehall）人员目录。
+#[derive(Subcommand)]
+pub enum AffairsCommand {
+    /// 人员名单（传阅弹窗「所有用户列表」的同一数据源）。
+    Users {
+        /// 服务端搜索词；**只匹配 Userid 前缀，不匹配中文名**。
+        #[arg(long)]
+        search: Option<String>,
+        /// 页码（从 1 开始）。
+        #[arg(long, default_value_t = 1)]
+        page: u32,
+        /// 每页条数（服务端上限 5000）。
+        #[arg(long, default_value_t = 25)]
+        rows: u32,
+        /// 部门/班级 Folderid（配合 --org-class）。
+        #[arg(long)]
+        dept: Option<String>,
+        /// 部门树里的 OrgClass（部门接口用，根部门通常是空串）。
+        #[arg(long, default_value = "")]
+        org_class: String,
+        /// 全量拉取（27k 人约 28 页），配合 --out 落盘或 --local-search。
+        #[arg(long)]
+        all: bool,
+        /// 全量结果写入 JSON 文件；stdout 只打印摘要。
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// 全量拉取后在本地按姓名/账号/部门过滤（服务端不支持按姓名搜）。
+        #[arg(long)]
+        local_search: Option<String>,
+    },
+    /// 组织架构树（人员选择器左侧）；给 --id 时展开该节点的下一级。
+    Org {
+        /// 节点 id（根节点通常为学校 id）。
+        #[arg(long)]
+        id: Option<String>,
+        /// 节点的 OrgClass（传给子节点请求）。
+        #[arg(long, default_value = "")]
+        org_class: String,
+        /// 节点的 dtype（Role / Group / 空）。
+        #[arg(long, default_value = "")]
+        dtype: String,
     },
 }
 
@@ -637,6 +686,8 @@ pub enum TodoViewArg {
     LongTerm,
     Overdue,
     Inbox,
+    /// 已完成历史（按完成时间倒序），配 --limit 取最近 N 条。
+    Completed,
     All,
 }
 
@@ -648,6 +699,7 @@ impl TodoViewArg {
             Self::LongTerm => crate::domain::todo::TodoView::LongTerm,
             Self::Overdue => crate::domain::todo::TodoView::Overdue,
             Self::Inbox => crate::domain::todo::TodoView::Inbox,
+            Self::Completed => crate::domain::todo::TodoView::Completed,
             Self::All => crate::domain::todo::TodoView::All,
         }
     }

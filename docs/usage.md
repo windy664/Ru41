@@ -159,6 +159,7 @@ cargo run --locked -- todo list
 cargo run --locked -- todo list overdue
 cargo run --locked -- todo list today
 cargo run --locked -- todo list long-term
+cargo run --locked -- todo list completed --limit 5   # 最近完成的 5 条（按完成时间倒序）
 # 完成 / 推迟 / 取消 / 恢复；ID 可用完整短 ID 或不歧义前缀
 cargo run --locked -- todo done <id>
 cargo run --locked -- todo postpone <id> "2026-10-21 18:00"
@@ -484,7 +485,7 @@ curl -X POST -H "Authorization: Bearer $RU41_API_TOKEN" -H "Content-Type: applic
 | 运行流 | `GET /tasks/{id}/stream?after=<seq>` | 按任务 SSE：run.delta / run.thinking / run.tool |
 | 底座与运行 | `GET /backends` · `GET /runs` | 查询底座及运行记录 |
 | 交互 | `GET /interactions` · `POST /interactions/{id}/reply` | 查询与回复底座请求；审批记录带 `task_id` |
-| 待办 | `GET /todos` · `POST /todos` · `GET /todos/{id}` · `PATCH /todos/{id}` · `GET /todos/overview` | 列表、新建、单条、部分更新与总览 |
+| 待办 | `GET /todos` · `POST /todos` · `GET /todos/{id}` · `PATCH /todos/{id}` · `GET /todos/overview` | 列表（`view=completed` 按完成时间倒序）、新建、单条、部分更新与总览 |
 | 待办操作 | `POST /todos/{id}/complete` · `cancel` · `restore` · `postpone` · `rename` | 状态流转与改期 |
 | 日程 | `GET /calendar` · `POST /calendar` · `GET /calendar/today` | 未来 N 天或 `from/to` 区间（Unix 秒，左闭右开，可往前查） |
 | 日程操作 | `GET /calendar/conflicts` · `POST /calendar/{id}/cancel` | 占用冲突与取消 |

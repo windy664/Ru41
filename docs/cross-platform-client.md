@@ -237,3 +237,38 @@ A 类可以直接进客户端；B/C/D 是本节要解决的技术改造；E 不�
 5. 记录：二进制/包大小、冷启动、空闲内存、`cargo check --target` 结果。
 
 这四步只验证「静态核心 + FFI + 单进程」这条地基；过了再按 S2–S7 推。
+
+---
+
+## 9. 进度（2027-01-01，C1/C2/C3/C4/C7 第一刀）
+
+### 已完成
+
+| 项 | 落地内容 | 判据 |
+|---|---|---|
+| **C1 传输闭环** | `runtime::local::start`：存储 + 消息/日程/办事服务 + `DirectChat` + 可选引擎 + axum 回环 HTTP，同进程；FFI 新增 `local.start/status/stop`、`engine.status` | `crates/ru41-ffi/tests/local_stack.rs`（真实 HTTP 200/401、共享 SQLite、幂等、停机后端口关闭） |
+| **C2 校园插件静态化** | jwxt / chaoxing / zhihuishu / homework / ecard / library / competitions / notices 全部改 `default-features = false`，加进 FFI `static-plugins` 与 `ru41-client` 的 `PLUGINS` | 13 个插件在 `aarch64-linux-android`（NDK r28）`cargo check` 通过；`competitions` 补 `rlib` |
+| **C3 本机通知** | `channel = "local"` 的 `LocalNotifier` → `records(kind=notification)`；`todo-remind` 进本地引擎；`GET /api/v1/notifications`、`POST /{id}/read`；FFI `notifications.list/read` | FFI 测试：到点待办 → HTTP 通知正文含标题，FFI 与 HTTP 条数一致 |
+| **C4 App 数据工具** | goose `app_todos` / `app_calendar`（只读，同 SQLite/同视图语义）；`AgentOverrides.app_store` 注入 worker/serve/local/client | `cargo test --lib app_todos_and_calendar` 通过（含白名单收窄） |
+| **C4 工具策略 + 探针进 CI** | goose `with_tool_policy_from_env`（`RU41_GOOSE_TOOLS`）；`tool_allowlist_hides_everything_else`；`goose-mobile.yml` 在 main 也跑 | 单元测试 + workflow 触发 |
+| **C3 后台新鲜度** | `skip_if_finished_within_secs`（仅 force_due 生效，run_once 用 60s）；`force_due_skips_jobs_that_just_finished` | `cargo test --test engine` 13 passed |
+| **C8 OHOS 构建 job** | CI `ohos / aarch64`：CLT 缓存 + native clang 作 CC/AR/linker，编无 agent 的 cdylib，验 `ru41_open`/`ru41_engine_run_once` 并上传 | workflow 变更（下一次 main push 产出 artifact） |
+| **C3 跨进程租约** | `runtime::engine::EngineLease`（`engine_lock` + revision CAS，TTL 覆盖单轮超时）；常驻引擎与 `run_once` 共用；`tests/engine.rs` 两进程判据 | `cargo test --test engine` 12 passed |
+| **C7 单实例/托盘** | GZSpace `SingleInstance`（回环 TCP，第二次启动唤醒后退出）+ `AppTray`（关窗口收托盘，菜单显示/退出）；Linux 构建通过、桌面双开实测只留一个进程 | `flutter test test/single_instance_test.dart` 3 passed；`flutter build linux --debug` 成功 |
+| **C3 后台执行（headless）** | Rust `ru41_engine_run_once`（once + `force_due`，无 10s 看门狗）；Android JNI 壳 + WorkManager Worker；iOS BGTask 直接调 C ABI；Dart 把 `db_path` 交给原生存 prefs | Rust `local_stack` 测试 + Android 模拟器实测（WorkManager SUCCESS、账本 `todo-remind` runs=1、下一次闹钟已排） |
+| **C7 桌面 FFI 产物** | CI 新增 `ffi-desktop`（linux/macOS 通用/Windows）与 `client`（三平台编译 + Linux smoke）；bundle 把桌面临库放进前端目录；`ru41-client --serve` 单进程后端 + `serve-smoke.sh` | `serve-smoke.sh` 实测：401/200、写入读回、Ctrl-C 退出 |
+
+### 仍未做
+
+- 平台后台（Android WorkManager / iOS BGTask + 预排通知）：FFI 已能导出 `engine.status.due_in_secs`，但平台侧代码未写。
+- WebView/`BrowserPort`（C6，按约定暂缓）。
+- zhihuishu 作业数据仍依赖 Python sidecar 报告；campusrun 依赖 pace-forge（C5 范围，暂缓）。
+- HarmonyOS：**已产出真库**（本地 CLT 5.1.0 + native clang 15）：无插件 27MB、
+  static-plugins 45MB，均 ELF aarch64 且含 `ru41_open`/`ru41_engine_run_once`；
+  产物与 sha256 在 `~/.local/share/ru41-build-artifacts/ohos/`。CI 已加 `ohos / aarch64` job（下载 CLT → native clang → 数据面 cdylib →
+  符号校验/上传），本地无 SDK 只验到链接。**依赖阻塞已解除**——`ru41-ffi` 默认不带 agent，`cargo check
+  --target aarch64-unknown-linux-ohos --no-default-features` 通过，
+  `aws-lc-sys` 已不在依赖图里；`cargo build` 能编到**链接**阶段，只剩
+  OHOS SDK（clang/sysroot）未安装（宿主 `cc` 不认 EM:183）。需要 OHOS
+  Command Line Tools 的 native clang 设 `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER`。
+- 桌面 launcher/托盘/单实例/自动更新未做。

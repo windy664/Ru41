@@ -134,7 +134,7 @@ pub(super) fn openapi_spec() -> Value {
             },
             "/todos": {
                 "get": {"summary": "待办列表", "parameters": [
-                    {"name": "view", "in": "query", "schema": {"type": "string", "enum": ["today", "recent", "long_term", "overdue", "inbox", "all"], "default": "all"}},
+                    {"name": "view", "in": "query", "schema": {"type": "string", "enum": ["today", "recent", "long_term", "overdue", "inbox", "completed", "all"], "default": "all", "description": "completed 只返回已完成，按完成时间倒序（配 limit 取最近 N 条）；all 含已完成/已取消但未完成优先占配额"}},
                     {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500}}],
                     "responses": {"200": {"description": "待办列表", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/TodoItem"}}}}}}},
                 "post": {"summary": "新建待办",

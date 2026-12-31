@@ -53,6 +53,34 @@ POST /api/v1/affairs/{id}/launch
 
 未配置 CAS 凭证时接口返回 `503 affairs_unavailable`；ehall 拉取/验票失败返回 502。
 
+## 人员名单（传阅 / 选人弹窗的数据源）
+
+表单里的「传阅」按钮 `seluser('WF_SelCopyUser')` 打开的弹窗是
+`/bpm/page?wf_num=P_S007_001&FdName=...`；弹窗左侧组织树读
+`/bpm/rule?wf_num=R_S007_B001`，右侧「所有用户列表」读
+`/bpm/r?wf_num=D_S007_J001&wf_gridnum=V_S007_G001`（按部门则是
+`D_S007_J002` / `V_S007_G002`，参数 `OrgClass` + `Folderid`）。
+**不需要真的打开表单点按钮**：登录后直接请求这些数据源即可拿到同一份名单。
+
+CLI（复用 `[sources.jwxt]` 的 CAS 账密/会话）：
+
+```bash
+ru41 affairs users --rows 50              # 分页；total 为全校人数
+ru41 affairs users --search 2340812       # 注意：服务端只按 Userid 前缀匹配
+ru41 affairs users --dept 023             # 部门/班级（Folderid 来自 org 树）
+ru41 affairs org                          # 组织架构根节点
+ru41 affairs org --id 12618               # 展开下一级
+ru41 affairs users --all --out /tmp/users.json          # 全量（约 28 页）
+ru41 affairs users --all --local-search 王 --out /tmp/wang.json  # 姓名本地过滤
+```
+
+- `users[].userid` 是人员选择器提交时写入 `WF_SelCopyUser` 的值；姓名是 `name`（上游 `CnName`）。
+- 服务端 `searchStr` 只匹配 **Userid 前缀**，中文名/部门名搜不到；
+  按姓名搜索要先 `--all` 拉全量，再 `--local-search`（或后续在本地建索引）。
+- 全量约 27k 条、6 秒左右；响应里的裸控制字符（个别姓名字段带换行）已在
+  解析层转义（`adapters::bpm_directory`）。
+- 名单含手机号等个人信息，落盘文件不要提交到仓库或放进公开目录。
+
 
 ## 表单 schema / 提交
 

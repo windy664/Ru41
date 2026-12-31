@@ -451,6 +451,77 @@ async fn todo_lifecycle_over_http() {
 }
 
 #[tokio::test]
+async fn todo_completed_view_lists_recently_finished_first() {
+    let (router, store) = setup();
+
+    // 两条已完成：甲、乙。
+    let mut done = Vec::new();
+    for title in ["甲", "乙"] {
+        let (status, body) = post_json(
+            &router,
+            "/api/v1/todos",
+            &format!(r#"{{"title":"{title}"}}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let item: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let id = item["id"].as_str().unwrap().to_owned();
+        let (status, body) =
+            post_json(&router, &format!("/api/v1/todos/{id}/complete"), "{}").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        done.push(id);
+    }
+
+    // 两条不该出现的：一条未完成、一条已取消。
+    let (_, body) = post_json(&router, "/api/v1/todos", r#"{"title":"未完成"}"#).await;
+    let active_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, body) = post_json(&router, "/api/v1/todos", r#"{"title":"已取消"}"#).await;
+    let cancelled_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, body) = post_json(
+        &router,
+        &format!("/api/v1/todos/{cancelled_id}/cancel"),
+        "{}",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let _ = active_id;
+
+    // 直接改库把完成时间拉开：排序必须按 completed_at，而不是 due_at/created_at。
+    for (id, completed_at) in [(&done[0], 1_700_000_000_i64), (&done[1], 1_700_086_400_i64)] {
+        let doc = store.document("todo_item", id).unwrap().unwrap();
+        let mut value = doc.value.clone();
+        value["completed_at"] = serde_json::json!(completed_at);
+        assert!(
+            store
+                .put_document("todo_item", id, Some(doc.revision), &value)
+                .unwrap()
+        );
+    }
+
+    let (status, body) = get(&router, "/api/v1/todos?view=completed&limit=1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let list: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["title"], "乙");
+    assert_eq!(list[0]["status"], "completed");
+
+    // 全部已完成都在，未完成/已取消不在。
+    let (status, body) = get(&router, "/api/v1/todos?view=completed&limit=10").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let list: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let list = list.as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0]["title"], "乙");
+    assert_eq!(list[1]["title"], "甲");
+}
+
+#[tokio::test]
 async fn calendar_lifecycle_over_http() {
     let (router, _store) = setup();
     let now = ru41::util::now();

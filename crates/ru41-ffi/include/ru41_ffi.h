@@ -35,6 +35,13 @@ int32_t ru41_open(const char *config_json, Ru41Handle **out_handle);
  * 返回字符串必须用 ru41_free_string 释放。 */
 int32_t ru41_call(Ru41Handle *handle, const char *request_json, char **out_resp);
 
+/* 平台后台入口：同步跑一轮引擎（抓取 + 到点提醒），返回账本摘要 JSON。
+ *
+ * request_json：{"jobs":["..."],"timeout_secs":120,"concurrency":4,"interval_secs":null}
+ * 与 ru41_call 不同，它没有 10 秒看门狗——后台抓取经常要几十秒。
+ * 返回字符串必须用 ru41_free_string 释放。 */
+int32_t ru41_engine_run_once(Ru41Handle *handle, const char *request_json, char **out_resp);
+
 /* 成功后句柄立即失效；失败（busy）时句柄仍有效。 */
 int32_t ru41_close(Ru41Handle *handle);
 
