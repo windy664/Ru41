@@ -78,7 +78,7 @@ build_one() {
   fi
 }
 
-case "$mode" in
+case "${mode}" in
   check)
     for manifest in plugins/*/Cargo.toml; do
       dir="$(dirname "$manifest")"
@@ -109,8 +109,8 @@ case "$mode" in
 esac
 
 if [[ -n "$failed" ]]; then
-  echo "以下插件没通过（$mode）：" >&2
+  echo "以下插件没通过（${mode}）：" >&2
   printf '%s' "$failed" | sed 's/^/  /' >&2
   exit 1
 fi
-echo "插件跨平台编译通过（$mode）"
+echo "插件跨平台编译通过（${mode}）"
