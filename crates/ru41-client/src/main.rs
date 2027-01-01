@@ -204,6 +204,8 @@ async fn run(
         jitter: !args.no_jitter && !args.once,
         once: args.once,
         max_runs_per_job: args.max_runs,
+        force_due: false,
+        skip_if_finished_within_secs: None,
     };
     eprintln!(
         "[client] 启动 {} 个任务（once={}，并发 {}，超时 {}s，凭据 {}）",

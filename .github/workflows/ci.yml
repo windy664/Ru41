@@ -163,7 +163,9 @@ jobs:
         with:
           key: ffi-desktop-${{ matrix.asset }}
       - name: rust
-        run: rustup toolchain install "$RUST_VERSION" --profile minimal
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup component add llvm-tools-preview --toolchain "$RUST_VERSION"
       - name: build
         shell: bash
         run: |
@@ -185,7 +187,10 @@ jobs:
           lib="crates/ru41-ffi/target/release/${{ matrix.lib }}"
           ls -lh "$lib"
           if [[ "${{ matrix.asset }}" == "windows-x86_64" ]]; then
-            dumpbin //EXPORTS "$lib" | grep -q ru41_open
+            host="$(rustc +"$RUST_VERSION" -vV | sed -n 's/^host: //p')"
+            readobj="$(rustc +"$RUST_VERSION" --print sysroot)/lib/rustlib/$host/bin/llvm-readobj"
+            "$readobj" --coff-exports "$lib" | grep -q "Name: ru41_engine_run_once"
+            "$readobj" --coff-exports "$lib" | grep -q "Name: ru41_open"
           else
             nm -D "$lib" 2>/dev/null | grep -q ru41_open || nm -gU "$lib" | grep -q _ru41_open
           fi
@@ -974,7 +979,7 @@ jobs:
             exit 0
           fi
           rustup target add aarch64-apple-ios
-          cargo build --release --manifest-path ru41-src/crates/ru41-ffi/Cargo.toml \
+          cargo rustc --release --manifest-path ru41-src/crates/ru41-ffi/Cargo.toml \
             --lib --crate-type staticlib --target aarch64-apple-ios \
             --features static-plugins,agent
           bash tool/ios_link_ffi.sh \
