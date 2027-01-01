@@ -362,7 +362,6 @@ jobs:
     name: mobile / ${{ matrix.asset }}
     needs: [secret-scan, check]
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.full)
-    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.full)
     strategy:
       fail-fast: false
       matrix:
