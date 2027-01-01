@@ -1,5 +1,10 @@
 # 微助教签到+作业监控说明
 
+> **状态：已下线（2026-11-08）**。生产容器已停删，不再有 job 运行；代码保留为
+> 「可复活插件」（协议是纯 HTTP，openid 续命需人工从微信服务号复制链接）。
+> 只有显式配置 `[sources.teachermate]` 且 openid 有效时，`teachermate` /
+> `teachermate-work` 才会启用。
+
 微助教（teachermate）课程签到检测与作业监控。协议是活的纯 HTTP + 一个可选的
 faye WebSocket（二维码，尚未接入），**不经过 sidecar**，协议端直连实现在 Rust 模块内，
 形态与 ecard / chaoxing 一致。协议调研与证据链见 docs/teachermate-recon.md。
