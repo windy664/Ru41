@@ -8,6 +8,12 @@ name: Desktop runtime smoke
 on:
   workflow_dispatch:
 
+# Windows runner 默认 shell 是 pwsh：`$RUST_VERSION` 在里面是空变量
+# （2026-12-27 踩过：rustup toolchain install ""）。全部走 bash。
+defaults:
+  run:
+    shell: bash
+
 env:
   RUST_VERSION: "1.99"
 
