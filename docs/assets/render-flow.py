@@ -3,7 +3,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent
-FONT = '/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf'
+FONT = '/usr/share/fonts/noto/NotoSansMono-Regular.ttf'
 W, H = 1200, 370
 BG, PANEL, LINE = '#101923', '#172432', '#32495b'
 TEXT, MUTED, ACCENT = '#e6edf3', '#9eb2c4', '#62d8bd'
@@ -14,12 +14,12 @@ def font(size):
 def frame(t):
     im = Image.new('RGB', (W, H), BG)
     d = ImageDraw.Draw(im)
-    d.text((42, 24), 'Ru41 / PERSONAL AUTOMATION', font=font(25), fill=TEXT)
-    d.text((42, 65), 'Your inputs. A Rust host. Replaceable agents.', font=font(15), fill=MUTED)
-    nodes = [(42, 'INPUT', ['CLI / HTTP / QQ', 'arXiv / RSS']),
+    d.text((42, 24), 'Ru41 / CAMPUS AGENT BACKEND', font=font(25), fill=TEXT)
+    d.text((42, 65), 'Zhengfang protocols. Rust host. Goose agent.', font=font(15), fill=MUTED)
+    nodes = [(42, 'INPUT', ['CLI / HTTP / QQ', 'JWXT / Campus']),
              (330, 'RUST HOST', ['Queue + Worker', 'Privacy boundary']),
-             (618, 'AGENT', ['Codex / Pi', 'analysis_v1']),
-             (906, 'RESULT', ['Validate + save', 'QQ / Feishu'])]
+             (618, 'AGENT', ['Goose', 'analysis_v1']),
+             (906, 'RESULT', ['Validate + save', 'QQ / API / Notify'])]
     for x, title, lines in nodes:
         d.rounded_rectangle((x, 124, x+252, 258), radius=14, fill=PANEL, outline=LINE, width=2)
         d.text((x+18, 143), title, font=font(17), fill=ACCENT)

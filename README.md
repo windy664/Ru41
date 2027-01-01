@@ -1,68 +1,69 @@
 <div align="center">
 
-![Ru41 — 让信息有去处，让想法有后续。Rust 个人自动化宿主。](docs/assets/cover.png)
+![Ru41 — 把正方教务接进智能体。校园协议的 Rust 后端。](docs/assets/cover.png)
 
 # Ru41
 
-**连接你的信息、Agent 与日常工作。**
+**把正方教务接进智能体。**
 
-Rust 编写的个人自动化宿主，内置 Agent 底座（默认 goose），串联消息、信息来源与持久化任务。
+Rust 写的校园教务智能体后端：逆向正方教务与周边校园协议，用 **Goose** 当默认 Agent，把课表、办事、消息和提醒接到统一 API。
 
 [![Rust checks](https://github.com/windy664/Ru41/actions/workflows/ci.yml/badge.svg)](https://github.com/windy664/Ru41/actions/workflows/ci.yml)
 ![Rust](https://img.shields.io/badge/Rust-2024-d99a6c?style=flat-square)
-![Agents](https://img.shields.io/badge/Agents-Goose-62bda8?style=flat-square)
+![Agent](https://img.shields.io/badge/Agent-Goose-62bda8?style=flat-square)
+![Campus](https://img.shields.io/badge/Campus-正方_%2B_CAS-779fc5?style=flat-square)
 ![Storage](https://img.shields.io/badge/Storage-SQLite_%2F_PostgreSQL-779fc5?style=flat-square)
 
-[功能](#能做什么) · [快速开始](#快速开始) · [架构](#如何运转) · [部署与配置](docs/usage.md) · [插件开发](docs/plugin-development.md)
+[能力](#现在能做什么) · [逆向面](#已经逆向了什么) · [快速开始](#快速开始) · [架构](#如何运转) · [部署](docs/usage.md) · [插件](docs/plugin-development.md)
 
 </div>
 
-## 为什么做 Ru41
+## 为什么是 Ru41
 
-个人想法散落在聊天和笔记中，论文与订阅源不断更新，宿舍水电也需要定期查看。Ru41 希望把这些日常需求接到同一个可持续运行的系统里：采集信息、交给 Agent 分析、保存结果，再送到你使用的渠道。
+教务、学习通、智慧树、办事大厅各自一套登录与接口。Ru41 把这些协议拆清楚，落成可调度的 Rust 宿主，再交给 Goose 做理解与行动。
 
-**Ru41 负责宿主，Agent 底座负责分析。** 任务调度、数据库、脱敏、事件和消息渠道由 Rust 管理；底座通过统一接口接入，业务模块可以独立扩展。
+**宿主管协议、任务与数据；Goose 管分析与工具调用。** 正方教务是主线，周边校园系统按同一套插件与 HTTP 面扩展。
 
 > **开发中 · v0.2**
 >
-> 已实现任务执行、QQ / 飞书通知、论文 / RSS、水电、私人待办与 Obsidian Vault 闭环（Git 轮询 → Agent 归档 → 提交推送）。Agent 任务的执行权限由访问模式控制，长期运行只应部署在隔离环境中。[查看实现边界 →](docs/core-status.md)
+> 已落地：正方课表 / 考试、CAS 自动登录、办事大厅、统一消息（学习通 · 智慧树 · 邮件）、Goose 任务执行、客户端 FFI。长期运行请放在隔离环境。[实现边界 →](docs/core-status.md)
 
-## 能做什么
+## 现在能做什么
 
-| 日常场景 | Ru41 当前提供 | 接入说明 |
+| 场景 | Ru41 提供 | 入口 |
 | :--- | :--- | :--- |
-| **在聊天里发起任务** | QQ 群 @ / 单聊入队、查询与取消、结果回复 | [QQ 网关](docs/channels-qq.md) |
-| **接收处理结果** | 飞书群 webhook 推送，或通过 QQ 回复原会话 | [飞书通知](docs/channels-feishu.md) |
-| **追踪研究进展** | arXiv 分类订阅、关键词筛选、摘要与单篇精读 | [论文追踪](docs/sources-arxiv.md) |
-| **整理订阅信息** | RSS / Atom 采集、去重与个人兴趣摘要 | [信息流](docs/sources-rss.md) |
-| **用 YouTube 学英语** | 频道新视频字幕转写、重点词句预习单、带链接推送 | [YouTube 预习](docs/sources-youtube.md) |
-| **关注宿舍水电** | 校园卡平台余额查询、历史读数、低余额提醒 | [水电监控](docs/ecard-waterfee.md) |
-| **盯紧课程表** | 教务系统拉课表、调课停课提醒、明日课表推送、QQ 查课 | [课表监控](docs/sources-jwxt.md) |
-| **机会雷达** | 竞赛/黑客松日程总览（有奖+大湾区+线上筛选）、实习岗位总览、GSoC/LFX 项目计划、科研暑研窗口 | `plugins/`（competitions·jobs·programs·research·pagewatch） |
-| **课程平台作业** | 超星/智慧树/微助教作业聚合适配，截止提醒同步待办 | `plugins/`（homework·zhihuishu·compshare） |
-| **博客发布管线** | Obsidian `Published/` 目录定稿即发布，git 同步触发校验与推送 | `plugins/blog/` |
-| **项目卡片维护** | 拉取 GitHub 仓库 README 生成项目卡片，超期未动自动归档 | `plugins/projects/` |
-| **管理私人待办** | 今日、近期、长期、逾期视图，QQ 单聊命令与 CLI | [使用说明](docs/usage.md#私人待办) |
-| **搭建自己的自动化** | HTTP API、持久化事件、SSE 与可靠事件消费者 | [事件](docs/events.md) · [消费者](docs/event-consumers.md) |
+| **查课表 / 调停课** | 正方 jwglxt 整学期课表、考试安排、变更 diff、明日课表推送 | [教务课表](docs/sources-jwxt.md) · `/api/v1/timetable` |
+| **办事大厅** | ehall 页签 / 卡片 / 表单 schema / 提交 / BPM 人员目录 | [办事卡片](docs/affairs.md) · `/api/v1/affairs` |
+| **跟 Agent 说话** | Goose 跑任务：读课表、待办、日程；结果回 QQ / HTTP / 本机通知 | CLI `task` · `/api/v1/tasks` |
+| **统一消息** | 学习通群、智慧树 TIM、校园邮件同一套会话 / 历史 / 发送 / 撤回 | [消息 API](docs/frontend-messages-api.md) |
+| **签到与作业** | 学习通 / 智慧树 / 微助教监控与聚合提醒 | `plugins/` · [文档索引](docs/README.md) |
+| **校园生活** | 水电余额、图书馆检索、校园跑进度、课堂录音转写 | ecard · library · campusrun · lecture |
+| **日程与待办** | 本地缓存 + 学习通云端日程；QQ / HTTP / FFI 同口径 | `/api/v1/calendar` · `/api/v1/todos` |
+| **客户端嵌入** | 桌面 / 移动 FFI：同进程 API + 引擎，Goose 可进白名单 | [FFI](docs/ffi-api.md) · [跨平台客户端](docs/cross-platform-client.md) |
 
-各来源模块按需配置；采集、Worker 与通知进程分别运行。水电模块需要对应平台与房间参数，并非通用的任意学校查询服务。
+业务能力以 `plugins/` 下的 cdylib 热插拔；登录态、反爬或真实浏览器场景走 sidecar，与宿主用 JSON / cookie 文件解耦。
 
-### 附属形态：插件与 sidecar
+## 已经逆向了什么
 
-业务附属全部是 `plugins/` 下的独立 cdylib 插件——独立 Cargo.toml、独立编译、
-热插拔部署（换 `.so` + 重启对应容器），新增附属不碰宿主核心代码。
-有特殊运行时需求的采集端（真实浏览器、登录态、反爬对抗）走独立 sidecar 进程，
-与 Ru41 只用一个 JSON 文件解耦：
+协议笔记都在 `docs/*-recon.md`，实现落在适配器与插件里——**只读优先，凭证不进仓库**。
 
-| Sidecar | 职责 | 产出 |
+| 系统 | 逆向成果 | 文档 |
 | :--- | :--- | :--- |
-| [`crates/zhihuishu-sidecar/`](crates/zhihuishu-sidecar/) + [`sidecar/zhihuishu-sidecar/`](sidecar/zhihuishu-sidecar/) | 智慧树作业只读采集 / 刷课目标 / HTTP 调度（纯 Rust + CDP） | `report.json` → zhihuishu 插件 |
+| **正方教务 jwglxt** | CAS（联奕）账密 + 算术验证码本地求解、课表 / 考试接口、会话续期 | [jwxt-recon](docs/jwxt-recon.md) |
+| **学习通** | 签到、作业、群聊、云笔记 / 云盘、日程写穿 | [chaoxing-recon](docs/chaoxing-recon.md) |
+| **智慧树** | SSO、作业采集、TIM 群聊 / 同学 C2C、刷课协议路径 | [zhihuishu-recon](docs/zhihuishu-recon.md) · [SSO](docs/zhihuishu-sso.md) |
+| **微助教** | openid 直连签到与作业 | [teachermate-recon](docs/teachermate-recon.md) |
+| **图书馆 libsp** | 检索、馆藏定位、追书 | [library-recon](docs/library-recon.md) |
+| **校园卡水电** | 小程序协议读数与低额提醒 | [ecard](docs/ecard-waterfee.md) |
+| **ehall / BPM** | 办事表单、传阅人员目录、邮箱密码申请链 | [affairs](docs/affairs.md) · [mail-password](docs/mail-password.md) |
+
+校园生态调研与「HTTP 优先、浏览器兜底」的路线见 [rust-campus-ecosystem](docs/rust-campus-ecosystem.md)。
 
 ## 快速开始
 
 ### 1. 准备环境
 
-安装支持 **Rust 2024 edition** 的工具链即可，默认底座 goose 随二进制内置。首次运行使用默认 SQLite，模型供应商在配置中填写。
+需要支持 **Rust 2024 edition** 的工具链。默认 Agent 是内置的 **Goose**（纯 Rust，无 Node 子进程）。首次运行用 SQLite；模型供应商在配置里填。
 
 ```bash
 git clone https://github.com/windy664/Ru41.git
@@ -73,117 +74,105 @@ cargo run --locked -- doctor
 cargo run --locked -- backends
 ```
 
-`init` 幂等创建最小配置、数据目录和数据库，不覆盖已有配置，也不接收密钥。`doctor` 默认只做离线检查；`doctor --deep` 才会连接数据库并真实调用模型。`backends` 查看已注册底座。
+`init` 幂等创建最小配置与数据库，不覆盖已有文件、不接收密钥。`doctor` 默认离线；`doctor --deep` 才会连库并真实调模型。`backends` 查看已注册底座（默认应看到 `goose`）。
 
 ### 不用 Docker：预编译 CLI
 
-CI 的 `cli` job 产出 **Linux x86_64 / macOS 通用（arm64 + x86_64）/ Windows x86_64** 的
-`ru41-<版本>-<平台>.tar.gz`（Windows 为 `.zip`），可在 Actions 运行记录或打 tag 后下载。
-解压后直接 `./ru41 init --non-interactive` 就能用，不需要 Docker；迁移脚本已内嵌在二进制里。
-注意产物只含宿主本体：`.so` 插件仍需按目标平台单独编译（握手要求同一工具链与 plugin-api 版本）。
-
-常用运维命令：
+CI 的 `cli` job 产出 **Linux x86_64 / macOS 通用 / Windows x86_64** 包。解压后 `./ru41 init --non-interactive` 即可；迁移脚本已内嵌。插件 `.so` / `.dylib` / `.dll` 仍需按目标平台单独编译。
 
 ```bash
-cargo run --locked -- config check  # 配置与供应商装配校验
-cargo run --locked -- status        # 任务计数与启用组件
-cargo run --locked -- dump          # 脱敏排障报告
-cargo run --locked -- qq onboard    # 官方扫码创建/绑定机器人并写入凭证
-cargo run --locked -- qq doctor     # QQ 凭证与 gateway，不发消息
+cargo run --locked -- config check
+cargo run --locked -- status
+cargo run --locked -- dump
+cargo run --locked -- jwxt classes          # 今日课表（需已配置教务）
+cargo run --locked -- jwxt classes week
 ```
 
-### 2. 创建并执行任务
+### 2. 跑一个 Goose 任务
 
 ```bash
 cargo run --locked -- task add \
   --key demo:1 \
   --backend goose \
-  --prompt "给个人论文阅读计划列出三个建议"
+  --prompt "根据今天的课表，列出三件该准备的事"
 
 cargo run --locked -- worker --once
 cargo run --locked -- task list
 ```
-
-查看详情时，将 `<任务ID>` 替换为返回的 ID：
 
 ```bash
 cargo run --locked -- task show <任务ID>
 cargo run --locked -- task attempts <任务ID>
 ```
 
-Worker 会真实调用 Agent 并消耗对应额度。`--once` 最多领取一个就绪任务；需要持续处理时运行 `cargo run --locked -- worker`。
+Worker 会真实调用模型。持续处理用 `cargo run --locked -- worker`。
 
-### 3. 连接你的日常入口
+### 3. 接到日常入口
 
 | 下一步 | 从哪里开始 |
 | :--- | :--- |
-| 使用 QQ 发起任务 | [创建机器人并启动网关](docs/channels-qq.md) |
-| 订阅论文或 RSS | [arXiv 配置](docs/sources-arxiv.md) · [RSS 配置](docs/sources-rss.md) |
-| 推送到飞书 | [配置 webhook 与通知进程](docs/channels-feishu.md) |
-| 部署到宿舍服务器 | [Docker / Compose 部署](deploy/README.md) |
+| 接正方教务 | [jwxt 配置与协议](docs/sources-jwxt.md) |
+| QQ 发起任务 / 查课 | [QQ 网关](docs/channels-qq.md) |
+| HTTP / OpenAPI | [使用手册 · HTTP API](docs/usage.md#http-api) |
+| 宿舍服务器部署 | [Docker / Compose](deploy/README.md) |
 
-[完整操作手册：常驻运行、取消、重试与部署 →](docs/usage.md)
+[完整手册：常驻、取消、重试与部署 →](docs/usage.md)
 
 ## 如何运转
 
-![任务从 CLI、HTTP、QQ 或信息来源进入 Rust 宿主，经排队、脱敏、Agent 分析、校验保存后发送通知。](docs/assets/task-flow.gif)
+![任务从 CLI、HTTP、QQ 或校园来源进入 Rust 宿主，经排队、脱敏、Goose 分析、校验保存后发送通知。](docs/assets/task-flow.gif)
 
-<sub>任务流程示意，不是实时监控 · <a href="docs/assets/task-flow.png">静态版本</a></sub>
+<sub>任务流程示意 · <a href="docs/assets/task-flow.png">静态版本</a></sub>
 
 | 宿主能力 | 设计方式 |
 | :--- | :--- |
-| **Agent 可替换** | `AgentBackend` 统一边界；按任务底座路由，默认 goose，其他底座适配可选 |
-| **存储可替换** | 存储接口隔离业务与数据库，支持 SQLite / PostgreSQL |
-| **执行可追踪** | 持久化任务、运行与尝试记录，支持租约、退避重试和取消 |
-| **隐私边界** | 调用前替换为随机同类假值，输出回填；映射只留宿主内存 |
-| **交互可转发** | 底座触发审批或补充信息请求，宿主持久化并通过 HTTP API 接收回复 |
-| **状态可订阅** | 持久化事件、可续传 SSE，以及带确认与重试的消费者 |
+| **Agent = Goose** | 默认内置；`AgentBackend` 统一边界，按任务路由 |
+| **校园协议可插拔** | 正方 / CAS / 学习通 / 智慧树等适配器 + cdylib 插件 |
+| **存储可替换** | SQLite / PostgreSQL，业务与库隔离 |
+| **执行可追踪** | 任务 · 运行 · 尝试；租约、退避、取消 |
+| **隐私边界** | 调模型前替换为同类假值，输出回填；映射只留内存 |
+| **状态可订阅** | 持久化事件、SSE、可靠消费者 |
 
 <details>
 <summary><strong>展开核心架构图与职责边界</strong></summary>
 
-![核心架构：应用服务将任务持久化，Worker 经过脱敏调用 Agent，校验回填并保存结果，通知与事件独立对外提供结果。](docs/assets/architecture.png)
+![核心架构：应用服务将任务持久化，Worker 经过脱敏调用 Goose，校验回填并保存结果，通知与事件独立对外提供结果。](docs/assets/architecture.png)
 
-**Task** 表达工作目标，**AgentRun** 表达一次底座运行，**Interaction** 表达底座发出的用户交互请求。一次底座运行成功并不直接等于任务成功。
+**Task** 是工作目标，**AgentRun** 是一次 Goose 运行，**Interaction** 是需要用户补充的交互。运行成功不等于任务成功。
 
-现有 QQ / 飞书通知经 `NotifyDispatcher` 派发，尚未迁移到事件消费者。QQ 审批命令尚未开放。底座目前以文本任务为主，宿主工具与审批仍在演进中。
+脱敏不等于完整隔离：回填结果与运行日志仍按私人数据管理。默认数据在 `.ru41/state.db` 与 `.ru41/runs/`。
 
-脱敏不等于完整隔离：回填后的结果和运行日志仍需按私人数据管理。运行数据默认位于 `.ru41/state.db` 和 `.ru41/runs/`，不应放入 Vault。
-
-[底座架构](docs/agent-architecture.md) · [接入契约](docs/agent-backends.md) · [核心状态](docs/core-status.md)
+[Agent 架构](docs/agent-architecture.md) · [底座契约](docs/agent-backends.md) · [核心状态](docs/core-status.md)
 
 </details>
 
 ## 按自己的方式部署
 
-从 [ru41.example.toml](ru41.example.toml) 创建核心配置；插件配置从各 `plugins/<插件>/config.example.toml` 复制到 `plugins.d/<插件>/config.toml`。字段优先级为 **CLI 参数 → 环境变量 → 插件本地配置 → 插件配置 → 主配置 → 默认值**。
+从 [ru41.example.toml](ru41.example.toml) 复制核心配置；插件从 `plugins/<名>/config.example.toml` 落到 `plugins.d/<名>/config.toml`。优先级：**CLI → 环境变量 → 插件本地配置 → 插件配置 → 主配置 → 默认值**。
 
-| 可选项 | 默认方式 | 扩展方式 |
+| 可选项 | 默认 | 扩展 |
 | :--- | :--- | :--- |
-| Agent | goose（内置） | [接入其他底座](docs/agent-backends.md) |
-| 模型服务 | 配置中的供应商端点 | [自定义供应商 API](docs/usage.md#自定义模型-api) |
-| 数据库 | SQLite 本地文件 | [PostgreSQL](docs/usage.md#存储选择) |
-| 运行方式 | 本机 CLI 进程 | [Docker / Compose](deploy/README.md) |
-| 外部集成 | CLI / QQ | [HTTP API 与 OpenAPI](docs/usage.md#http-api) |
+| Agent | **Goose**（内置） | [底座契约](docs/agent-backends.md) |
+| 模型服务 | 配置中的供应商端点 | [自定义模型 API](docs/usage.md#自定义模型-api) |
+| 数据库 | SQLite | [PostgreSQL](docs/usage.md#存储选择) |
+| 运行方式 | 本机 CLI / 单进程 engine | [Docker](deploy/README.md) · [进程模型](docs/process-model.md) |
+| 外部集成 | CLI / QQ / HTTP | [OpenAPI](docs/usage.md#http-api) · [FFI](docs/ffi-api.md) |
 
-凭证通过环境变量传入；本地配置 `ru41.toml` 已被 Git 忽略。Docker 部署需要持久卷与备份，详细步骤见部署指南。
+凭证只走环境变量；`ru41.toml` 已被 Git 忽略。
 
 ## 参与开发
 
-业务模块与核心能力分开组织。**新增附属功能一律做动态插件**（`plugins/` 下独立 cdylib crate，编译成 `.so` 扔进插件目录即上线，不碰主仓库）；新增渠道放入 `channels/`；接入新的 Agent 或数据库则实现对应端口。
+新增校园能力优先做 **动态插件**（`plugins/` 独立 crate → `.so` 热插拔）。渠道放 `channels/`；协议适配放 `adapters/`。
 
 | 目录 | 职责 |
 | :--- | :--- |
-| [`crates/ru41-plugin-api/`](crates/ru41-plugin-api/) | 宿主↔插件稳定边界（ModuleDef/ports/domain/Config，semver 握手） |
-| [`src/domain/`](src/domain/) · [`src/app/`](src/app/) | 领域规则与公共用例 |
-| [`src/ports/`](src/ports/) · [`src/adapters/`](src/adapters/) | 能力接口与 Agent、数据库、来源适配 |
-| [`src/runtime/`](src/runtime/) · [`src/privacy/`](src/privacy/) | 执行机制、通知派发、脱敏与回填 |
-| [`plugins/`](plugins/) | 25 个业务附属（论文/RSS/水电/课表/作业/图书馆/课堂录音/校园跑等），独立 crate 编译热插拔 |
-| [`src/channels/`](src/channels/) | 消息渠道（QQ 网关与飞书 webhook） |
-| [`src/ingress/`](src/ingress/) · [`src/bootstrap/`](src/bootstrap/) | 入口、配置与装配 |
-| [`src/modules/`](src/modules/) | 插件注册表空壳（2026-11-03 全量插件化后仅剩 linkme 定义与共享工具） |
-
-宿主架构是**纯动态插件（cdylib）**：全部附属编为 `.so` 由宿主启动时 dlopen 加载，注册表经 linkme 分布式切片聚合。边界类型统一住在 `ru41-plugin-api` crate（semver + 依赖 stamp 握手），宿主改业务代码不再要求插件重编；插件一切异步入口必须过 `plugins::bridge`（dylib 各自静态链接 tokio，reactor 不与宿主通用）。
+| [`crates/ru41-plugin-api/`](crates/ru41-plugin-api/) | 宿主 ↔ 插件稳定边界 |
+| [`src/domain/`](src/domain/) · [`src/app/`](src/app/) | 领域规则与用例 |
+| [`src/ports/`](src/ports/) · [`src/adapters/`](src/adapters/) | 接口与教务 / CAS / 消息 / Goose 适配 |
+| [`src/runtime/`](src/runtime/) · [`src/privacy/`](src/privacy/) | 执行、通知、脱敏 |
+| [`plugins/`](plugins/) | 业务附属（jwxt / chaoxing / zhihuishu / ecard / library …） |
+| [`src/channels/`](src/channels/) | QQ / 飞书等渠道 |
+| [`src/ingress/`](src/ingress/) | HTTP API 与装配入口 |
 
 ```bash
 cargo fmt --all -- --check
@@ -191,22 +180,22 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-测试使用模拟 Agent 或本地假进程，不调用付费模型。新增附属功能一律走[动态插件指南](docs/plugin-development.md)（独立 crate 热插拔）；[内建模块指南](docs/module-development.md)已随全量插件化转为历史参考。
+测试使用模拟 Agent 或本地假进程，不调用付费模型。上手请先读 [工程约定](docs/conventions.md) 与 [onboarding](docs/onboarding.md)。
 
 ## 继续阅读
 
 | 了解方向 | 使用系统 | 扩展系统 |
 | :--- | :--- | :--- |
 | [产品设计](docs/product-design.md) | [使用与配置手册](docs/usage.md) | [插件开发](docs/plugin-development.md) |
-| [开发路线](docs/roadmap.md) | [部署指南](deploy/README.md) | [Agent 接入](docs/agent-backends.md) |
-| [核心状态](docs/core-status.md) | [全部文档](docs/README.md) | [事件消费者](docs/event-consumers.md) |
+| [教务协议](docs/jwxt-recon.md) | [部署指南](deploy/README.md) | [Agent 底座](docs/agent-backends.md) |
+| [核心状态](docs/core-status.md) | [全部文档](docs/README.md) | [FFI / 客户端](docs/ffi-api.md) |
 
 ---
 
 <div align="center">
 
-**Ru41 · 让信息有去处，让想法有后续。**
+**Ru41 · 把正方教务接进智能体。**
 
-[返回顶部](#ru41) · [报告问题](https://github.com/windy664/Ru41/issues) · [查看开发路线](docs/roadmap.md)
+[返回顶部](#ru41) · [报告问题](https://github.com/windy664/Ru41/issues) · [开发路线](docs/roadmap.md)
 
 </div>

@@ -4,7 +4,7 @@
 - `task-flow.png`：同一流程的静态版本，供不希望观看动画的读者使用。
 - `render-flow.py`：使用 Pillow 绘制的生成脚本，无远程图片依赖。不是运行状态可视化。
 
-重新生成：安装 Pillow，确保系统存在 DejaVu Sans Mono 字体（路径见脚本），在仓库根目录执行：
+重新生成：安装 Pillow，确保系统存在 Noto Sans Mono 字体（路径见脚本），在仓库根目录执行：
 
 ```bash
 python3 docs/assets/render-flow.py
@@ -22,7 +22,7 @@ python3 docs/assets/render-architecture.py
 
 ## 项目封面
 
-`cover.png` 为原创文字与几何图形封面（1600 × 600）。重新生成需 Pillow、Noto Sans CJK 与 DejaVu Sans Bold：
+`cover.png` 为原创文字与几何图形封面（1600 × 600）。重新生成需 Pillow、Noto Sans CJK 与 Noto Sans Bold：
 
 ```bash
 python3 docs/assets/render-cover.py

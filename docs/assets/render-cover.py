@@ -4,22 +4,22 @@ from PIL import Image, ImageDraw, ImageFont
 import math
 W,H=1600,600
 im=Image.new('RGB',(W,H),'#101923'); d=ImageDraw.Draw(im)
-regular='/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc'
-bold='/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
+regular='/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc'
+bold='/usr/share/fonts/noto/NotoSans-Bold.ttf'
 def label(x,y,s,size,color='#e6edf3',face=regular):
  d.text((x,y),s,font=ImageFont.truetype(face,size),fill=color)
 for x in range(32,W,40):
  for y in range(30,H,40): d.ellipse((x,y,x+1,y+1),fill='#243442')
 d.rounded_rectangle((44,44,W-44,H-44),radius=26,outline='#334956',width=2)
-label(96,88,'PERSONAL AUTOMATION / RUST HOST',20,'#62d8bd')
+label(96,88,'CAMPUS AGENT BACKEND  ·  ZHENGFANG / CAS',20,'#62d8bd')
 label(86,142,'Ru41',132,face=bold)
-label(96,318,'让信息有去处，让想法有后续。',34)
-label(96,385,'可替换 Agent  ·  模块化业务  ·  自己掌控数据',22,'#a7bdcd')
-d.line((96,474,750,474),fill='#334956',width=2)
-label(96,491,'INGEST   /   ANALYZE   /   DELIVER',17,'#a7bdcd')
+label(96,318,'把正方教务接进智能体。',34)
+label(96,385,'Goose  ·  校园协议逆向  ·  统一 API',22,'#a7bdcd')
+d.line((96,474,820,474),fill='#334956',width=2)
+label(96,491,'JWXT   /   CAS   /   CHAOXING   /   ZHIHUISHU',17,'#a7bdcd')
 cx,cy=1180,300
 for r in (125,195): d.ellipse((cx-r,cy-r,cx+r,cy+r),outline='#334956',width=2)
-for angle,name in [(-90,'INPUT'),(30,'AGENT'),(150,'OUTPUT')]:
+for angle,name in [(-90,'JWXT'),(30,'GOOSE'),(150,'API')]:
  a=math.radians(angle);x=cx+195*math.cos(a);y=cy+195*math.sin(a)
  d.line((cx,cy,x,y),fill='#466275',width=3)
  d.rounded_rectangle((x-61,y-24,x+61,y+24),radius=12,fill='#1b2d3a',outline='#62d8bd',width=2)

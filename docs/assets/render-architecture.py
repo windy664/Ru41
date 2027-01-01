@@ -5,7 +5,7 @@ from PIL import Image, ImageDraw, ImageFont
 ROOT = Path(__file__).resolve().parent
 im = Image.new('RGB', (1200, 960), '#101923')
 d = ImageDraw.Draw(im)
-FONT = '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc'
+FONT = '/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc'
 
 def text(x, y, value, size=22, color='#e6edf3'):
     d.text((x, y), value, font=ImageFont.truetype(FONT, size), fill=color)
@@ -20,12 +20,12 @@ def arrow(x, top, bottom):
     d.polygon([(x-6,bottom-10),(x+6,bottom-10),(x,bottom)],fill='#779fc5')
 
 text(48, 24, 'Ru41 / 核心执行架构', 32)
-text(48, 72, '入口与执行分离 · 底座与存储可替换', 20, '#9eb2c4')
+text(48, 72, '教务协议进宿主 · Goose 做智能体 · 存储可替换', 20, '#9eb2c4')
 rows = [
-    ('输入与应用服务', 'HTTP / CLI / QQ / 定时来源 → 公共用例与业务模块'),
+    ('输入与应用服务', 'HTTP / CLI / QQ / 正方与校园来源 → 公共用例'),
     ('持久化任务', 'TaskStore · SQLite / PostgreSQL'),
     ('Worker', '领取任务 · 租约续期 · 取消与重试 · 按底座路由'),
-    ('脱敏 → AgentBackend', '随机同类假值替换 → Codex / Pi'),
+    ('脱敏 → AgentBackend', '随机同类假值替换 → Goose'),
     ('结果处理', '结构化校验 · 真值回填 · 事务保存'),
 ]
 for i, (title, subtitle) in enumerate(rows):
