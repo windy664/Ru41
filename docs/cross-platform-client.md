@@ -263,6 +263,14 @@ A 类可以直接进客户端；B/C/D 是本节要解决的技术改造；E 不�
 - 平台后台（Android WorkManager / iOS BGTask + 预排通知）：FFI 已能导出 `engine.status.due_in_secs`，但平台侧代码未写。
 - WebView/`BrowserPort`（C6，按约定暂缓）。
 - zhihuishu 作业数据仍依赖 Python sidecar 报告；campusrun 依赖 pace-forge（C5 范围，暂缓）。
+- HarmonyOS：**全量 HAP（含 agent）已由 CI 产出并签名验证**：
+  - GZSpace run `53095571292`：`ohos-hap` unsigned 77MB / signed 78MB，
+    `libs/arm64-v8a/libru41_ffi.so` 36MB（hvigor strip 后），含
+    `ru41_open`/`ru41_engine_run_once`；`hap-sign-tool verify-app` → success。
+  - **agent 在 OHOS 可用**：用 OHOS clang 15 编 `--features agent` 成功
+    （Ru41 `ohos-agent` workflow success，artifact `ru41-ffi-ohos-agent`），
+    之前「aws-lc 不支持鸿蒙」是宿主 cc 造成的误判。HAP 的 FFI 已切到
+    `static-plugins,agent`。
 - HarmonyOS：**已产出真库**（本地 CLT 5.1.0 + native clang 15）：无插件 27MB、
   static-plugins 45MB，均 ELF aarch64 且含 `ru41_open`/`ru41_engine_run_once`；
   产物与 sha256 在 `~/.local/share/ru41-build-artifacts/ohos/`。CI 已加 `ohos / aarch64` job（下载 CLT → native clang → 数据面 cdylib →
