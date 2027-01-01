@@ -263,7 +263,9 @@ A 类可以直接进客户端；B/C/D 是本节要解决的技术改造；E 不�
 - 平台后台（Android WorkManager / iOS BGTask + 预排通知）：FFI 已能导出 `engine.status.due_in_secs`，但平台侧代码未写。
 - WebView/`BrowserPort`（C6，按约定暂缓）。
 - zhihuishu 作业数据仍依赖 Python sidecar 报告；campusrun 依赖 pace-forge（C5 范围，暂缓）。
-- HarmonyOS：**全量 HAP（含 agent）已由 CI 产出并签名验证**：
+- HarmonyOS 运行时（模拟器/真机安装）**暂时不做**：本机无 HarmonyOS system image，
+  `hdc` 无设备；按约定「构建/签名通过即视为本阶段完成」，运行时验收日后再补。
+  HAP 证据：**全量 HAP（含 agent）已由 CI 产出并签名验证**：
   - GZSpace run `53095571292`：`ohos-hap` unsigned 77MB / signed 78MB，
     `libs/arm64-v8a/libru41_ffi.so` 36MB（hvigor strip 后），含
     `ru41_open`/`ru41_engine_run_once`；`hap-sign-tool verify-app` → success。
