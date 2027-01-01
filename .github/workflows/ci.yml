@@ -340,7 +340,7 @@ jobs:
             --manifest-path crates/ru41-ffi/Cargo.toml \
             --lib --crate-type cdylib \
             --target aarch64-unknown-linux-ohos \
-            --no-default-features --features static-plugins
+            --no-default-features --features static-plugins,agent
       - name: upload
         uses: actions/upload-artifact@v4
         with:
