@@ -14,7 +14,7 @@ d.rounded_rectangle((44,44,W-44,H-44),radius=26,outline='#334956',width=2)
 label(96,88,'CAMPUS AGENT BACKEND  ·  ZHENGFANG / CAS',20,'#62d8bd')
 label(86,142,'Ru41',132,face=bold)
 label(96,318,'把正方教务接进智能体。',34)
-label(96,385,'Goose  ·  校园协议逆向  ·  统一 API',22,'#a7bdcd')
+label(96,385,'Goose  ·  校园系统接入  ·  统一 API',22,'#a7bdcd')
 d.line((96,474,820,474),fill='#334956',width=2)
 label(96,491,'JWXT   /   CAS   /   CHAOXING   /   ZHIHUISHU',17,'#a7bdcd')
 cx,cy=1180,300
