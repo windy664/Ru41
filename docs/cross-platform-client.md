@@ -240,6 +240,19 @@ A 类可以直接进客户端；B/C/D 是本节要解决的技术改造；E 不�
 
 ---
 
+## 8.5 运行时验收记录（2027-01-01）
+
+| 平台 | 运行时判据 | 状态 |
+|---|---|---|
+| Linux 桌面 | `ru41-client --serve`：401/200、写入读回、Ctrl-C 退出（`desktop-runtime`） | ✅ |
+| macOS 桌面 | 同上（`desktop-runtime` run `53148844024`） | ✅ |
+| Windows 桌面 | 同上；首轮因 pwsh 吞掉 `$RUST_VERSION` 失败，已改全 bash，run `53151889539` 验证中 | ⏳ |
+| Android | 模拟器：`local.start`、WorkManager→`engine.run_once`、账本 `todo-remind runs=1` | ✅ |
+| iOS | `frontend / ios` 编译+链接成功（Runner.app 70.9MB）；模拟器运行时冒烟（state.db / `[ffi]`）仍在调脚本 | ⏳ |
+| HarmonyOS | 构建/签名已完成；运行时按约定暂缓（无 system image/设备） | ⏸ |
+
+> 运行时冒烟脚本：`crates/ru41-client/serve-smoke.sh`（桌面）、`.github/workflows/ios-runtime.yml`（iOS 模拟器）。
+
 ## 9. 进度（2027-01-01，C1/C2/C3/C4/C7 第一刀）
 
 ### 已完成
