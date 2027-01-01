@@ -91,6 +91,9 @@ jobs:
           sleep 25
           echo "----- process -----"
           xcrun simctl spawn "$udid" launchctl list 2>/dev/null | grep -i gzspace || true
+          echo "----- screenshot -----"
+          xcrun simctl io "$udid" screenshot /tmp/screen.png || true
+          ls -lh /tmp/screen.png || true
           echo "----- app log -----"
           xcrun simctl spawn "$udid" log show --last 2m --style compact \
             --predicate 'process == "Runner" OR senderImagePath CONTAINS "Runner"' \
@@ -114,5 +117,7 @@ jobs:
         if: always()
         with:
           name: ios-runtime-log
-          path: /tmp/launch.log
+          path: |
+            /tmp/launch.log
+            /tmp/screen.png
           if-no-files-found: warn
