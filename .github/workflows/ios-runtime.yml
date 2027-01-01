@@ -86,7 +86,12 @@ jobs:
           set -euo pipefail
           udid="${{ steps.sim.outputs.udid }}"
           xcrun simctl install "$udid" gzspace/build/ios/iphonesimulator/Runner.app
-          (timeout 40 xcrun simctl launch --console "$udid" com.torin.gzspace > /tmp/launch.log 2>&1 || true)
+          # macOS 没有 coreutils 的 timeout：后台启动 + 睡一会儿再收掉。
+          xcrun simctl launch --console "$udid" com.torin.gzspace > /tmp/launch.log 2>&1 &
+          launch_pid=$!
+          sleep 25
+          kill "$launch_pid" 2>/dev/null || true
+          wait "$launch_pid" 2>/dev/null || true
           echo "----- launch log (tail) -----"
           tail -40 /tmp/launch.log || true
           echo "----- checks -----"
