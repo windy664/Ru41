@@ -1095,8 +1095,14 @@ jobs:
             cp -a backend/ru41 backend/ru41-gateway backend/ru41.example.toml "$out"/
           fi
           mkdir -p "$out/plugins"
-          tp=$(find plugins -name '*.tar.gz' | head -1)
-          tar xzf "$tp" -C plugins
+          # Windows 插件包是 zip（CI 的 plugins/windows leg 用 Compress-Archive），
+          # 其它平台是 tar.gz。之前只找 tar.gz，Windows bundle 会拿到空路径。
+          if [[ "${{ matrix.kind }}" == "desktop-zip" ]]; then
+            powershell -Command "Expand-Archive -Path (Get-ChildItem plugins/*.zip)[0].FullName -DestinationPath plugins -Force"
+          else
+            tp=$(find plugins -name '*.tar.gz' | head -1)
+            tar xzf "$tp" -C plugins
+          fi
           cp -a plugins/plugins/*.so "$out/plugins/" 2>/dev/null || true
           cp -a plugins/plugins/*.dll "$out/plugins/" 2>/dev/null || true
           cp -a plugins/plugins/*.dylib "$out/plugins/" 2>/dev/null || true
