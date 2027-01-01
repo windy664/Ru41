@@ -1,0 +1,85 @@
+name: OHOS agent probe
+
+# 只在手动触发时跑：验证 `--features agent`（goose/rustls/aws-lc）能否在
+# aarch64-unknown-linux-ohos 上真正编译+链接，并产出可下发的 .so。
+# 不随 push 跑，避免 2GB CLT 下载与长时间构建。
+on:
+  workflow_dispatch:
+
+env:
+  RUST_VERSION: "1.99"
+  OHOS_CLT_URL: https://repo.huaweicloud.com/harmonyos/ohpm/5.1.0/commandline-tools-linux-x64-5.1.0.840.zip
+
+jobs:
+  build:
+    name: ohos / agent
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: free disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+          df -h /
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ohos-agent
+      - name: rust + ohos target
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup target add --toolchain "$RUST_VERSION" aarch64-unknown-linux-ohos
+      - name: cache Command Line Tools
+        uses: actions/cache@v4
+        with:
+          path: $HOME/ohos
+          key: ohos-clt-v1
+      - name: download Command Line Tools
+        run: |
+          set -euo pipefail
+          if [ -f "$HOME/ohos/.ready" ]; then echo "cache hit"; exit 0; fi
+          curl -L --retry 3 --retry-delay 5 -o /tmp/ohos-clt.zip "$OHOS_CLT_URL"
+          mkdir -p "$HOME/ohos"
+          unzip -q /tmp/ohos-clt.zip -d "$HOME/ohos"
+          rm -f /tmp/ohos-clt.zip
+      - name: configure toolchain
+        run: |
+          set -euo pipefail
+          native="$(find "$HOME/ohos" -type d -path '*native/llvm/bin' | head -1)"
+          [ -x "$native/clang" ] || { echo "no ohos clang" >&2; exit 1; }
+          native_root="$(dirname "$(dirname "$native")")"
+          printf '#!/bin/sh\nexec "%s" --target=aarch64-linux-ohos --sysroot="%s/sysroot" "$@"\n' \
+            "$native/clang" "$native_root" > "$RUNNER_TEMP/ohos-clang"
+          chmod +x "$RUNNER_TEMP/ohos-clang"
+          {
+            echo "CC_aarch64_unknown_linux_ohos=$RUNNER_TEMP/ohos-clang"
+            echo "CXX_aarch64_unknown_linux_ohos=$RUNNER_TEMP/ohos-clang"
+            echo "AR_aarch64_unknown_linux_ohos=$native/llvm-ar"
+            echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER=$RUNNER_TEMP/ohos-clang"
+          } >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/ohos-clang" --version | head -2
+          touch "$HOME/ohos/.ready"
+      - name: build (agent + static plugins)
+        run: |
+          set -euo pipefail
+          cargo +"$RUST_VERSION" rustc --locked --release \
+            --manifest-path crates/ru41-ffi/Cargo.toml \
+            --lib --crate-type cdylib \
+            --target aarch64-unknown-linux-ohos \
+            --no-default-features --features static-plugins,agent
+      - name: verify
+        run: |
+          set -euo pipefail
+          so="crates/ru41-ffi/target/aarch64-unknown-linux-ohos/release/libru41_ffi.so"
+          ls -lh "$so"
+          file "$so"
+          nm -D "$so" > /tmp/symbols.txt
+          grep -qw ru41_open /tmp/symbols.txt
+          grep -qw ru41_engine_run_once /tmp/symbols.txt
+      - name: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ru41-ffi-ohos-agent
+          path: crates/ru41-ffi/target/aarch64-unknown-linux-ohos/release/libru41_ffi.so
+          if-no-files-found: error
+          retention-days: 30
