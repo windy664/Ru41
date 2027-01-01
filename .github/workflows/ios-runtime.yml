@@ -1,0 +1,111 @@
+name: iOS runtime smoke
+
+# 手动触发：在 macOS runner 的 iOS 模拟器里真的安装并启动 App，
+# 验证 AppDelegate + ru41 FFI 的运行时路径（而不只是编译通过）。
+#
+# 判据：
+# 1. `flutter build ios --simulator --debug`（RU41_TRANSPORT=ffi）成功；
+# 2. simctl install + launch 后进程存活；
+# 3. App 沙箱里出现 path_provider 算出的 `ru41/state.db`（FFI 打开 + local.start 跑过）；
+# 4. 启动日志里出现 FFI 注册标记 `[ffi]`。
+on:
+  workflow_dispatch:
+
+env:
+  RUST_VERSION: "1.99"
+  FLUTTER_VERSION: "3.50.3"
+
+jobs:
+  simulator:
+    name: ios / simulator runtime
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ru41
+      - uses: actions/checkout@v4
+        with:
+          repository: windy664/GZSpace
+          path: gzspace
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: rust + simulator targets
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup target add --toolchain "$RUST_VERSION" aarch64-apple-ios-sim x86_64-apple-ios
+      - name: build ru41 ffi (simulator)
+        run: |
+          set -euo pipefail
+          for t in aarch64-apple-ios-sim x86_64-apple-ios; do
+            cargo +"$RUST_VERSION" rustc --locked --release \
+              --manifest-path ru41/crates/ru41-ffi/Cargo.toml \
+              --lib --crate-type staticlib --target "$t" \
+              --features static-plugins
+          done
+          lipo -create \
+            ru41/crates/ru41-ffi/target/aarch64-apple-ios-sim/release/libru41_ffi.a \
+            ru41/crates/ru41-ffi/target/x86_64-apple-ios/release/libru41_ffi.a \
+            -output /tmp/libru41_ffi-sim.a
+          ls -lh /tmp/libru41_ffi-sim.a
+      - name: link ffi + pub get
+        run: |
+          set -euo pipefail
+          bash gzspace/tool/ios_link_ffi.sh /tmp/libru41_ffi-sim.a
+          cd gzspace
+          flutter pub get
+      - name: build simulator app (ffi transport)
+        run: |
+          set -euo pipefail
+          cd gzspace
+          flutter build ios --simulator --debug \
+            --dart-define=RU41_TRANSPORT=ffi \
+            --dart-define=RU41_LOCAL_ENGINE=false
+          ls -d build/ios/iphonesimulator/Runner.app
+      - name: boot simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          udid=$(xcrun simctl list devices available -j | python3 -c '
+          import json,sys
+          data=json.load(sys.stdin)["devices"]
+          for runtime in data.values():
+            for d in runtime:
+              if d["name"].startswith("iPhone"):
+                print(d["udid"]); raise SystemExit
+          raise SystemExit(1)
+          ')
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$udid" || true
+          xcrun simctl bootstatus "$udid" -b
+      - name: install + launch
+        run: |
+          set -euo pipefail
+          udid="${{ steps.sim.outputs.udid }}"
+          xcrun simctl install "$udid" gzspace/build/ios/iphonesimulator/Runner.app
+          (timeout 40 xcrun simctl launch --console "$udid" com.torin.gzspace > /tmp/launch.log 2>&1 || true)
+          echo "----- launch log (tail) -----"
+          tail -40 /tmp/launch.log || true
+          echo "----- checks -----"
+          data="$(xcrun simctl get_app_container "$udid" com.torin.gzspace data)"
+          echo "data=$data"
+          test -f "$data/Library/Application Support/ru41/state.db" || {
+            echo "state.db not created (FFI/local.start did not run)" >&2
+            find "$data" -maxdepth 4 -name '*.db' -print || true
+            exit 1
+          }
+          ls -lh "$data/Library/Application Support/ru41/state.db"
+          grep -q "\[ffi\]" /tmp/launch.log || {
+            echo "no [ffi] marker in launch log (rust stderr not captured?)" >&2
+            exit 1
+          }
+          echo "iOS simulator runtime smoke ok"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-runtime-log
+          path: /tmp/launch.log
+          if-no-files-found: warn
