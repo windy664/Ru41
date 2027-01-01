@@ -35,6 +35,15 @@ on:
       - 'sidecar/**'
   pull_request:
   workflow_dispatch:
+    inputs:
+      full:
+        description: 跑完整交付链（镜像/CLI/插件/前端/桌面包）
+        type: boolean
+        default: true
+      with_ohos:
+        description: 额外跑 OHOS 构建（2GB CLT 下载）
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -141,7 +150,7 @@ jobs:
   ffi-desktop:
     name: ffi-desktop / ${{ matrix.asset }}
     needs: [secret-scan]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.full)
     strategy:
       fail-fast: false
       matrix:
@@ -206,7 +215,7 @@ jobs:
   client:
     name: client / ${{ matrix.asset }}
     needs: [secret-scan]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.full)
     strategy:
       fail-fast: false
       matrix:
@@ -251,7 +260,9 @@ jobs:
   ohos:
     name: ohos / aarch64
     needs: [secret-scan]
-    if: github.event_name != 'pull_request'
+    if: >-
+      startsWith(github.ref, 'refs/tags/') ||
+      (github.event_name == 'workflow_dispatch' && inputs.with_ohos)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -350,7 +361,8 @@ jobs:
   mobile:
     name: mobile / ${{ matrix.asset }}
     needs: [secret-scan, check]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.full)
+    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.full)
     strategy:
       fail-fast: false
       matrix:
@@ -549,7 +561,7 @@ jobs:
   image:
     name: image / backend
     needs: [secret-scan, check]
-    if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/')
+    if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/') && (github.event_name != 'workflow_dispatch' || inputs.full)
     permissions:
       contents: read
       packages: write
@@ -563,7 +575,7 @@ jobs:
   # 不再二次构建镜像（伴生进程已并进根 Dockerfile）。
   container:
     name: container / smoke
-    if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/')
+    if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/') && (github.event_name != 'workflow_dispatch' || inputs.full)
     needs: [image]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -626,7 +638,7 @@ jobs:
   cli:
     name: cli / ${{ matrix.asset }}
     needs: [secret-scan, check]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.full)
     strategy:
       fail-fast: false
       matrix:
@@ -739,7 +751,7 @@ jobs:
   plugins:
     name: plugins / ${{ matrix.asset }}
     needs: [secret-scan, check]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.full)
     strategy:
       fail-fast: false
       matrix:
@@ -858,7 +870,7 @@ jobs:
   # 4) 各平台冒烟：产物在对应 runner 上真正执行（--version / config check / --help）。
   smoke:
     name: smoke / ${{ matrix.asset }}
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.full)
     needs: [cli]
     strategy:
       fail-fast: false
@@ -906,7 +918,7 @@ jobs:
   # 5) 前端 Flutter（GZSpace）：各平台构建产物与后端同批出。
   frontend:
     name: frontend / ${{ matrix.asset }}
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.full)
     needs: [smoke]
     strategy:
       fail-fast: false
@@ -1004,7 +1016,7 @@ jobs:
   # 7) 完整各平台产物：后端/插件/前端（以及移动端 FFI）合成一个交付包。
   bundle:
     name: bundle / ${{ matrix.asset }}
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.full)
     needs: [cli, plugins, frontend, mobile, ffi-desktop]
     strategy:
       fail-fast: false
