@@ -40,6 +40,7 @@ pub struct PortalConfig {
 pub struct PortalSession {
     cas: CasClient,
     service: String,
+    portal_base: String,
 }
 
 impl PortalSession {
@@ -55,7 +56,11 @@ impl PortalSession {
             session_path: config.session_path.clone(),
             extra_hosts: vec![host_of(&config.sso_base), host_of(&config.portal_base)],
         });
-        Self { cas, service }
+        Self {
+            cas,
+            service,
+            portal_base: config.portal_base.trim_end_matches('/').to_owned(),
+        }
     }
 
     /// 已有会话里的 token（进程重启后从 cas-session.json 的 cookie 快照恢复）。
@@ -106,6 +111,53 @@ impl PortalSession {
     }
 }
 
+/// 门户页里默认绑定的房间（`/powerfee/index` 的隐藏表单就是本人宿舍）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultRoom {
+    pub impl_type: String,
+    pub school_area_no: String,
+    pub building_no: String,
+    pub room_num: String,
+    /// 展示名（如「广州校区 书院楼V栋 V#541」）。
+    pub label: String,
+}
+
+impl PortalSession {
+    /// 抓 `/powerfee/index`，解析本人默认房间（无需任何房间配置）。
+    pub async fn default_room(&self, token: &str) -> Result<DefaultRoom> {
+        let url = format!("{}/powerfee/index?token={token}", self.portal_base);
+        let (final_url, html) = self.cas.get_text(&url).await?;
+        parse_default_room(&html).with_context(|| {
+            let head: String = html.chars().take(160).collect();
+            format!(
+                "门户水电页没有默认房间（落点 {}，{} 字节，开头 {head:?}）",
+                truncate(&final_url),
+                html.len()
+            )
+        })
+    }
+}
+
+pub fn parse_default_room(html: &str) -> Option<DefaultRoom> {
+    let grab = |pattern: &str| -> Option<String> {
+        let re = regex::Regex::new(pattern).ok()?;
+        Some(re.captures(html)?.get(1)?.as_str().to_owned())
+    };
+    let impl_type = grab(r#"id="implType"[^>]*value="([^"]*)""#)?;
+    let school_area_no = grab(r#"name="schoolAreaNo"[^>]*value="([^"]*)""#)?;
+    let building_no = grab(r#"name="buildingNo"[^>]*value="([^"]*)""#)?;
+    let room_num = grab(r#"name="roomNum"[^>]*value="([^"]*)""#)?;
+    let label = grab(r#"id="roomChoose"[^>]*value="([^"]*)""#)
+        .unwrap_or_else(|| format!("{} {}", building_no, room_num));
+    Some(DefaultRoom {
+        impl_type,
+        school_area_no,
+        building_no,
+        room_num,
+        label,
+    })
+}
+
 /// 构造 CAS 的 service：单斜杠 `/login` + `BASE64<portal /index/>` + `t=12`。
 pub fn portal_service(sso_base: &str, portal_base: &str) -> String {
     let target = format!("{}/index/", portal_base.trim_end_matches('/'));
@@ -151,6 +203,24 @@ mod tests {
             service,
             "https://sso.gzus.edu.cn/login?redirectUrl=BASE64aHR0cHM6Ly9lY2FyZHVzZXIuZ3p1cy5lZHUuY24vaW5kZXgv&t=12"
         );
+    }
+
+    #[test]
+    fn default_room_parses_hidden_form() {
+        let html = r#"
+        <input id="implType" name="implType" type="text" value="CGCOMMON1111" style="display: none;"/>
+        <input type="text" id="roomChoose" name="roomChooseText" readonly value="广州校区   书院楼V栋   V#541"/>
+        <input type="text" name="schoolAreaNo" style="display: none;" value="81" class="bind"/>
+        <input type="text" name="buildingNo" style="display: none;" value="1859" class="bind"/>
+        <input type="text" name="roomNum" style="display: none;" value="2158" class="bind"/>
+        "#;
+        let room = parse_default_room(html).expect("默认房间");
+        assert_eq!(room.impl_type, "CGCOMMON1111");
+        assert_eq!(room.school_area_no, "81");
+        assert_eq!(room.building_no, "1859");
+        assert_eq!(room.room_num, "2158");
+        assert!(room.label.contains("书院楼V栋"));
+        assert!(parse_default_room("<html></html>").is_none());
     }
 
     #[test]

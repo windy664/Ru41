@@ -114,12 +114,12 @@ pub fn portal_config(base: &str, session_path: &FsPath) -> PortalConfig {
 
 pub fn ecard_config(base: &str, session_path: &FsPath) -> EcardConfig {
     EcardConfig {
-        room: EcardRoom {
+        room: Some(EcardRoom {
             impl_type: "CGCOMMON1111".into(),
             school_area_no: "81".into(),
             building_no: "1859".into(),
             room_num: "2158".into(),
-        },
+        }),
         portal: Some(portal_config(base, session_path)),
         power_threshold: 10.0,
         water_threshold: 1.0,

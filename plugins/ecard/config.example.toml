@@ -3,10 +3,12 @@
 
 [ecard]
 base_url = "https://ecarduser.<school>.edu.cn"
-impl_type = ""
-school_area_no = ""
-building_no = ""
-room_num = ""
+# 房间不用配：登录后从门户 `/powerfee/index` 读取本人默认宿舍（页面隐藏表单）。
+# 只有想监控别的房间时才显式写这四项（必须四个都给）。
+# impl_type = "CGCOMMON1111"
+# school_area_no = "81"
+# building_no = "1859"
+# room_num = "2158"
 power_threshold = 10.0
 water_threshold = 1.0
 interval_secs = 86400

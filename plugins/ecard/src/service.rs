@@ -9,7 +9,8 @@ use crate::source::{EcardBalance, EcardClient, EcardRoom};
 /// 水电监控配置（对应配置文件的 [sources.ecard]）。
 #[derive(Debug, Clone)]
 pub struct EcardConfig {
-    pub room: EcardRoom,
+    /// 显式房间；None = 登录后从 `/powerfee/index` 自动发现本人默认宿舍。
+    pub room: Option<EcardRoom>,
     /// 虚拟校园卡门户 SSO；None = 本容器不查余额（只读快照）。
     pub portal: Option<PortalConfig>,
     /// 电量低余额阈值（度）。
@@ -27,7 +28,7 @@ impl Default for EcardConfig {
     /// 语义默认值与 EcardSection::resolved 对齐；测试构造只需写关心的字段。
     fn default() -> Self {
         Self {
-            room: crate::source::EcardRoom::default(),
+            room: None,
             portal: None,
             power_threshold: 10.0,
             water_threshold: 1.0,
@@ -81,6 +82,25 @@ impl EcardTracker {
         }
     }
 
+    /// 房间：显式配置优先；否则从门户水电页解析本人默认宿舍。
+    async fn room_for(&self, token: &str) -> Result<EcardRoom> {
+        if let Some(room) = &self.config.room {
+            return Ok(room.clone());
+        }
+        let Some(portal) = &self.portal else {
+            anyhow::bail!(
+                "ecard portal required: 需 [sources.ecard] sso_base/portal_base + CAS 账密"
+            );
+        };
+        let found = portal.default_room(token).await?;
+        Ok(EcardRoom {
+            impl_type: found.impl_type,
+            school_area_no: found.school_area_no,
+            building_no: found.building_no,
+            room_num: found.room_num,
+        })
+    }
+
     /// 取余额：门户会话优先，失效时刷新一次。
     async fn fetch_balance(&self) -> Result<EcardBalance> {
         let Some(portal) = &self.portal else {
@@ -90,12 +110,14 @@ impl EcardTracker {
         };
         // 先用已有会话 token；失败再走一次 SSO 刷新。
         if let Ok(token) = portal.token().await
-            && let Ok(balance) = self.client.get_balance(&self.config.room, &token).await
+            && let Ok(room) = self.room_for(&token).await
+            && let Ok(balance) = self.client.get_balance(&room, &token).await
         {
             return Ok(balance);
         }
         let token = portal.refresh().await?;
-        self.client.get_balance(&self.config.room, &token).await
+        let room = self.room_for(&token).await?;
+        self.client.get_balance(&room, &token).await
     }
 
     pub async fn poll_once(&self) -> Result<EcardReport> {

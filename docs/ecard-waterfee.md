@@ -31,7 +31,7 @@ tags: [Ru41, ecard, 水电费, source]
 
 ## Ru41 模块（已实现）
 
-`src/modules/ecard/`（`source.rs` 客户端、`service.rs` 编排、`qq_command.rs` QQ 查询）：`ecard poll/run` 查询余额 → 读数以 `ecard_reading` 落 records（同日覆盖、跨日成历史，余额回升即充值）→ 阈值判断（纯 Rust，不经 Agent，符合「金额由程序计算」）→ 低余额经 `[notify]` 默认出口提醒，同日 `ecard_alert` 去重不重复打扰。登录走虚拟校园卡门户 SSO（复用教务 CAS）；房间参数走 `[sources.ecard]` 本地配置。
+`src/modules/ecard/`（`source.rs` 客户端、`service.rs` 编排、`qq_command.rs` QQ 查询）：`ecard poll/run` 查询余额 → 读数以 `ecard_reading` 落 records（同日覆盖、跨日成历史，余额回升即充值）→ 阈值判断（纯 Rust，不经 Agent，符合「金额由程序计算」）→ 低余额经 `[notify]` 默认出口提醒，同日 `ecard_alert` 去重不重复打扰。登录走虚拟校园卡门户 SSO（复用教务 CAS）；**房间不用配置**：登录后抓门户 `/powerfee/index`，页面隐藏表单里就是本人默认宿舍（`implType/schoolAreaNo/buildingNo/roomNum` 与「广州校区 书院楼V栋 V#541」展示名），直接解析使用。只有要监控别的房间时才在 `[sources.ecard]` 写全四项显式覆盖（2027-01-02 实测默认房间与旧配置完全一致）。
 
 QQ 提供两个入口：`/水电` 立即返回最近一次读数；自然语言（如“电费还剩多少，顺便分析”）则由 ecard handler 先校验身份绑定和单聊上下文，再读取最近 30 条缓存记录、注入 Agent 任务并由 `skills/ecard-utility/SKILL.md` 分析。Agent 不直接接触数据库或校园卡接口，也不会触发轮询、阈值计算或充值，避免自然语言任务绕过隐私边界。
 

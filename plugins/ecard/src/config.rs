@@ -117,23 +117,22 @@ impl EcardSection {
     /// 由 [sources.ecard] 解析出运行时配置；默认值只定义在这里。
     pub fn resolved(&self, notify_target: String) -> Result<EcardConfig> {
         // 凭证不在配置解析阶段强制：只读快照的容器不需要 CAS 账密。
-        let room = EcardRoom {
-            impl_type: self
-                .impl_type
-                .clone()
-                .context("sources.ecard.impl_type required")?,
-            school_area_no: self
-                .school_area_no
-                .clone()
-                .context("sources.ecard.school_area_no required")?,
-            building_no: self
-                .building_no
-                .clone()
-                .context("sources.ecard.building_no required")?,
-            room_num: self
-                .room_num
-                .clone()
-                .context("sources.ecard.room_num required")?,
+        // 房间不再强制：四项都配了才用显式值，否则登录后从门户自动发现。
+        let room = match (
+            self.impl_type.clone(),
+            self.school_area_no.clone(),
+            self.building_no.clone(),
+            self.room_num.clone(),
+        ) {
+            (Some(impl_type), Some(school_area_no), Some(building_no), Some(room_num)) => {
+                Some(EcardRoom {
+                    impl_type,
+                    school_area_no,
+                    building_no,
+                    room_num,
+                })
+            }
+            _ => None,
         };
         Ok(EcardConfig {
             room,
@@ -154,11 +153,7 @@ impl EcardSection {
 
     /// 配置是否已齐（schedule list 的 enabled 判定与装配共用同一套检查）。
     pub fn is_ready(&self) -> bool {
-        self.base_url.is_some()
-            && self.impl_type.is_some()
-            && self.school_area_no.is_some()
-            && self.building_no.is_some()
-            && self.room_num.is_some()
-            && self.portal_ready()
+        // 房间可自动发现，不再要求显式配置。
+        self.base_url.is_some() && self.portal_ready()
     }
 }
