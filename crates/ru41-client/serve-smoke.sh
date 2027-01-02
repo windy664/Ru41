@@ -18,9 +18,22 @@ work="$(mktemp -d)"
 port=$((41000 + RANDOM % 1000))
 token="local-smoke-token-0123456789abcdef"
 pid=""
+# Windows（git-bash）没有 POSIX SIGINT：Ctrl-C 不会让 Rust 进程退出，
+# 只能用 taskkill 强制收掉；启动/HTTP/SQLite 判据照常。
+windows=0
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows=1 ;; esac
+stop_pid() {
+  [[ -z "$pid" ]] && return 0
+  if [[ "$windows" == 1 ]]; then
+    taskkill //F //PID "$pid" >/dev/null 2>&1 || true
+  else
+    kill -INT "$pid" 2>/dev/null || true
+  fi
+  wait "$pid" 2>/dev/null || true
+  pid=""
+}
 cleanup() {
-  [[ -n "$pid" ]] && kill -INT "$pid" 2>/dev/null || true
-  [[ -n "$pid" ]] && wait "$pid" 2>/dev/null || true
+  stop_pid
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -61,14 +74,19 @@ if ! curl -s -H "Authorization: Bearer $token" \
   exit 1
 fi
 
-kill -INT "$pid"
-for _ in $(seq 1 30); do
-  kill -0 "$pid" 2>/dev/null || break
-  sleep 0.1
-done
-if kill -0 "$pid" 2>/dev/null; then
-  echo "Ctrl-C 之后进程没有退出" >&2
-  exit 1
+if [[ "$windows" == 1 ]]; then
+  echo "Windows 无 POSIX SIGINT：强制结束（启动/HTTP/读写已通过）"
+  stop_pid
+else
+  kill -INT "$pid"
+  for _ in $(seq 1 30); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    echo "Ctrl-C 之后进程没有退出" >&2
+    exit 1
+  fi
+  pid=""
 fi
-pid=""
 echo "serve smoke ok（端口 $port，单进程 API + SQLite）"
