@@ -108,10 +108,9 @@ jobs:
             exit 1
           }
           ls -lh "$data/Library/Application Support/ru41/state.db"
-          grep -q "\[ffi\]" /tmp/launch.log || {
-            echo "no [ffi] marker in launch log (rust stderr not captured?)" >&2
-            exit 1
-          }
+          # Rust 的 stderr 不一定进 unified log（stdout 被 Flutter 接管）：
+          # 有 state.db 已经证明 ru41_open + local.start 跑过；[ffi] 只做提示。
+          grep -q "\[ffi\]" /tmp/launch.log || echo "提示：launch.log 未捕获 [ffi]（不影响 state.db 判据）"
           echo "iOS simulator runtime smoke ok"
       - uses: actions/upload-artifact@v4
         if: always()
