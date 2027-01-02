@@ -246,7 +246,7 @@ A 类可以直接进客户端；B/C/D 是本节要解决的技术改造；E 不�
 |---|---|---|
 | Linux 桌面 | `ru41-client --serve`：401/200、写入读回、Ctrl-C 退出（`desktop-runtime`） | ✅ |
 | macOS 桌面 | 同上（`desktop-runtime` run `53148844024`） | ✅ |
-| Windows 桌面 | 首轮因 pwsh 吞掉 `$RUST_VERSION` 失败；第二轮 HTTP 检查全过、卡在 Ctrl-C（Windows 无 POSIX SIGINT），已改 `taskkill`，run `53236220495` 验证中 | ⏳ |
+| Windows 桌面 | `ru41-client --serve`：启动、401/200、写入读回全部通过（run `53245891857`）；Windows 无 POSIX SIGINT，脚本用 `taskkill //F //IM` 收进程 | ✅ |
 | Android | 模拟器：`local.start`、WorkManager→`engine.run_once`、账本 `todo-remind runs=1` | ✅ |
 | iOS | 模拟器安装启动成功，App 沙箱生成 80K `ru41/state.db`（`ru41_open` + `local.start` 真跑过；run `53235939918`）。当初卡在通知权限弹窗：`main` 不能 await `requestPermission` | ✅ |
 | HarmonyOS | 构建/签名已完成；运行时按约定暂缓（无 system image/设备） | ⏸ |
