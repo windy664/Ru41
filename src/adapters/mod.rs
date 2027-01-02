@@ -8,6 +8,7 @@ pub mod cas;
 pub mod cas_login;
 /// 学习通（超星）适配器：日程云端读写。
 pub mod chaoxing;
+pub mod chaoxing_sso;
 /// 通用 cookie jar（联奕 CAS / 图书馆 / 学习通共用）。
 pub mod cookie_jar;
 /// 数据库适配器：TaskStore 的各类后端实现。

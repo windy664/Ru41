@@ -135,6 +135,8 @@ pub struct ChaoxingClient {
     mooc1_base: String,
     /// 滑块验证码域（90002 风控破局，captcha.chaoxing.com）。
     captcha_base: String,
+    /// 正方 CAS → 超星统一认证登录参数；Some 时优先走 SSO。
+    cas: Option<ru41::adapters::chaoxing_sso::ChaoxingSsoConfig>,
 }
 
 impl ChaoxingClient {
@@ -182,7 +184,17 @@ impl ChaoxingClient {
             pan_base,
             mooc1_base,
             captcha_base,
+            cas: None,
         }
+    }
+
+    /// 挂上正方 CAS SSO：`ensure_session` 会优先用它拿 `.chaoxing.com` 会话。
+    pub fn with_cas(
+        mut self,
+        cas: Option<ru41::adapters::chaoxing_sso::ChaoxingSsoConfig>,
+    ) -> Self {
+        self.cas = cas;
+        self
     }
 
     /// 从本地恢复 cookie；返回是否恢复出非空会话。
@@ -219,6 +231,17 @@ impl ChaoxingClient {
         let tmp = self.cookie_path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_string(&list)?)?;
         std::fs::rename(&tmp, &self.cookie_path)?;
+        Ok(())
+    }
+
+    /// 正方 CAS → 超星统一认证 → `.chaoxing.com` cookie，落盘后复用现有流程。
+    async fn login_via_cas(
+        &self,
+        cas: &ru41::adapters::chaoxing_sso::ChaoxingSsoConfig,
+    ) -> Result<()> {
+        let cookies = ru41::adapters::chaoxing_sso::login(cas).await?;
+        self.jar.restore(&cookies);
+        self.save_cookies()?;
         Ok(())
     }
 
@@ -315,6 +338,14 @@ impl ChaoxingClient {
     pub async fn ensure_session(&self) -> Result<()> {
         if self.load_cookies() && self.session_valid().await {
             return Ok(());
+        }
+        // 正方统一身份（CAS → 超星）优先；没有配置才回退 fanyalogin。
+        if let Some(cas) = &self.cas {
+            self.login_via_cas(cas).await?;
+            if self.session_valid().await {
+                return Ok(());
+            }
+            bail!("正方 CAS 登录后仍取不到学习通会话（wlogin 未登入或页面结构变更）");
         }
         // 熔断中（账密被服务端拒绝过，且凭据没变）→ 立刻返回，**不发登录请求**。
         //

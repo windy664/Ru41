@@ -24,12 +24,13 @@ pub fn build_tracker(config: &Config, store: Arc<dyn TaskStore>) -> Result<Chaox
     let chaoxing = config.sources.get::<crate::ChaoxingSection>("chaoxing")?;
     let (notifier, notify_target) =
         ru41::bootstrap::assembly::notify_pair_tracked(config, store.clone(), chaoxing.notify)?;
-    let resolved = chaoxing.resolved(notify_target)?;
+    let resolved = chaoxing.resolved_with_config(config, notify_target)?;
     let client = ChaoxingClient::new(
         resolved.phone.clone(),
         resolved.password.clone(),
         resolved.cookie_path.clone(),
-    );
+    )
+    .with_cas(resolved.cas.clone());
     Ok(ChaoxingTracker::new(store, client, notifier, resolved))
 }
 
@@ -41,7 +42,7 @@ pub fn build_work_tracker(
     let chaoxing = config.sources.get::<crate::ChaoxingSection>("chaoxing")?;
     let (notifier, notify_target) =
         ru41::bootstrap::assembly::notify_pair_tracked(config, store.clone(), chaoxing.notify)?;
-    let resolved = chaoxing.resolved(notify_target.clone())?;
+    let resolved = chaoxing.resolved_with_config(config, notify_target.clone())?;
     let vault = ru41::bootstrap::assembly::vault_if_ready(config, resolved.work_vault_sync)?;
     Ok(ChaoxingWorkTracker::new(
         store,
@@ -49,7 +50,8 @@ pub fn build_work_tracker(
             resolved.phone.clone(),
             resolved.password.clone(),
             resolved.cookie_path.clone(),
-        ),
+        )
+        .with_cas(resolved.cas.clone()),
         notifier,
         resolved,
         config.todo.options()?,
@@ -63,7 +65,7 @@ pub fn build_schedule_tracker(
     store: Arc<dyn TaskStore>,
 ) -> Result<ChaoxingScheduleTracker> {
     let chaoxing = config.sources.get::<crate::ChaoxingSection>("chaoxing")?;
-    let resolved = chaoxing.resolved(String::new())?;
+    let resolved = chaoxing.resolved_with_config(config, String::new())?;
     let client = ru41::adapters::chaoxing::calendar::ChaoxingCalendarClient::new(
         resolved.phone.clone(),
         resolved.password.clone(),
@@ -93,9 +95,10 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
                 chaoxing
                     .interval_secs
                     .unwrap_or(config::ChaoxingSection::DEFAULT_INTERVAL_SECS),
-                chaoxing.is_ready(),
-                (!chaoxing.is_ready()).then(|| {
-                    "需 sources.chaoxing 手机号与密码（或 RU41_XXT_PHONE/RU41_XXT_PASSWORD）".into()
+                chaoxing.is_ready_with(config),
+                (!chaoxing.is_ready_with(config)).then(|| {
+                    "需学习通账密，或 login_mode=cas + 正方账密（[sources.jwxt] / RU41_JWXT_*）"
+                        .into()
                 }),
             ),
             ru41::modules::JobSchedule {
@@ -106,10 +109,9 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
                     chaoxing
                         .work_poll_secs
                         .unwrap_or(config::ChaoxingSection::DEFAULT_WORK_POLL_SECS),
-                    chaoxing.is_ready(),
-                    (!chaoxing.is_ready()).then(|| {
-                        "随 sources.chaoxing 凭证启用；作业轮询独立低频（默认 30 分钟）".into()
-                    }),
+                    chaoxing.is_ready_with(config),
+                    (!chaoxing.is_ready_with(config))
+                        .then(|| "随学习通/正方凭证启用；作业轮询独立低频（默认 30 分钟）".into()),
                 )
             },
             ru41::modules::JobSchedule {
@@ -120,9 +122,9 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
                     chaoxing
                         .schedule_sync_secs
                         .unwrap_or(config::ChaoxingSection::DEFAULT_SCHEDULE_SYNC_SECS),
-                    chaoxing.is_ready() && chaoxing.schedule_sync.unwrap_or(true),
-                    if !chaoxing.is_ready() {
-                        Some("需 sources.chaoxing 手机号与密码（或 RU41_XXT_PHONE/RU41_XXT_PASSWORD）".into())
+                    chaoxing.is_ready_with(config) && chaoxing.schedule_sync.unwrap_or(true),
+                    if !chaoxing.is_ready_with(config) {
+                        Some("需学习通账密，或 login_mode=cas + 正方账密（[sources.jwxt] / RU41_JWXT_*）".into())
                     } else {
                         Some("schedule_sync = false，日程镜像已关闭".into())
                     },
@@ -144,12 +146,13 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
         if !section.is_ready() {
             return Ok(Vec::new());
         }
-        let cfg = section.resolved(String::new())?;
+        let cfg = section.resolved_with_config(config, String::new())?;
         let client = ChaoxingClient::new(
             cfg.phone.clone(),
             cfg.password.clone(),
             cfg.cookie_path.with_extension("qr.json"),
-        );
+        )
+        .with_cas(cfg.cas.clone());
         Ok(vec![std::sync::Arc::new(ChaoxingQrSigner::new(
             client,
             cfg.default_location.clone(),

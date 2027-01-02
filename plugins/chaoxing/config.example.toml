@@ -29,3 +29,7 @@ work_vault_task_dirs = "substantive"
 
 [chaoxing.vault_courses]
 "大学英语新视野" = "大学英语I（综合基础）"
+
+# 登录方式：password（默认，fanyalogin）或 cas（正方统一身份 → 超星）。
+# cas 复用 [sources.jwxt] 或 RU41_JWXT_USERNAME/PASSWORD，无需再填学习通账密。
+# login_mode = "cas"

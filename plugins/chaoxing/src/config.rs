@@ -1,6 +1,18 @@
 use anyhow::Result;
 use serde::Deserialize;
 
+/// 只读 `[sources.jwxt]` 里的 CAS 字段（不依赖 jwxt 插件 crate；
+/// serde 默认忽略未知字段，所以 jwxt 段的其他键不会让它解析失败）。
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct JwxtSsoSection {
+    username: Option<String>,
+    password: Option<String>,
+    cas_base: Option<String>,
+    cas_modulus: Option<String>,
+    cas_exponent: Option<String>,
+}
+
 /// 学习通签到监控运行时配置（由 ChaoxingSection::resolved 解析产出）。
 #[derive(Debug, Clone)]
 pub struct ChaoxingConfig {
@@ -46,6 +58,10 @@ pub struct ChaoxingConfig {
     pub schedule_sync_secs: u64,
     /// 日程镜像向前看多少天，默认 14。
     pub schedule_horizon_days: i64,
+    /// 登录方式：`password`（fanyalogin，默认）或 `cas`（正方统一身份 → 超星）。
+    pub login_mode: String,
+    /// CAS 登录参数；`login_mode = "cas"` 且凭据齐全时才有值。
+    pub cas: Option<ru41::adapters::chaoxing_sso::ChaoxingSsoConfig>,
 }
 
 /// 学习通签到监控配置；chaoxing poll/run/sign 使用。
@@ -54,6 +70,8 @@ pub struct ChaoxingConfig {
 pub struct ChaoxingSection {
     /// 学习通手机号（建议用环境变量 RU41_XXT_PHONE 注入，勿提交）。
     pub phone: Option<String>,
+    /// `password`（默认）或 `cas`；`cas` 复用 [sources.jwxt] / RU41_JWXT_* 账密。
+    pub login_mode: Option<String>,
     /// 学习通密码（建议用环境变量 RU41_XXT_PASSWORD 注入，勿提交）。
     pub password: Option<String>,
     /// 会话 cookie 持久化路径；默认 .ru41/chaoxing/cookies.json。
@@ -193,12 +211,150 @@ impl ChaoxingSection {
             schedule_horizon_days: self
                 .schedule_horizon_days
                 .unwrap_or(Self::DEFAULT_SCHEDULE_HORIZON_DAYS),
+            login_mode: "password".to_owned(),
+            cas: None,
         })
+    }
+
+    /// 带全校配置解析：`login_mode = "cas"` 时从 `[sources.jwxt]` / `RU41_JWXT_*`
+    /// 取正方账密，构造 CAS 登录参数（失败则回退 password，只记日志）。
+    pub fn resolved_with_config(
+        &self,
+        config: &ru41::bootstrap::config::Config,
+        notify_target: String,
+    ) -> Result<ChaoxingConfig> {
+        let mut out = self.resolved(notify_target)?;
+        let mode = self
+            .login_mode
+            .clone()
+            .or_else(|| std::env::var("RU41_XXT_LOGIN_MODE").ok())
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "password".to_owned());
+        out.login_mode = mode.clone();
+        if mode != "cas" {
+            return Ok(out);
+        }
+        let jwxt: JwxtSsoSection = config.sources.get_or_default("jwxt");
+        let username = std::env::var("RU41_JWXT_USERNAME")
+            .ok()
+            .or(jwxt.username)
+            .filter(|v| !v.trim().is_empty());
+        let password = std::env::var("RU41_JWXT_PASSWORD")
+            .ok()
+            .or(jwxt.password)
+            .filter(|v| !v.trim().is_empty());
+        let (Some(username), Some(password)) = (username, password) else {
+            eprintln!(
+                "[chaoxing] login_mode=cas 但缺正方账密（[sources.jwxt] 或 RU41_JWXT_USERNAME/PASSWORD），回退 password"
+            );
+            return Ok(out);
+        };
+        let mut cas = ru41::adapters::chaoxing_sso::ChaoxingSsoConfig::new(
+            username,
+            password,
+            out.cookie_path.with_file_name("cas-session.json"),
+        );
+        if let Some(base) = jwxt.cas_base {
+            cas.cas_base = base;
+        }
+        if let Some(modulus) = jwxt.cas_modulus {
+            cas.cas_modulus = modulus;
+        }
+        if let Some(exponent) = jwxt.cas_exponent {
+            cas.cas_exponent = exponent;
+        }
+        out.cas = Some(cas);
+        Ok(out)
+    }
+
+    /// 带全校配置的就绪判断：password 账密或 CAS（正方）账密任一可用即可。
+    pub fn is_ready_with(&self, config: &ru41::bootstrap::config::Config) -> bool {
+        if self.is_ready() {
+            return true;
+        }
+        let mode = self
+            .login_mode
+            .clone()
+            .or_else(|| std::env::var("RU41_XXT_LOGIN_MODE").ok())
+            .map(|v| v.trim().to_ascii_lowercase());
+        if mode.as_deref() != Some("cas") {
+            return false;
+        }
+        let jwxt: JwxtSsoSection = config.sources.get_or_default("jwxt");
+        (std::env::var("RU41_JWXT_USERNAME").is_ok() || jwxt.username.is_some())
+            && (std::env::var("RU41_JWXT_PASSWORD").is_ok() || jwxt.password.is_some())
     }
 
     /// 配置是否已齐（schedule list 的 enabled 判定与装配共用同一套检查）。
     pub fn is_ready(&self) -> bool {
         (self.phone.is_some() || std::env::var("RU41_XXT_PHONE").is_ok())
             && (self.password.is_some() || std::env::var("RU41_XXT_PASSWORD").is_ok())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ru41::bootstrap::config::Config;
+
+    fn config_with_jwxt() -> Config {
+        let mut config = Config::default();
+        config.sources.merge_module_table(
+            toml::from_str::<toml::Table>(
+                r#"
+[jwxt]
+username = "20230001"
+password = "secret"
+"#,
+            )
+            .unwrap(),
+        );
+        config
+    }
+
+    #[test]
+    fn cas_mode_reuses_jwxt_credentials() {
+        let section: ChaoxingSection = toml::from_str(r#"login_mode = "cas""#).unwrap();
+        let config = config_with_jwxt();
+        let resolved = section
+            .resolved_with_config(&config, "target".into())
+            .unwrap();
+        assert_eq!(resolved.login_mode, "cas");
+        let cas = resolved.cas.expect("cas config");
+        assert_eq!(cas.username, "20230001");
+        assert_eq!(cas.password, "secret");
+        assert!(cas.session_path.ends_with("cas-session.json"));
+        assert!(section.is_ready_with(&config), "CAS 凭据应让 job 启用");
+    }
+
+    #[test]
+    fn cas_mode_without_credentials_falls_back_to_password() {
+        let section: ChaoxingSection = toml::from_str(r#"login_mode = "cas""#).unwrap();
+        let config = Config::default();
+        let resolved = section
+            .resolved_with_config(&config, "target".into())
+            .unwrap();
+        assert_eq!(resolved.login_mode, "cas");
+        assert!(resolved.cas.is_none(), "没账密不能构造 CAS 配置");
+        assert!(!section.is_ready_with(&config));
+    }
+
+    #[test]
+    fn password_mode_ignores_jwxt_credentials() {
+        let section: ChaoxingSection = toml::from_str(
+            r#"
+phone = "10000000000"
+password = "pw"
+"#,
+        )
+        .unwrap();
+        let config = config_with_jwxt();
+        let resolved = section
+            .resolved_with_config(&config, "target".into())
+            .unwrap();
+        assert_eq!(resolved.login_mode, "password");
+        assert!(resolved.cas.is_none());
+        assert!(section.is_ready_with(&config));
     }
 }
