@@ -514,7 +514,6 @@ fn make_tracker_full_with_password(
             schedule_sync: false,
             schedule_sync_secs: 600,
             schedule_horizon_days: 14,
-            login_mode: "password".into(),
             cas: None,
         },
     )
@@ -1450,7 +1449,6 @@ fn make_work_tracker(
             schedule_sync: false,
             schedule_sync_secs: 600,
             schedule_horizon_days: 14,
-            login_mode: "password".into(),
             cas: None,
         },
         ru41::domain::todo::TodoOptions {

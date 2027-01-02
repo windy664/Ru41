@@ -70,6 +70,9 @@ pub struct ChaoxingScheduleTracker {
     offset_seconds: i32,
     interval_secs: u64,
     horizon_days: i64,
+    /// 正方 CAS：日历客户端本身没有 CAS 分支，同步失败时先刷新 cookies 再重试。
+    cas: Option<ru41::adapters::chaoxing_sso::ChaoxingSsoConfig>,
+    cookie_path: std::path::PathBuf,
 }
 
 impl ChaoxingScheduleTracker {
@@ -79,6 +82,8 @@ impl ChaoxingScheduleTracker {
         options: TodoOptions,
         interval_secs: u64,
         horizon_days: i64,
+        cas: Option<ru41::adapters::chaoxing_sso::ChaoxingSsoConfig>,
+        cookie_path: std::path::PathBuf,
     ) -> Self {
         Self {
             store,
@@ -86,10 +91,29 @@ impl ChaoxingScheduleTracker {
             offset_seconds: options.offset_seconds,
             interval_secs,
             horizon_days,
+            cas,
+            cookie_path,
         }
     }
 
     pub async fn poll_once(&self) -> Result<ScheduleSyncReport> {
+        match self.sync_once().await {
+            Ok(report) => Ok(report),
+            Err(first) => {
+                let Some(cas) = &self.cas else {
+                    return Err(first);
+                };
+                // 日历客户端只有 fanyalogin；用 CAS 刷新同一份 cookies.json 再试一次。
+                let cookies = ru41::adapters::chaoxing_sso::login(cas).await?;
+                ru41::adapters::chaoxing_sso::write_cookies(&self.cookie_path, &cookies)?;
+                self.sync_once().await.map_err(|second| {
+                    anyhow::anyhow!("CAS 刷新后同步仍失败：{first:#} / {second:#}")
+                })
+            }
+        }
+    }
+
+    async fn sync_once(&self) -> Result<ScheduleSyncReport> {
         let store = self.store.clone();
         let client = self.client.clone();
         let offset = self.offset_seconds;
@@ -121,6 +145,8 @@ impl ChaoxingScheduleTracker {
             offset_seconds: self.offset_seconds,
             interval_secs: self.interval_secs,
             horizon_days: self.horizon_days,
+            cas: self.cas.clone(),
+            cookie_path: self.cookie_path.clone(),
         }
     }
 }
@@ -430,10 +456,8 @@ fn mirror_cloud_events(
             continue;
         }
         // 课表类条目由 jwxt/本地事件负责，不要保留云端镜像副本。
-        let mirror_title = ru41::app::calendar_cloud::title_with_location(
-            &item.title,
-            item.location.as_deref(),
-        );
+        let mirror_title =
+            ru41::app::calendar_cloud::title_with_location(&item.title, item.location.as_deref());
         if class_keys.contains(&(mirror_title, item.starts_at)) {
             let mut item = item;
             item.status = EventStatus::Cancelled;

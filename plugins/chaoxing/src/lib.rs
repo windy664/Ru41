@@ -77,6 +77,8 @@ pub fn build_schedule_tracker(
         config.todo.options()?,
         resolved.schedule_sync_secs,
         resolved.schedule_horizon_days,
+        resolved.cas.clone(),
+        resolved.cookie_path.clone(),
     ))
 }
 
@@ -96,10 +98,8 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
                     .interval_secs
                     .unwrap_or(config::ChaoxingSection::DEFAULT_INTERVAL_SECS),
                 chaoxing.is_ready_with(config),
-                (!chaoxing.is_ready_with(config)).then(|| {
-                    "需学习通账密，或 login_mode=cas + 正方账密（[sources.jwxt] / RU41_JWXT_*）"
-                        .into()
-                }),
+                (!chaoxing.is_ready_with(config))
+                    .then(|| "需学习通账密，或正方账密（[sources.jwxt] / RU41_JWXT_*）".into()),
             ),
             ru41::modules::JobSchedule {
                 poll_command: Some("chaoxing work"),
@@ -124,7 +124,7 @@ pub static DEF: ru41::modules::ModuleDef = ru41::modules::ModuleDef {
                         .unwrap_or(config::ChaoxingSection::DEFAULT_SCHEDULE_SYNC_SECS),
                     chaoxing.is_ready_with(config) && chaoxing.schedule_sync.unwrap_or(true),
                     if !chaoxing.is_ready_with(config) {
-                        Some("需学习通账密，或 login_mode=cas + 正方账密（[sources.jwxt] / RU41_JWXT_*）".into())
+                        Some("需学习通账密，或正方账密（[sources.jwxt] / RU41_JWXT_*）".into())
                     } else {
                         Some("schedule_sync = false，日程镜像已关闭".into())
                     },

@@ -13,7 +13,7 @@
 //!    `[{domain,name,value}]` 格式写入 cookies.json）。
 //!
 //! 为什么不用 `fanyalogin`：学校把学习通接在统一身份上，用正方账密一份即可；
-//! 账密登录仍是 fallback（`login_mode = "password"`）。
+//! 有正方账密就自动走这条链；没有才回退 fanyalogin（无需额外开关）。
 
 use std::sync::Arc;
 
@@ -62,6 +62,33 @@ impl ChaoxingSsoConfig {
             passport_base: DEFAULT_PASSPORT_BASE.to_owned(),
         }
     }
+}
+
+/// 把 SSO 拿到的 cookie 写成 chaoxing 插件的 `cookies.json`
+/// （`[{domain,name,value}]`，原子替换）。
+pub fn write_cookies(path: &std::path::Path, cookies: &[CookieTriple]) -> Result<()> {
+    #[derive(serde::Serialize)]
+    struct Row<'a> {
+        domain: &'a str,
+        name: &'a str,
+        value: &'a str,
+    }
+    let rows: Vec<Row> = cookies
+        .iter()
+        .map(|(domain, name, value)| Row {
+            domain,
+            name,
+            value,
+        })
+        .collect();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("创建目录失败: {}", parent.display()))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string(&rows)?)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
 }
 
 fn build_http(jar: &Arc<CasJar>, hosts: &[(&str, u16)]) -> reqwest::Client {

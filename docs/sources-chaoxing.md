@@ -12,23 +12,19 @@
 - 凭证在 `[sources.chaoxing]`（建议环境变量 `RU41_XXT_PHONE` / `RU41_XXT_PASSWORD` 注入）；
   会话 cookie 持久化在 `.ru41/chaoxing/cookies.json`（gitignored），复用避免反复账密登录。
 
-## 登录方式（2027-01-02 新增 CAS）
+## 登录方式（2027-01-02：统一走正方 CAS）
 
-| `login_mode` | 链路 | 凭证 |
-|---|---|---|
-| `password`（默认，向后兼容） | `passport2.chaoxing.com/fanyalogin` | `RU41_XXT_PHONE` / `RU41_XXT_PASSWORD` |
-| `cas` | 正方 CAS → 超星统一认证 → `passport2.chaoxing.com/wlogin` | 复用 `[sources.jwxt]` 或 `RU41_JWXT_USERNAME/PASSWORD` |
-
-- 共享实现在核心 `src/adapters/chaoxing_sso.rs`（与 `library` 的 CAS→超星链同一条：
-  `unified-auth.chaoxing.com/login_auth/v2/gzus/*`）；插件只负责把拿到的
-  `.chaoxing.com` cookie 写进 `cookies.json`。
-- CAS 的 TGT/cookie 另存 `cas-session.json`（与 cookies.json 同目录），不污染
-  jwxt/library 的会话文件。
-- 2027-01-02 实测：`cargo run --example chaoxing_sso_probe -- ru41.toml` 返回
-  23 条 cookie（`_uid/fid/p_auth_token/vc3/xxtenc/...`）；清空 cookies.json 后
-  `RU41_XXT_LOGIN_MODE=cas ru41-client --jobs chaoxing --once` 重新走 CAS
-  登录并 `status=ok`（12.7s，含 CAS 算术验证码）。
-- 没配 CAS 凭据时自动回退 `password`（只打日志，不阻塞只读容器）。
+- **有正方账密就自动走统一身份**（`[sources.jwxt]` 或 `RU41_JWXT_USERNAME/PASSWORD`），
+  不需要任何开关：CAS → 超星 `unified-auth.chaoxing.com/login_auth/v2/gzus/*`
+  → `passport2.chaoxing.com/wlogin` → `.chaoxing.com` cookie。
+  共享实现在核心 `src/adapters/chaoxing_sso.rs`（与 `library` 同一条链）。
+- 没有正方账密（只读容器/没配 jwxt）才回退 `fanyalogin`（学习通手机号/密码）。
+- cookie 仍落 `.ru41/chaoxing/cookies.json`（`[{domain,name,value}]`），
+  CAS 的 TGT/cookie 另存同目录 `cas-session.json`，不污染 jwxt/library 会话。
+- 实测（2027-01-02）：探针返回 23 条 cookie（`_uid/fid/p_auth_token/vc3/xxtenc/...`）；
+  清空 cookies.json 后 `ru41-client --jobs chaoxing --once` 自动 CAS 登录，`status=ok`（12.7s）。
+- `chaoxing-schedule` 的日历客户端仍只有 fanyalogin；同步失败时用 CAS 刷新同一份
+  cookies.json 再重试。
 
 ## 配置（ru41.toml）
 

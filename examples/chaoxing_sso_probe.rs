@@ -18,12 +18,6 @@ struct Jwxt {
     cas_exponent: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct Chaoxing {
-    login_mode: Option<String>,
-}
-
 #[tokio::main]
 async fn main() -> Result<()> {
     let path = std::env::args()
@@ -36,21 +30,6 @@ async fn main() -> Result<()> {
         Some(value) => Jwxt::deserialize(value.clone()).context("解析 [sources.jwxt] 失败")?,
         None => Jwxt::default(),
     };
-    let chaoxing: Chaoxing = match sources.and_then(|s| s.get("chaoxing")) {
-        Some(value) => {
-            Chaoxing::deserialize(value.clone()).context("解析 [sources.chaoxing] 失败")?
-        }
-        None => Chaoxing::default(),
-    };
-
-    println!(
-        "mode={:?}",
-        chaoxing
-            .login_mode
-            .or_else(|| std::env::var("RU41_XXT_LOGIN_MODE").ok())
-            .unwrap_or_else(|| "password".into())
-    );
-
     let username = std::env::var("RU41_JWXT_USERNAME")
         .ok()
         .or(jwxt.username)
