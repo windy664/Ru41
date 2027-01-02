@@ -25,10 +25,13 @@ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows=1 ;; esac
 stop_pid() {
   [[ -z "$pid" ]] && return 0
   if [[ "$windows" == 1 ]]; then
-    taskkill //F //PID "$pid" >/dev/null 2>&1 || true
-  else
-    kill -INT "$pid" 2>/dev/null || true
+    # Git Bash 的 $! 是 MSYS pid，taskkill //PID 要的是 Windows pid，直接按镜像名收；
+    # 也绝不 `wait`：MSYS 对原生进程的 wait 可能永远不返回（实测把 job 拖到 90 分钟超时）。
+    taskkill //F //IM ru41-client.exe >/dev/null 2>&1 || true
+    pid=""
+    return 0
   fi
+  kill -INT "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
   pid=""
 }
